@@ -621,7 +621,7 @@ def _make_handler(spec: ToolSpec, tctx: ToolContext):
             async def run() -> tuple[Any, bool]:
                 result = await spec.execute(tctx, raw_arguments)
                 ok = not isinstance(result, Refusal)
-                if spec.name in ("read_email", "read_browser_inbox"):
+                if spec.name == "read_email":
                     # A file that could not be read at all is a failed read
                     # too.
                     result = await inspect_tool_file(result, context.session.llm)

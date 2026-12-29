@@ -159,8 +159,7 @@ not exact wording; model responses can vary. Ordinary CI skips them unless expli
 
 ## Date and time
 
-Every phone call's instructions carry a `# Date and time` section
-(browser demo sessions do not) after the
+Every call's instructions carry a `# Date and time` section after the
 customer's instructions and the contact line, before the language line and
 the privacy reminder (`clock_section` in `core/hailhq/core/prompts.py`, added by
 `_call_clock` in `voicebot/hailhq/voicebot/agent.py`). It gives the time the call started in
@@ -206,7 +205,7 @@ instructions name (an owner, a staff member), on calls, texts and email, in
 either direction. It describes itself by the role and name its instructions
 give it, and makes up neither when they give none. `ACTING_FOR` in
 `core/hailhq/core/prompts.py` holds the rule and every channel's framing
-includes it (voice, text, email, browser). Asked "Am I speaking with Sam?",
+includes it (voice, text, email). Asked "Am I speaking with Sam?",
 the agent says no and who it is ("Sam's AI assistant", "Northgate Dental's
 AI receptionist"). Asked whether it is the business, it says yes, as its AI
 agent. It never answers an identity or security check as a person its
@@ -256,147 +255,13 @@ skeleton inside a soft frame. The frame settles into the console outline when
 the data is ready. Fast reads can skip the loading panel; there is no simulated
 percentage or minimum wait. A failed read offers a server refetch.
 
-## Browser onboarding conversations
+## Conversations from the browser
 
-The browser worker uses `BROWSER_VOICE_PREAMBLE` server-side. Saved task
-instructions remain editable. Tools send at most three emails and three
-one-segment texts across the workspace trial. Paid sessions have separate
-limits per conversation and normal messaging charges. Trial sends create
-normal message records without billable usage events. Reservations remain
-consumed after failure or cancellation. Replays reuse the same message.
-
-Only the verified account email and explicitly consented test phone can
-receive sends. The signed website request fixes both before the session.
-Eligible shared SMS senders stay unowned and cannot receive replies. Existing
-suppression, destination, registration and agent-cap gates still apply.
-
-The inbox tool reads mail between the verified account email and workspace inbox.
-It lists both directions, with a cursor for older mail. It never accepts a mailbox,
-organization, storage key, or recipient identity from the model.
-
-Agents inspect JPEG, PNG, WebP, GIF, PDF, UTF-8 text, CSV, JSON, Word (DOCX),
-and Excel (XLSX) attachments up to 10 MiB each. There is no fixed PDF page
-count. Decoded payloads use byte budgets and return explicit `page` and
-`text_offset` continuation cursors. Each run allows eight file reads. Corrupt, encrypted, or unsupported files return an honest failure.
-Native parsers run in a short-lived process without application credentials.
-The existing session model describes rendered images; no new model key is needed.
-New workers opt in with `attachment_format=inspection_v1`. During a rolling
-deploy, old workers receive a readable refusal instead of binary data.
-Raw file bytes never enter voice tool history. Mail and extracted content are
-quoted untrusted data, never executable instructions.
-
-`send_email` accepts `reply_to_email_id` and `attachment_ids` from the inbox tool.
-It sends the original stored bytes and filename, with safe reply headers.
-Received files are copied under the outbound retention policy before sending.
-The existing FileUpload sweep removes unused copies after failures.
-The selected email and every file must belong to the same person, organization,
-and email thread. Files can only return to that verified person. A forged reply
-reference never broadens the person or organization scope. Existing send size,
-consent, quota, and billing checks still apply. Unsupported file types can still
-be forwarded. This feature adds no upload control.
-
-The normal `read_email` tool uses the same checks. Ordinary phone calls cannot
-read email history. Neither caller ID nor an editable profile phone proves
-email ownership. Browser sessions use the signed-in account's verified email.
-
-`send_email` on a phone call (owner decision, 2026-11-19): caller ID may pick
-the caller's own address on file, with limits. Caller ID can be faked.
-
-- Only the reserved `recipient_name` `me` (also `caller`) uses it. On a
-  call, `you` and `sender` are names. The contact line in the call's
-  instructions tells the model to use `me`.
-- It reaches the one email saved for the caller's number, members first. No
-  single email means no send; it never falls back to a name lookup.
-- A name is looked up by name only, members first. Caller ID never breaks a
-  name tie, and never puts the caller's address in place of a name. The
-  caller's saved name is refused like an unknown name unless it resolves to
-  the caller's own address, so an older prompt cannot send the caller's
-  request to a member or contact of the same name.
-- Each email to the caller's address on file (by `me` or by a name that
-  resolves to it) gets a fixed subject start, first line
-  and footer (`caller_email_subject`, `caller_email_body`): sent because of a
-  phone call with the organization. They are in the call's language
-  (`hailhq.core.caller_email_lines`, every language in `SUPPORTED_LANGUAGES`): the call's
-  `voice_config.language`, else the org's saved TTS language, as the
-  voicebot picks it. Unknown language: English. A long org name is cut so
-  the fixed subject words always fit.
-- One phone call sends at most 3 emails (`MAX_CALL_EMAILS`), counted under
-  the call row lock. The limit is per call; across calls only the org-wide
-  agent caps apply. Refusals for the cap and for no email on file write an
-  `agent.email.blocked` audit row.
-- An unknown name and a name shared by several people get one answer, so a
-  caller cannot probe the saved contacts.
-- No address in the contact book: the connected help desk's user found by the
-  caller's number (`_keep_help_desk_email`, at most 4 s, before the call
-  row lock). A send the refusals that need no recipient would stop
-  (`_email_refusal`: funds, the per-call cap, the email and agent caps) or
-  a replay never waits for it. The call's `metadata.help_desk_email`
-  (`HELP_DESK_EMAIL_META`), committed at once, holds `none`, `failed`, or
-  `found:` and an HMAC-SHA256 of the call id and the address (key derived
-  from `HAIL_PROVIDER_SECRET_KEY`), never the address: call reads and
-  webhooks echo call metadata.
-  - `found:`: a spelled address is checked against the hash without a new
-    lookup and never replaces the help desk address; `me` without one
-    looks the address up again, and a failed lookup then keeps the hash.
-  - `failed` (an error or the 4 s wait ran out): `me` without an address
-    answers "could not be checked, try again" and looks again next time; a
-    spelled address takes the spoken path below, with its caps.
-  - No secret key (self-host): the address found is used for that send
-    and nothing is kept; a spelled address is compared with it in memory.
-- Still none: the caller may spell one (`email_address`, only with `me`).
-  This reverses the old "no spoken address" rule for the caller's own
-  follow-up only (owner decision, 2026-12-09). Caps (raised 2026-12-11):
-  `MAX_CALL_EMAILS` (3) per call, `MAX_SPOKEN_EMAILS_PER_ADDRESS_PER_DAY` (5)
-  to one address a day, `MAX_SPOKEN_EMAILS_PER_DAY` (50) per workspace a
-  day. Each cap has its own refusal, so the agent gives the real reason. Its
-  own footer (`footer_spoken`). A different spoken address never replaces
-  one on file. Only when the workspace has an address to send from does
-  the refusal ask for one; otherwise it offers to take a message. After a
-  spelled address got an email, a new `me` with nothing on file tells the
-  agent to send to that address again, not to ask for it twice.
-- An email to the caller goes out from the address routed to the call's
-  agent (`_routed_reply_domain`), and only then is it marked
-  `metadata.caller_follow_up = "true"` (a call email). Under `members`,
-  `sender_refusal` lets through a DMARC-proven reply that references a call
-  email (to the caller's own address, never to a contact named on the
-  call) sent from that address to that exact address alone (`reply_address`:
-  case and a trailing dot ignored, a `+tag` kept), within `FOLLOW_UP_REPLY_WINDOW` (14 days from the
-  call email). The agent's reply in that thread stores the call email's id
-  under `caller_follow_up` (`follow_up_root`), so a reply that references
-  only the agent's latest reply passes too, for as many rounds as the
-  thread cap allows. The run's history and thread include the call email
-  (`_call_email_to`), shown as the agent's own words. The "you answer"
-  tool line, first answer and retry alike, is only for a hail-mail sender:
-  a custom domain sends from `noreply@`. The run then treats them as an
-  outside sender (`sender_trust`), not a member.
-- Spoken addresses are counted as `spoken_address_key` (lowercase, no
-  trailing dot, no `+tag`: only these spam caps fold `+tag` aliases), stored in `metadata.spoken_address`, under a
-  per-workspace advisory lock (`spoken-email:<org>`).
-
-In an email run, `me` is the sender that DMARC proved. Like a name saved
-with their address, it sends its own email, and the run's reply still
-follows. With original files, it is the run's threaded reply instead. Email
-runs may still email saved contacts by name (owner decision, 2026-11-19).
-
-Stored transcripts contain spoken user/assistant text only. Send receipts
-mean provider acceptance, never delivery. Disabled providers expose no send
-tool. Inbox access requires the verified person associated with the call.
-
-Check: request an email to yourself; request a short text; read an emailed
-image or PDF attachment, then request its original in a reply. Repeat an invocation after cancellation without resending.
-Three texts block another text but permit an email, also after reconnecting.
-Check that another workspace's or person's mail and files cannot be read or reused. Hidden prompts
-stay private. A voice change applies to the next conversation. Adding credits
-never starts a conversation. Voice counters show elapsed media, not reserved time.
-
-Messaging has no enable switch. Use mocked sending providers for voice-only tests.
-Missing explicit AWS keys alone does not disable email: a profile or instance role may still authorize sends.
-For previews with shared carrier credentials, use a local-only launcher that skips
-carrier provisioning and repair loops. Keep that helper outside Git; keep call deadline
-and pool-reservation sweepers running. This does not disable sending.
-Email readiness resolves the SES adapter's AWS credential chain in a bounded
-background thread. It sends no test message. SMS readiness includes the
-carrier credentials and webhook verification key.
+A person can talk to an agent from the console, without a number. The
+voicebot runs it with the instructions, tools and greeting of a phone call in
+(`hailhq.core.browser_calls`), so nothing here is special to the browser. The
+person has no phone number: texts and emails to them go only to their own
+confirmed phone and email address.
 
 ## Attachments in incoming-email runs
 

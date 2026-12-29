@@ -7,6 +7,7 @@ All notable changes to Hail are documented here. The format is based on [Keep a 
 ### Added
 
 - Integrations: connect GoHighLevel, and your agent knows returning customers, saves new leads with what they need, and books appointments in your calendars.
+- Agents: a conversation held from the browser runs like a phone call, with the same agent, tools, time limit and billing. Its webhook events carry `"transport": "browser"`.
 
 ### Fixed
 

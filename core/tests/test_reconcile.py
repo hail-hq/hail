@@ -453,12 +453,19 @@ async def test_sweep_closes_a_check_call_without_a_webhook(async_session, check_
     assert [r.payload["data"]["id"] for r in rows] == [str(normal.id)]
 
 
-@pytest.mark.asyncio
-@pytest.mark.parametrize("age_seconds, closed", [(10, False), (10_000, True)])
-async def test_sweep_closes_unconfirmed_settled_browser_call(
-    async_session, age_seconds, closed
+@pytest.mark.parametrize(
+    "answered, age_seconds, closed",
+    [
+        (False, 60, False),  # may still be joining
+        (False, 80, True),  # nobody came
+        (True, 80, False),
+        (True, 95, True),  # past its limit, like a phone call
+    ],
+)
+async def test_sweep_closes_a_stuck_browser_call(
+    async_session, answered, age_seconds, closed
 ):
-    now = datetime.now(timezone.utc)
+    start = datetime.now(timezone.utc) - timedelta(seconds=age_seconds)
     call = Call(
         organization_id=uuid.uuid4(),
         transport="browser",
@@ -466,20 +473,19 @@ async def test_sweep_closes_unconfirmed_settled_browser_call(
         provider="browser",
         voice_config={},
         max_duration_seconds=60,
-        metadata_={"browser_trial": True},
-        status="completed",
-        end_reason="normal_hangup",
-        ended_at=now - timedelta(seconds=age_seconds),
+        status="in_progress" if answered else "ringing",
+        requested_at=start,
+        started_at=start,
+        answered_at=start if answered else None,
     )
     async_session.add(call)
     await async_session.commit()
-    await sweep_stale_calls(async_session, grace_seconds=30)
+    swept = await sweep_stale_calls(async_session, grace_seconds=30)
     await async_session.commit()
     await async_session.refresh(call)
-    assert call.status == "completed"
-    assert call.metadata_.get("browser_worker_finished") is (True if closed else None)
-    assert call.metadata_.get("browser_outcome_unconfirmed") is (
-        True if closed else None
+    assert swept == ([call.id] if closed else [])
+    assert call.status == (
+        "failed" if closed else ("in_progress" if answered else "ringing")
     )
 
 

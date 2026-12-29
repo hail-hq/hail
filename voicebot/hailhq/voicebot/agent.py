@@ -107,9 +107,11 @@ from hailhq.core.prompts import (
 )
 from hailhq.core.providers.voice import TwilioVoiceProvider
 from hailhq.core.schemas import (
+    BROWSER,
     CALL_TRIAL_META,
     TERMINAL_CALL_STATUSES,
     blank_to_none,
+    is_free_talk,
 )
 from hailhq.core.secret_cipher import SecretKeyMissing
 from hailhq.core.sip_connections import (
@@ -138,7 +140,11 @@ from hailhq.core.telemetry_identity import (
     tag_context,
 )
 from hailhq.core.url_guard import assert_public_https_url
-from hailhq.core.webhook_fanout import caller_hidden_data, fanout_call_event
+from hailhq.core.webhook_fanout import (
+    caller_hidden_data,
+    fanout_call_event,
+    transport_data,
+)
 from hailhq.core.welcome_calls import hail_pays, prompt_direction, sample_step
 from hailhq.voicebot import answer_check, sip_legs, text_watch
 from hailhq.voicebot import recording as call_recording
@@ -156,7 +162,6 @@ from hailhq.voicebot.amd import (
     run_amd,
 )
 from hailhq.voicebot.audio import prewarm_audio, room_options
-from hailhq.voicebot.browser import run_browser_session
 from hailhq.voicebot.call_languages import (
     CallVoices,
     OpeningLanguage,
@@ -898,8 +903,9 @@ async def party_on_line(
 ) -> tuple[DirectoryEntry | None, bool]:
     """:func:`line_party`, except on a sample of a new user's setup: the
     workspace's own member is on the line, playing a caller or hearing one,
-    so the call treats them as a stranger (no name, no setup help)."""
-    if sample_step(metadata) is not None:
+    so the call treats them as a stranger (no name, no setup help). The same
+    on a call from the browser: a member tests what a caller gets."""
+    if sample_step(metadata) is not None or metadata.get("transport") == BROWSER:
         return None, False
     return await line_party(call_id)
 
@@ -1661,9 +1667,11 @@ async def _prompt_agent(
 
 
 def without_trial_extend(tools: list, metadata: dict[str, Any]) -> list:
-    """A free trial call keeps the trial's length: no extend_call (the
-    extend route refuses it too)."""
-    if not metadata.get(CALL_TRIAL_META):
+    """A free trial call or a free talk from the browser keeps its length: no
+    extend_call (the extend route refuses it too)."""
+    if not metadata.get(CALL_TRIAL_META) and not is_free_talk(
+        metadata.get("transport") or "phone", metadata
+    ):
         return tools
     return [t for t in tools if t.info.name != extend_call.NAME]
 
@@ -2691,6 +2699,25 @@ SIP_CALL_STATUS_ATTRIBUTE = "sip.callStatus"
 SIP_CALL_STATUS_ACTIVE = "active"
 
 
+# How long the person who pressed the button may take to join the room.
+BROWSER_JOIN_SECONDS = 30.0
+
+
+async def _browser_person_joined(
+    room: rtc.Room, identity: str, joined: asyncio.Event
+) -> bool:
+    """True once the person of a call from the browser is in the room. They
+    join while the agent does, so either can come first."""
+    if identity in room.remote_participants:
+        return True
+    try:
+        await asyncio.wait_for(joined.wait(), BROWSER_JOIN_SECONDS)
+    except TimeoutError:
+        return False
+    # They may have left again while this waited.
+    return identity in room.remote_participants
+
+
 def is_sip_answer_signal(participant: rtc.Participant) -> bool:
     """True when ``participant`` is the SIP leg and its call just went active.
 
@@ -2944,6 +2971,29 @@ async def finish_room_teardown(bridge_state: dict[str, Any], call_id: UUID) -> N
     task = bridge_state.get("room_delete_task")
     if task in tasks and not task.cancelled() and task.exception() is None:
         bridge_state["room_disconnected"] = task.result()
+
+
+def handle_browser_disconnect(
+    ctx: JobContext,
+    participant: rtc.RemoteParticipant,
+    captured: dict[str, str | None],
+    bridge_state: dict[str, Any],
+    call_id: UUID,
+) -> None:
+    """The person of a call from the browser left: they pressed End, closed
+    the page or lost the connection for good. That is a hang-up: the call
+    and its billed time end now. A browser that reconnects joins again under
+    the same identity, which removes its earlier self: not a hang-up."""
+    if (
+        bridge_state.get("ending")
+        or participant.disconnect_reason == rtc.DisconnectReason.DUPLICATE_IDENTITY
+    ):
+        return
+    logger.info("call_id=%s person left the browser, ending call", call_id)
+    if captured["end_reason"] is None:
+        captured["end_reason"] = CallEndReason.NORMAL_HANGUP.value
+    sip_legs.start_room_teardown(ctx, bridge_state, call_id)
+    ctx.shutdown(reason="caller_left")
 
 
 def handle_sip_disconnect(
@@ -3695,12 +3745,21 @@ async def mark_call_answered(call_id: UUID) -> bool:
                 Call.to_e164,
                 Call.agent_id,
                 Call.metadata_,
+                Call.transport,
             )
         )
         row = result.one_or_none()
         transitioned = row is not None
         if transitioned:
-            organization_id, direction, from_e164, to_e164, agent_id, meta = row
+            (
+                organization_id,
+                direction,
+                from_e164,
+                to_e164,
+                agent_id,
+                meta,
+                transport,
+            ) = row
             # Outbound calls are `dialing` here (we never write `ringing` for
             # them); inbound rows are written `ringing` by `open_inbound_call`.
             session.add(
@@ -3725,6 +3784,7 @@ async def mark_call_answered(call_id: UUID) -> bool:
                     "from": from_e164,
                     "to": to_e164,
                     "agent_id": str(agent_id) if agent_id else None,
+                    **transport_data(transport),
                     **caller_hidden_data(direction, meta),
                 },
             )
@@ -3803,6 +3863,7 @@ async def on_call_end(
             Call.from_e164,
             Call.to_e164,
             Call.agent_id,
+            Call.transport,
         ).where(Call.id == call_id)
         row = (await session.execute(stmt)).one_or_none()
         if row is None:
@@ -3819,6 +3880,7 @@ async def on_call_end(
             from_e164,
             to_e164,
             agent_id,
+            transport,
         ) = row
 
         # Bill from pickup (answered_at) when we have it, ring time before the
@@ -3910,6 +3972,7 @@ async def on_call_end(
                         "to": to_e164,
                         "agent_id": str(agent_id) if agent_id else None,
                         "end_reason": final_end_reason,
+                        **transport_data(transport),
                         **caller_hidden_data(direction, call_metadata),
                         **(
                             {"failure_message": failure_message}
@@ -3939,12 +4002,14 @@ async def on_call_end(
         # A genuine no-answer satisfies neither and stays unbilled. An
         # already-terminal row (transitioned is False) was billed, or
         # deliberately not, by whoever closed it first. Hail's own welcome
-        # call and a free trial call (hailhq.core.call_trial) are never
+        # call, a free trial call (hailhq.core.call_trial) and a talk from the
+        # browser on the free minutes (hailhq.core.browser_calls) are never
         # billed: no usage row, so the rater charges nothing.
         billable = (
             (answered_at is not None or final_status == "completed")
             and not hail_pays(call_metadata)
             and not (call_metadata or {}).get(CALL_TRIAL_META)
+            and not is_free_talk(transport, call_metadata)
         )
         if transitioned and billable and duration_ms > 0:
             usage = UsageEvent(
@@ -4593,12 +4658,6 @@ async def _run_call(
     """The function ``WorkerOptions.entrypoint_fnc`` points at."""
     metadata = parse_metadata(ctx.job.metadata)
 
-    if metadata.get("transport") == "browser":
-        await run_browser_session(
-            ctx, metadata["call_id"], attach_handlers=attach_event_handlers
-        )
-        return
-
     await ctx.connect()
 
     if metadata.get("pbx_check_send"):
@@ -4663,11 +4722,19 @@ async def _run_call(
     bridge_state: dict[str, Any] = {"human": None, "connected": False}
 
     # Every SIP leg of the call, for its carrier cost (hailhq.core.call_legs).
+    # On a call from the browser the caller is this participant, not a phone.
+    browser_person: str | None = (
+        metadata.get("browser_identity")
+        if metadata.get("transport") == BROWSER
+        else None
+    )
+    browser_joined = asyncio.Event()
     legs = LegTracker(
         inbound,
         lambda identity: is_handover_leg(identity, call_id),
         lambda identity: is_forward_leg(identity, call_id),
         bridge_state.setdefault("live_legs", {}),
+        browser_person=browser_person,
     )
     # Ring rooms report their legs here too (hailhq.voicebot.ring_room).
     bridge_state["legs"] = legs
@@ -4675,6 +4742,9 @@ async def _run_call(
     @ctx.room.on("participant_disconnected")
     def _on_participant_disconnected(participant: rtc.RemoteParticipant) -> None:
         legs.left(participant)
+        if browser_person is not None and participant.identity == browser_person:
+            handle_browser_disconnect(ctx, participant, captured, bridge_state, call_id)
+            return
         handle_sip_disconnect(ctx, participant, captured, bridge_state, call_id)
 
     # Answer detection: flip the call to `in_progress` + stamp `answered_at`
@@ -4692,10 +4762,16 @@ async def _run_call(
     sip_answered = asyncio.Event()
 
     def _maybe_mark_answered(participant: rtc.Participant) -> None:
-        if answered["done"] or not is_sip_answer_signal(participant):
+        # The person in the browser is on the line as soon as they join.
+        in_browser = (
+            browser_person is not None and participant.identity == browser_person
+        )
+        if in_browser:
+            browser_joined.set()
+        if answered["done"] or not (in_browser or is_sip_answer_signal(participant)):
             return
         sip_answered.set()
-        logger.info("call_id=%s sip participant answered, marking in_progress", call_id)
+        logger.info("call_id=%s participant answered, marking in_progress", call_id)
 
         async def _run() -> None:
             # Latch the dedupe flag only once the row actually transitioned, so
@@ -4728,10 +4804,20 @@ async def _run_call(
         legs.seen(_participant)
         _maybe_mark_answered(_participant)
 
-    if inbound and not any(
-        p.kind == rtc.ParticipantKind.PARTICIPANT_KIND_SIP
-        for p in ctx.room.remote_participants.values()
-    ):
+    if browser_person is not None:
+        caller_here = await _browser_person_joined(
+            ctx.room, browser_person, browser_joined
+        )
+        if bridge_state.get("ending"):
+            # They joined and left again: the disconnect handler started the
+            # hang-up, and no session will close the row.
+            caller_here = False
+    else:
+        caller_here = not inbound or any(
+            p.kind == rtc.ParticipantKind.PARTICIPANT_KIND_SIP
+            for p in ctx.room.remote_participants.values()
+        )
+    if not caller_here:
         # The caller hung up while the Call row was being opened (DB plus
         # the org-name lookup), before the disconnect handler existed. Close
         # the row now instead of starting a session in an empty room that
@@ -5378,8 +5464,10 @@ async def _run_call(
             call_limit,
             call_id,
             has_extend_tool=extend_call.NAME in tool_names,
-            ready=lambda: not agent._opening_pending
-            and not (agent.phone_menu is not None and agent.phone_menu.active),
+            ready=lambda: (
+                not agent._opening_pending
+                and not (agent.phone_menu is not None and agent.phone_menu.active)
+            ),
         )
     )
 
@@ -5822,6 +5910,7 @@ __all__ = [
     "entrypoint",
     "follow_caller_language",
     "follow_heard_language",
+    "handle_browser_disconnect",
     "is_sip_answer_signal",
     "make_agent_hangup",
     "make_agent_send_dtmf",

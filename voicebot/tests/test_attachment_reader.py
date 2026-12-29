@@ -73,7 +73,7 @@ async def test_visual_tool_result_contains_facts_not_binary_or_private_paths(
     seen = []
     model = SimpleNamespace(chat=lambda **kwargs: (seen.append(kwargs) or Stream()))
     spec = ToolSpec(
-        name="read_browser_inbox",
+        name="read_email",
         description="",
         parameters={},
         risk_tier="read_only",

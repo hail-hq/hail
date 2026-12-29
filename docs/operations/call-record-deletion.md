@@ -4,8 +4,9 @@ Use this when a customer asks to remove one call, or to remove a test call
 ([first-number-call-test.md](first-number-call-test.md)). It deletes the
 call, its recording, its usage rows and its charges. Deleting the charge
 gives the money back: the balance is the sum of `account_credits`.
-Phone calls only: a browser voice call has other ledger refs
-(`browser:<id>`), and step 4 refuses it.
+A conversation from the browser is deleted the same way. One from before it
+ran like a phone call has other ledger refs (`browser:<id>`), and step 4
+refuses it.
 
 What it removes, in order:
 

@@ -13,15 +13,13 @@ reaches only a phone the workspace proved with a code
 every caller of :func:`claim_pool_number` and fails on a new one. ``reserved_call_id`` is the single source of truth for "this
 number is in use right now" — there is no separate enum or boolean.
 
-The call API, browser session API and voice workers use these helpers:
+The call API and voice workers use these helpers:
 
 * :mod:`hailhq.api.routes.calls` calls :func:`claim_pool_number` for a
   free trial call, and for the self-hosted operator key when it names no
   number and owns none, and
   calls :func:`release_pool_reservation` from its dispatch-failure handler
   so a failed call doesn't leak a slot.
-* Browser sessions claim an SMS-capable row after creating the Call and
-  release it in :func:`hailhq.core.browser_voice.finish_browser_call`.
 * :mod:`hailhq.voicebot.agent` calls :func:`release_pool_reservation`
   from its ``finalize_call`` path the moment a call reaches a terminal
   status.
@@ -304,9 +302,7 @@ async def sweep_pool_reservations(
                 WHERE c.id = pn.reserved_call_id
                   AND c.max_duration_seconds IS NOT NULL
                   AND (
-                    (now() > CASE WHEN c.transport = 'browser'
-                                  THEN COALESCE(c.answered_at, c.requested_at)
-                                  ELSE c.requested_at END
+                    (now() > c.requested_at
                              + make_interval(secs => (
                                  c.max_duration_seconds + :grace_s
                                )::int)

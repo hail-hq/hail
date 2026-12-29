@@ -1425,33 +1425,6 @@ async def test_a_hold_note_for_an_answer_not_made_goes_to_the_next_turn():
     assert [m.text_content for m in turn_ctx.items] == [HOLD_ENDED_NOTE]
 
 
-async def test_the_browser_agent_does_not_answer_beside_a_held_send(monkeypatch):
-    from hailhq.voicebot.browser import BrowserAgent
-    from livekit.agents import StopResponse
-    from livekit.agents.llm import ChatContext, ChatMessage
-
-    monkeypatch.setattr(tools_mod, "SLOW_TOOL_QUIET_SECONDS", 0.02)
-    session = QuietSession()
-    agent = BrowserAgent(
-        call_id=uuid.uuid4(), messaging_api=None, capabilities={}, instructions="t"
-    )
-    agent._activity = SimpleNamespace(session=session)
-    kept: list = []
-    agent.keep_turn = kept.append
-    words = ChatMessage(role="user", content=["Did you send it?"])
-
-    async def execute(_ctx, _args):
-        await asyncio.sleep(0.08)
-        with pytest.raises(StopResponse):
-            await agent.on_user_turn_completed(ChatContext(), words)
-        return "sent"
-
-    spec = _spec(name="send_email", tier="outbound_send", execute=execute)
-    assert await _make_handler(spec, _tctx())({}, ReplyRunContext(session)) == "sent"
-    assert kept == [words]
-    assert session.replies[-1]["instructions"] == tools_mod.STILL_WORKING_ANSWER
-
-
 async def test_a_send_with_a_wait_message_holds_without_a_line(monkeypatch):
     """The wait message already spoke: no second line, but the caller's
     "okay" still cannot cancel the send part way."""

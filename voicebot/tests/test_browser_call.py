@@ -1,0 +1,304 @@
+"""A call from the browser runs like a phone call in: the person in the
+browser is the caller, and the same close bills it."""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import uuid
+from datetime import datetime, timedelta, timezone
+from types import SimpleNamespace
+from typing import Any
+from unittest.mock import AsyncMock
+
+import pytest
+from hailhq.core.agent_tools import extend_call
+from hailhq.core.browser_calls import browser_identity
+from hailhq.core.call_end_reasons import CallEndReason
+from hailhq.core.models import (
+    Call,
+    CallEvent,
+    CallLeg,
+    UsageEvent,
+    WebhookDelivery,
+    WebhookSubscription,
+)
+from hailhq.voicebot import agent as agent_mod
+from hailhq.voicebot.leg_tracker import LegTracker
+from livekit import rtc
+from sqlalchemy import select
+
+from ._fakes import FakeJobContext
+from .test_agent import _make_call_row
+from .test_amd import _FakeAmdCtx, _FakeAmdSession
+
+
+class _Room:
+    """A room whose events the test sends."""
+
+    def __init__(self, name: str) -> None:
+        self.name = name
+        self.remote_participants: dict[str, Any] = {}
+        self.local_participant = SimpleNamespace(set_attributes=AsyncMock())
+        self.handlers: dict[str, list] = {}
+
+    def on(self, event: str, fn=None):
+        def register(handler):
+            self.handlers.setdefault(event, []).append(handler)
+            return handler
+
+        return register if fn is None else register(fn)
+
+    def off(self, event: str, fn) -> None:
+        self.handlers[event].remove(fn)
+
+    def emit(self, event: str, *args) -> None:
+        for fn in list(self.handlers.get(event, [])):
+            fn(*args)
+
+    def join(self, identity: str) -> Any:
+        person = SimpleNamespace(
+            identity=identity,
+            kind=rtc.ParticipantKind.PARTICIPANT_KIND_STANDARD,
+            attributes={},
+            track_publications={},
+            disconnect_reason=None,
+        )
+        self.remote_participants[identity] = person
+        self.emit("participant_connected", person)
+        return person
+
+    def leave(self, person: Any, reason: int) -> None:
+        self.remote_participants.pop(person.identity, None)
+        person.disconnect_reason = reason
+        self.emit("participant_disconnected", person)
+
+
+async def _call(session, *, trial: bool = False) -> Call:
+    org = uuid.uuid4()
+    session.add(
+        WebhookSubscription(
+            organization_id=org,
+            target_url="https://example.com/hook",
+            secret_encrypted="fake",
+            status="active",
+            event_types=["call.answered", "call.completed", "call.failed"],
+        )
+    )
+    call = Call(
+        organization_id=org,
+        transport="browser",
+        provider="browser",
+        direction="inbound",
+        status="ringing",
+        voice_config={},
+        max_duration_seconds=300,
+        started_at=datetime.now(timezone.utc),
+        metadata_={"billed": not trial, "browser_trial": trial},
+    )
+    session.add(call)
+    await session.commit()
+    return call
+
+
+def _metadata(call: Call, **over) -> dict[str, Any]:
+    return {
+        "call_id": str(call.id),
+        "organization_id": str(call.organization_id),
+        "direction": "inbound",
+        "transport": "browser",
+        "browser_identity": browser_identity(call.id),
+        "browser_trial": False,
+        "from_e164": None,
+        "to_e164": None,
+        "pbx": False,
+        "tools": [],
+        "first_message": "How can I help?",
+        "max_duration_seconds": 300,
+        **over,
+    }
+
+
+@pytest.fixture
+def run(monkeypatch: pytest.MonkeyPatch):
+    """Runs the real entrypoint on a call; returns the context and session."""
+
+    async def no_configs(_org, *, skip_llm=False):
+        return {}
+
+    async def no_fit(*_a, **_k):
+        return None
+
+    monkeypatch.setattr(agent_mod, "resolve_org_configs", no_configs)
+    monkeypatch.setattr(agent_mod, "fit_first_message", no_fit)
+    monkeypatch.setattr(agent_mod, "start_call_recording", AsyncMock(return_value=None))
+    detect = AsyncMock(side_effect=AssertionError("a person pressed the button"))
+    monkeypatch.setattr(agent_mod, "run_amd", detect)
+    session = _FakeAmdSession()
+    monkeypatch.setattr(agent_mod, "build_session", lambda *a, **k: session)
+
+    def make(call: Call, **over):
+        ctx = _FakeAmdCtx(
+            metadata=json.dumps(_metadata(call, **over)),
+            room_name=f"hail-{call.id}",
+        )
+        ctx.room = _Room(f"hail-{call.id}")
+        return ctx, session
+
+    return make
+
+
+async def _finish(ctx) -> None:
+    for callback in ctx.shutdown_callbacks:
+        await callback()
+
+
+async def _usage(session) -> list[UsageEvent]:
+    return list((await session.scalars(select(UsageEvent))).all())
+
+
+async def test_a_talk_answers_greets_ends_and_is_billed_once(async_session, run):
+    call = await _call(async_session)
+    ctx, session = run(call)
+    person = ctx.room.join(browser_identity(call.id))
+    await agent_mod.entrypoint(ctx)
+    assert any("How can I help?" in said for said in session.say_calls)
+    await async_session.refresh(call)
+    assert call.status == "in_progress" and call.answered_at is not None
+    call.answered_at -= timedelta(seconds=72)
+    await async_session.commit()
+
+    ctx.room.leave(person, rtc.DisconnectReason.CLIENT_INITIATED)
+    assert ctx.shutdown_calls == ["caller_left"]
+    await _finish(ctx)
+    await async_session.refresh(call)
+    assert (call.status, call.end_reason) == ("completed", "normal_hangup")
+    (usage,) = await _usage(async_session)
+    # The phone's raw row: the website prices it.
+    assert usage.ref == str(call.id) and usage.priced_at is None
+    assert 72_000 <= usage.units < 90_000
+    # No phone line ran, so no carrier leg is recorded.
+    assert (await async_session.scalars(select(CallLeg))).all() == []
+    sent = (await async_session.scalars(select(WebhookDelivery))).all()
+    assert {d.event_type for d in sent} == {"call.answered", "call.completed"}
+    assert all(d.payload["data"]["transport"] == "browser" for d in sent)
+    kinds = [
+        e.payload.get("to") for e in await async_session.scalars(select(CallEvent))
+    ]
+    assert "in_progress" in kinds and "completed" in kinds
+
+
+async def test_a_free_talk_is_never_billed(async_session, run):
+    call = await _call(async_session, trial=True)
+    ctx, _ = run(call, browser_trial=True)
+    person = ctx.room.join(browser_identity(call.id))
+    await agent_mod.entrypoint(ctx)
+    ctx.room.leave(person, rtc.DisconnectReason.CLIENT_INITIATED)
+    await _finish(ctx)
+    await async_session.refresh(call)
+    assert call.status == "completed" and call.answered_at and call.ended_at
+    assert await _usage(async_session) == []
+
+
+async def test_a_phone_call_cannot_make_itself_free(async_session):
+    """POST /calls metadata may hold any value under the browser's key."""
+    call_id = await _make_call_row(async_session)
+    call = await async_session.get(Call, call_id)
+    call.answered_at = datetime.now(timezone.utc) - timedelta(seconds=30)
+    call.metadata_ = {"billed": True, "browser_trial": True}
+    await async_session.commit()
+    await agent_mod.on_call_end(call.id, room_name="hail-x")
+    assert len(await _usage(async_session)) == 1
+
+
+async def test_the_agent_waits_for_the_person_to_join(async_session, run):
+    call = await _call(async_session)
+    ctx, session = run(call)
+    task = asyncio.create_task(agent_mod.entrypoint(ctx))
+    await asyncio.sleep(0.05)
+    assert not task.done() and session.say_calls == []
+    # Someone else in the room is not the caller.
+    ctx.room.join("somebody-else")
+    await asyncio.sleep(0.05)
+    assert not task.done()
+    ctx.room.join(browser_identity(call.id))
+    await task
+    assert session.say_calls
+
+
+async def test_nobody_joins(async_session, run, monkeypatch):
+    monkeypatch.setattr(agent_mod, "BROWSER_JOIN_SECONDS", 0.01)
+    call = await _call(async_session)
+    ctx, session = run(call)
+    await agent_mod.entrypoint(ctx)
+    await async_session.refresh(call)
+    assert (call.status, call.answered_at) == ("canceled", None)
+    assert ctx.shutdown_calls == ["caller_left"] and session.say_calls == []
+    assert await _usage(async_session) == []
+
+
+@pytest.mark.parametrize(
+    "reason",
+    [
+        rtc.DisconnectReason.CLIENT_INITIATED,
+        rtc.DisconnectReason.SIGNAL_CLOSE,
+        rtc.DisconnectReason.CONNECTION_TIMEOUT,
+        rtc.DisconnectReason.STATE_MISMATCH,
+        rtc.DisconnectReason.UNKNOWN_REASON,
+    ],
+)
+async def test_every_way_to_leave_is_a_hang_up(reason):
+    ctx = FakeJobContext()
+    captured: dict[str, str | None] = {"status": None, "end_reason": None}
+    person = SimpleNamespace(identity="browser-1", disconnect_reason=reason)
+    agent_mod.handle_browser_disconnect(ctx, person, captured, {}, uuid.uuid4())
+    await asyncio.sleep(0)
+    assert captured == {
+        "status": None,
+        "end_reason": CallEndReason.NORMAL_HANGUP.value,
+    }
+    assert ctx.shutdown_calls == ["caller_left"] and ctx.delete_room_calls == 1
+
+
+async def test_a_reconnect_or_our_own_hang_up_is_not_the_person_leaving():
+    ctx = FakeJobContext()
+    captured: dict[str, str | None] = {"status": None, "end_reason": None}
+    again = SimpleNamespace(
+        identity="browser-1", disconnect_reason=rtc.DisconnectReason.DUPLICATE_IDENTITY
+    )
+    agent_mod.handle_browser_disconnect(ctx, again, captured, {}, uuid.uuid4())
+    gone = SimpleNamespace(
+        identity="browser-1", disconnect_reason=rtc.DisconnectReason.ROOM_DELETED
+    )
+    agent_mod.handle_browser_disconnect(
+        ctx, gone, captured, {"ending": True}, uuid.uuid4()
+    )
+    assert ctx.shutdown_calls == [] and captured["end_reason"] is None
+
+
+def test_the_person_is_on_the_line_but_is_no_carrier_leg():
+    legs = LegTracker(True, lambda _i: False, browser_person="browser-1")
+    person = SimpleNamespace(
+        identity="browser-1",
+        kind=rtc.ParticipantKind.PARTICIPANT_KIND_STANDARD,
+        attributes={},
+    )
+    assert not legs.any_up()
+    legs.seen(person)
+    assert legs.any_up() and legs.records() == []
+    legs.left(person)
+    assert not legs.any_up()
+
+
+async def test_a_member_hears_what_a_caller_hears():
+    party = await agent_mod.party_on_line(uuid.uuid4(), {"transport": "browser"})
+    assert party == (None, False)
+
+
+@pytest.mark.parametrize("trial, kept", [(True, False), (False, True)])
+def test_a_free_talk_cannot_be_extended(trial, kept):
+    tool = SimpleNamespace(info=SimpleNamespace(name=extend_call.NAME))
+    left = agent_mod.without_trial_extend(
+        [tool], {"transport": "browser", "browser_trial": trial}
+    )
+    assert (left == [tool]) is kept

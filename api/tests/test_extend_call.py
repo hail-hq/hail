@@ -91,6 +91,8 @@ async def _call(
         call.from_number_id = None
         call.from_e164 = None
         call.to_e164 = None
+        call.provider = "browser"
+        call.direction = "inbound"
     s.add(call)
     await s.flush()
     if hold_cents is not None:
@@ -227,14 +229,16 @@ async def test_unbilled_call_extends_without_a_hold(
     assert await _fresh(async_session, CallBalanceHold, call.id) is None
 
 
-@pytest.mark.parametrize("kind", ["ended", "browser", "handover"])
+@pytest.mark.parametrize("kind", ["ended", "free_browser", "handover"])
 async def test_extension_refused(client, async_session, add_phone_number, quote, kind):
     call = await _call(
         async_session,
         add_phone_number,
         status="completed" if kind == "ended" else "in_progress",
-        transport="browser" if kind == "browser" else "phone",
+        transport="browser" if kind == "free_browser" else "phone",
     )
+    if kind == "free_browser":
+        call.metadata_ = {**call.metadata_, "browser_trial": True}
     if kind == "handover":
         async_session.add(
             CallEvent(
@@ -247,6 +251,22 @@ async def test_extension_refused(client, async_session, add_phone_number, quote,
     data = await _extend(client, call.id, 600)
     assert data["ok"] is False
     assert data["reason"] == ("handover" if kind == "handover" else "unavailable")
+
+
+async def test_a_paid_browser_conversation_extends_at_its_own_price(
+    client, async_session, add_phone_number, quote
+):
+    call = await _call(async_session, add_phone_number, transport="browser")
+    data = await _extend(client, call.id, 600)
+    assert data["ok"] is True
+    assert quote.legs[-1] == [
+        {
+            "direction": "inbound",
+            "carrier": "browser",
+            "number_e164": "",
+            "caller_e164": "",
+        }
+    ]
 
 
 async def test_call_without_a_hold_holds_its_whole_limit(

@@ -24,7 +24,7 @@ that is 0 or less, 300 seconds. A call runs through three steps:
    with that (cents and plan minutes as one pair) before the voicebot moves
    its deadline. It refuses when the price is unknown, once a handover dial
    was approved (that hold also pays for the contact's line), and on
-   browser calls. `calls.max_duration_seconds` grows with it, so the sweepers do
+   free calls (a trial call, a free conversation from the browser). `calls.max_duration_seconds` grows with it, so the sweepers do
    not close a call that still runs. The added minutes are billed like the
    rest of the call. Once a handover dial started, the voicebot stops
    offering it and the tool says no time can be added.

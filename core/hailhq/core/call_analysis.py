@@ -288,7 +288,6 @@ async def claim_call_to_analyze(
             # No call runs a day, so this bound only lets the (org, created)
             # index skip older rows.
             Call.created_at >= now - ANALYSIS_WINDOW - timedelta(days=1),
-            Call.transport == "phone",
             Call.status.in_(TERMINAL_CALL_STATUSES),
             Call.ended_at >= now - ANALYSIS_WINDOW,
             Call.ended_at <= now - SETTLE_DELAY,

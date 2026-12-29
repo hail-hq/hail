@@ -23,6 +23,7 @@ from hailhq.core.jsonb import merge_object
 from hailhq.core.models import Call, Email, IntegrationConnection, PhoneNumber, Sms
 from hailhq.core.plans import plan_allows
 from hailhq.core.pool import CALL_META_FROM_POOL
+from hailhq.core.schemas import BROWSER, BROWSER_CONTACTS_META
 from sqlalchemy import Integer, Text, cast, delete, func, literal_column, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -155,6 +156,12 @@ async def _channel_person(
         call = await db.get(Call, conversation_id)
         if call is None or call.organization_id != organization_id:
             return Person()
+        if call.transport == BROWSER:
+            # The signed-in person, by their own confirmed phone or email.
+            own = (call.metadata_ or {}).get(BROWSER_CONTACTS_META) or {}
+            if phone := _valid_e164(own.get("sms")):
+                return Person(phone=phone)
+            return Person(email=own.get("email"))
         phone = call.from_e164 if call.direction == "inbound" else call.to_e164
         return Person(phone=_valid_e164(phone))
     if channel == "sms":
@@ -218,7 +225,7 @@ async def business_numbers(db: AsyncSession, where: Where) -> list[str]:
         if call is None or call.organization_id != where.organization_id:
             return []
         if call.direction == "inbound":
-            return [call.to_e164]
+            return [call.to_e164] if call.to_e164 else []
         if (call.metadata_ or {}).get(CALL_META_FROM_POOL):
             return []
         return [call.from_e164]

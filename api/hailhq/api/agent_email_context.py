@@ -15,7 +15,6 @@ from typing import Literal
 from uuid import UUID
 
 from hailhq.api import deps
-from hailhq.api.browser_messaging import verified_email
 from hailhq.core.email_agent import (
     EmailScope,
     email_thread,
@@ -77,19 +76,9 @@ async def email_scope(db, call: Call | Email) -> EmailScope | None:
             route.reply_from,
             email_domain_id=route.domain.id,
         )
-    if call.transport == "browser":
-        peer = await verified_email(
-            db,
-            call.organization_id,
-            call.metadata_.get("browser_contacts", {}).get("email"),
-        )
-        caps = call.metadata_.get("browser_capabilities", {})
-        inbox = caps.get("inboxAddress") if caps.get("inboundEmailReady") else None
-    else:
-        # Caller ID and an editable profile phone do not prove ownership of
-        # an email account, even when Hail placed the call.
-        return None
-    return EmailScope(call.organization_id, peer, inbox) if peer and inbox else None
+    # Caller ID and an editable profile phone do not prove ownership of an
+    # email account, even when Hail placed the call.
+    return None
 
 
 async def source_files(db, call, reply_id, attachment_ids):
