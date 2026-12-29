@@ -205,6 +205,21 @@ async def test_a_known_caller_shows_their_name_and_next_appointment(crm) -> None
     assert all(h == {"Version": "v4"} for h in crm.headers)
 
 
+async def test_an_appointment_with_no_readable_time_hides_no_other(crm) -> None:
+    coming = _day()
+    crm.booked = [
+        {"calendarId": "cal-1", "title": "Checkup", "startTime": ""},
+        {
+            "calendarId": "cal-1",
+            "title": "Checkup",
+            "startTime": f"{coming:%Y-%m-%d %H:%M:%S}",
+            "appointmentStatus": "confirmed",
+        },
+    ]
+    out = await _tools()["highlevel_find_contact"](None, {"name": "Sam Lee"})
+    assert "Sam Lee" in out and "10:00" in out
+
+
 async def test_a_person_is_also_found_by_their_other_detail(crm) -> None:
     crm.contacts = {"sam.lee@example.com": SAM}
     out = await _tools()["highlevel_find_contact"](None, {"name": "Sam Lee"})

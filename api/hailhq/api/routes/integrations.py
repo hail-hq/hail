@@ -246,11 +246,20 @@ async def _business_accounts(
             for look in range(ACCOUNT_LOOKS):
                 if look:
                     await asyncio.sleep(DETAILS_POLL_SECONDS)
-                now = await _accounts(conn)
+                try:
+                    now = await _accounts(conn)
+                except nango.NangoError:
+                    # A later look failed: the last list read stands, as
+                    # when time runs out, and the customer picks.
+                    if seen is None:
+                        raise
+                    break
                 if len(now) > 1 and now == seen:
+                    sure = True
                     break
                 seen = now
-            sure = True
+            else:
+                sure = True
     except TimeoutError as exc:
         # Out of time during a later look: the last list read stands, but
         # one account alone is not taken for the only one: the customer picks.

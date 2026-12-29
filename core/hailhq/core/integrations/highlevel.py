@@ -446,9 +446,13 @@ async def appointments(
         event = _dict(event)
         if event.get("appointmentStatus") in ("cancelled", "invalid"):
             continue
-        at = datetime.fromisoformat(
-            str(event.get("startTime") or "").replace("Z", "+00:00")
-        )
+        try:
+            at = datetime.fromisoformat(
+                str(event.get("startTime") or "").replace("Z", "+00:00")
+            )
+        except ValueError:
+            # One event with no readable time must not hide the others.
+            continue
         if at.tzinfo is None:
             at = at.replace(tzinfo=zone)
         title = " ".join(str(event.get("title") or "").split())
