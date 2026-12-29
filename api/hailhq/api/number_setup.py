@@ -33,12 +33,12 @@ agent the texts (``name_answer``). Its number owes each channel in
 ``buy_agent_owes`` until the agent or the flow has it, or the workspace routed
 that channel itself (``end_named_agent``). ``connect_named_agent`` connects
 what is still owed and has nobody, on the same two paths: texts at once, calls
-again for up to a week when the registration fails. When nobody in the flow is
-left, the calls stay with nobody: the agent of the texts was not picked for
-them. Such a purchase and its number are outside the setup
-above, before and after it is bought: the setup never goes on that number, is
-never retired by it, and keeps waiting for its own. The same holds when the
-workspace buys the picked number itself: that ends the purchase as bought.
+again for up to a week when the registration fails. A flow with nobody left
+reads as none: the named agent takes the calls too. Such a purchase and its
+number are outside the setup above, before and after it is bought: the setup
+never goes on that number, is never retired by it, and keeps waiting for its
+own. The same holds when the workspace buys the picked number itself: that
+ends the purchase as bought.
 """
 
 from __future__ import annotations
@@ -851,15 +851,15 @@ async def _named_purchase(db: AsyncSession, number: PhoneNumber) -> NumberOffer 
 
 def _settle(purchase: NumberOffer, number: PhoneNumber, *channels: str) -> None:
     """The number owes the named agent or call flow these channels no more,
-    nor one it does not have. The flow goes with the calls, and the agent once
-    nothing is left for it."""
+    nor one it does not have. The flow goes with the calls. The agent stays
+    until both are done: it takes the calls of a flow with nobody left."""
     left = [
         c
         for c in purchase.buy_agent_owes or []
         if c in number.capabilities and c not in channels
     ]
     purchase.buy_agent_owes = left
-    if "sms" not in left and (not left or purchase.buy_call_flow is not None):
+    if not left:
         purchase.buy_connect_agent_id = None
     if "voice" not in left:
         purchase.buy_call_flow = None
@@ -946,10 +946,11 @@ async def _connect_channel(
     was_registered = number.inbound_registered_at is not None
     agents = [agent_id]
     if channel == "voice":
-        # Without a flow, as PATCH /numbers/{id} does for this agent.
-        flow = agent_flow(agent_id) if saved is None else None
-        if saved is not None:
-            flow = await _flow_for(db, saved, number)
+        flow = await _flow_for(db, saved, number)
+        if flow is None and agent_id is not None:
+            # No flow, or nobody is left in it, which reads as none: as
+            # PATCH /numbers/{id} does for this agent.
+            flow = agent_flow(agent_id)
         if flow is None:
             await db.commit()
             return

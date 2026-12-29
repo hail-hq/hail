@@ -499,13 +499,13 @@ async def test_who_left_meanwhile_is_left_out(
     assert (row.buy_agent_owes, row.buy_call_flow) == ([], None)
 
 
-async def test_a_member_who_left_gives_the_calls_to_nobody_else(
-    async_session, inbound_hooks, livekit_mock  # noqa: F811
+@pytest.mark.parametrize("named", [True, False])
+async def test_the_named_agent_takes_the_calls_of_a_flow_with_nobody_left(
+    async_session, inbound_hooks, livekit_mock, named  # noqa: F811
 ) -> None:
-    """Only a phone was picked for calls: the agent of the texts does not
-    take them."""
+    """The flow reads as none by then. With no agent named, nobody answers."""
     org, _, _ = await insert_org_and_key(async_session)
-    agent_id = await _agent(async_session, org)
+    agent_id = await _agent(async_session, org) if named else None
     user_id = await seed_member(
         async_session, org, name="Sam Lee", email="sam@example.com", phone=CONTACT_PHONE
     )
@@ -518,8 +518,9 @@ async def test_a_member_who_left_gives_the_calls_to_nobody_else(
     await async_session.commit()
     await number_setup.apply_waiting_setups(livekit_mock)
     number = await _read(async_session, PhoneNumber, number_id)
-    assert (number.voice_agent_id, number.sms_agent_id) == (None, agent_id)
-    assert await call_flows.load_flow(async_session, number_id) is None
+    assert (number.voice_agent_id, number.sms_agent_id) == (agent_id, agent_id)
+    flow = await call_flows.load_flow(async_session, number_id)
+    assert (flow is not None) is named
 
 
 async def test_a_phone_changed_since_keeps_the_flow(
