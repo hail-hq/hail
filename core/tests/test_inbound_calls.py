@@ -2127,13 +2127,18 @@ async def test_same_room_goes_on_when_the_ring_first_flow_changed(
     async_session, flow
 ) -> None:
     """The caller may be talking to the forwarded person: never refused."""
-    _org, agent, number = await _seed(async_session)
+    org, agent, number = await _seed(async_session)
     first = await inbound_calls.open_inbound_call(async_session, _attrs())
     call = await async_session.get(Call, first.metadata["call_id"])
     # The call rang a phone first, so no agent had it.
     call.status, call.agent_id = "in_progress", None
     if flow == "none":
         number.voice_agent_id = None
+    settings_row = await async_session.get(OrganizationCallSettings, org)
+    if settings_row is None:
+        settings_row = OrganizationCallSettings(organization_id=org)
+        async_session.add(settings_row)
+    settings_row.follow_caller_language = True
     await async_session.commit()
 
     again = await inbound_calls.open_inbound_call(async_session, _attrs())
@@ -2141,6 +2146,8 @@ async def test_same_room_goes_on_when_the_ring_first_flow_changed(
     assert isinstance(again, inbound_calls.Accepted)
     md = again.metadata
     assert md["resumed"] is True and md["agent_id"] is None
+    # No agent yet: the workspace's switch, like on a new call.
+    assert md["follow_caller_language"] is True
     assert md["flow"] is not None
     if flow == "agent":
         assert md["agents"][md["flow_step"]]["agent_id"] == str(agent.id)

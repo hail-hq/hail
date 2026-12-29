@@ -11,6 +11,7 @@ All notable changes to Hail are documented here. The format is based on [Keep a 
 
 ### Fixed
 
+- Calls: when the server that runs a call stops mid-call, the caller stays on the line and the agent carries on from the same point.
 - Integrations: searching for a tool is faster.
 - Texts: when you have no credits yet, the error says how to send a free trial text to your own phone.
 - Texts and emails: after your agent books an appointment, its next replies remember it and stand by the time.
@@ -45,7 +46,6 @@ Component versions cut alongside this release:
 
 ### Fixed
 
-- Calls: when the server that runs a call stops mid-call, the caller stays on the line and the agent carries on from the same point.
 - Calls: when the caller says something while the agent gets its answer ready, and that answer already covers it, like "Are you there?", the agent does not reply to it again a turn late. New questions said meanwhile still get their answer.
 - Numbers: a number you picked from the list is found again when you buy it or check its price again, also in countries where the carrier does not answer a search for the whole number.
 
