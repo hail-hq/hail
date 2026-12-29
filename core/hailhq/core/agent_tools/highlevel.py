@@ -58,6 +58,8 @@ from hailhq.core.integrations.store import (
     name_misses,
     note_booking,
     note_name_miss,
+    note_saved,
+    note_was_saved,
     usable_connection,
 )
 from hailhq.core.models import IntegrationConnection
@@ -116,6 +118,10 @@ REFUSED_NOTE = Refusal("The CRM did not accept the note.")
 MAYBE_NOTED = (
     "The CRM did not answer in time, so the note may already be saved. Do not "
     "add it again."
+)
+ALREADY_NOTED = (
+    "A note for this message is already saved, or may be. Nothing was added: "
+    "do not add it again."
 )
 NO_CALENDARS = Refusal(
     "The business has no calendar that takes bookings. Take the person's "
@@ -442,15 +448,35 @@ async def _add_note(run: _Run, args: dict[str, Any]) -> str:
     note = _text(args, "note", NOTE_CHARS)
     if not note:
         return NO_NOTE
+    async with independent_session_scope() as db:
+        if await note_was_saved(db, run.where, PROVIDER):
+            # A reply that failed after its note runs again from the start.
+            return ALREADY_NOTED
     contact = await _contact(run, args)
     if not run.time_to_write():
         return FAILED
     channel = {"call": "a call", "sms": "a text", "email": "an email"}
     body = f"From your AI agent, on {channel[run.where.channel]}: {note}"
-    failed = await _write(
-        run, highlevel.add_note(run.conn, contact, body), REFUSED_NOTE
-    )
+    try:
+        failed = await _write(
+            run, highlevel.add_note(run.conn, contact, body), REFUSED_NOTE
+        )
+    finally:
+        if run.sent:
+            await _keep_note(run)
     return failed or "Saved. The team can see the note."
+
+
+async def _keep_note(run: _Run) -> None:
+    """Remember the note on the message. The note itself is saved by now: a
+    failure here is only logged."""
+    try:
+        async with independent_session_scope() as db:
+            await note_saved(db, run.where, PROVIDER)
+    except Exception as exc:
+        logger.warning(
+            "%s: the saved note was not kept (%s)", run.where.id, type(exc).__name__
+        )
 
 
 async def _calendar(run: _Run, args: dict[str, Any]) -> highlevel.BookingCalendar | str:

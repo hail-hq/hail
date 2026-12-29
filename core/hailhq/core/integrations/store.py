@@ -40,6 +40,8 @@ __all__ = [
     "needs_account",
     "note_booking",
     "note_name_miss",
+    "note_saved",
+    "note_was_saved",
     "usable_connection",
     "workspace_connection",
 ]
@@ -331,6 +333,45 @@ async def note_booking(
         .values(metadata_=merge_object(model.metadata_, {key: str(minutes)}))
     )
     await db.commit()
+
+
+# Metadata key on a text or email the agent saved a note for in the tool:
+# ``tool_note:<provider>``.
+_SAVED_NOTE_KEY = "tool_note"
+
+
+async def note_saved(db: AsyncSession, where: Where, provider: str) -> None:
+    """Keep, on the text or email being answered, that a note was saved for it
+    (commits). As ``note_booking``: a reply that runs again saves no second
+    one."""
+    if where.channel == "call":
+        return
+    model = Sms if where.channel == "sms" else Email
+    await db.execute(
+        update(model)
+        .where(model.id == where.id, model.organization_id == where.organization_id)
+        .values(
+            metadata_=merge_object(
+                model.metadata_, {f"{_SAVED_NOTE_KEY}:{provider}": "1"}
+            )
+        )
+    )
+    await db.commit()
+
+
+async def note_was_saved(db: AsyncSession, where: Where, provider: str) -> bool:
+    """Whether ``note_saved`` kept one for this text or email."""
+    if where.channel == "call":
+        return False
+    model = Sms if where.channel == "sms" else Email
+    found = await db.scalar(
+        select(model.id).where(
+            model.id == where.id,
+            model.organization_id == where.organization_id,
+            model.metadata_.has_key(f"{_SAVED_NOTE_KEY}:{provider}"),
+        )
+    )
+    return found is not None
 
 
 async def message_bookings(

@@ -19,6 +19,8 @@ from hailhq.core.integrations.store import (
     Where,
     name_misses,
     note_name_miss,
+    note_saved,
+    note_was_saved,
 )
 from hailhq.core.models import Call, IntegrationConnection, PhoneNumber, Sms
 from hailhq.core.prompts import tool_guide_section
@@ -173,6 +175,17 @@ def crm(monkeypatch: pytest.MonkeyPatch):
     monkeypatch.setattr(tools, "key_lock", no_lock)
     monkeypatch.setattr(tools, "note_booking", note)
     monkeypatch.setattr(tools, "message_bookings", noted)
+    kept: set[uuid.UUID] = set()
+
+    async def saved(_db, where, _provider):
+        if where.channel != "call":
+            kept.add(where.id)
+
+    async def was_saved(_db, where, _provider):
+        return where.id in kept
+
+    monkeypatch.setattr(tools, "note_saved", saved)
+    monkeypatch.setattr(tools, "note_was_saved", was_saved)
     monkeypatch.setattr(tools, "note_name_miss", miss)
     monkeypatch.setattr(tools, "name_misses", misses)
     monkeypatch.setattr(tools, "session_scope", _Session)
@@ -421,6 +434,57 @@ async def test_a_new_person_is_added_with_their_note(crm) -> None:
     [note] = crm.sent("/notes/")
     assert note["relations"] == [{"objectKey": "contact", "recordId": "c-new"}]
     assert "Wants a quote for &lt;2 rooms&gt;" in note["body"]
+
+
+@pytest.mark.parametrize("channel", ["sms", "email"])
+async def test_a_reply_that_runs_again_saves_no_second_note(crm, channel) -> None:
+    args = {"note": "Wants a quote", "name": "Sam Lee"}
+    first = await _tools(channel)["highlevel_add_note"](None, args)
+    assert first == "Saved. The team can see the note."
+    # The reply failed after the note: a new run of the same message.
+    assert await _tools(channel)["highlevel_add_note"](None, args) == (
+        tools.ALREADY_NOTED
+    )
+    assert len(crm.sent("/notes/")) == 1
+
+
+async def test_a_note_the_crm_refused_can_be_sent_again(crm, monkeypatch) -> None:
+    add = highlevel.add_note
+
+    async def refuse(*_args):
+        raise nango.NangoError(400, "no")
+
+    monkeypatch.setattr(highlevel, "add_note", refuse)
+    run = _tools("sms")["highlevel_add_note"]
+    assert await run(None, {"note": "x"}) == tools.REFUSED_NOTE
+    monkeypatch.setattr(highlevel, "add_note", add)
+    assert await run(None, {"note": "x"}) == "Saved. The team can see the note."
+
+
+async def test_a_saved_note_is_kept_on_its_message(async_session) -> None:
+    org = uuid.uuid4()
+    sms = Sms(
+        organization_id=org,
+        provider="twilio",
+        from_e164="+12125550100",
+        to_e164="+12125550199",
+        direction="inbound",
+        status="received",
+        body="Hi",
+        metadata_={"kept": "yes"},
+    )
+    async_session.add(sms)
+    await async_session.commit()
+    where = Where(org, "sms", sms.id)
+    assert not await note_was_saved(async_session, where, "highlevel")
+    await note_saved(async_session, where, "highlevel")
+    assert await note_was_saved(async_session, where, "highlevel")
+    assert not await note_was_saved(async_session, where, "other")
+    # Another workspace never reads it.
+    other = Where(uuid.uuid4(), "sms", sms.id)
+    assert not await note_was_saved(async_session, other, "highlevel")
+    await async_session.refresh(sms)
+    assert sms.metadata_["kept"] == "yes"
 
 
 async def test_a_note_keeps_an_email_address_but_no_link(crm) -> None:
