@@ -433,8 +433,8 @@ def flow_without_missing(
     """The flow without the agents not in ``agents`` and the people not in
     ``people`` (wire ids): for a flow saved before its number exists, which
     they can leave meanwhile. A ring step keeps its other people. One with
-    nobody left goes, and the step after it on no answer takes its place. An
-    agent step goes with its agent, and a call that gets there ends, as on a
+    nobody left goes, and the step a call that rings nobody goes to takes its
+    place. An agent step goes with its agent, and a call that gets there ends, as on a
     number's own flow. None when nothing that answers is left."""
     nodes: dict[str, FlowNodeIn] = {}
     gone: set[str] = set()
@@ -451,7 +451,14 @@ def flow_without_missing(
             nodes[node.key] = node
     if not gone:
         return flow.model_copy(update={"nodes": list(nodes.values())})
-    after = {e.from_key: e.to_key for e in flow.edges if e.kind == "no_answer"}
+    # As a call leaves a ring with nobody to ring: ``failed``, else
+    # ``no_answer``.
+    after = {
+        e.from_key: e.to_key
+        for kind in ("no_answer", "failed")
+        for e in flow.edges
+        if e.kind == kind
+    }
 
     def lands(key: str) -> str | None:
         seen: set[str] = set()

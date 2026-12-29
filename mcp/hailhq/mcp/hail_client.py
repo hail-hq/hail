@@ -76,6 +76,7 @@ from hailhq.core.schemas import (
     PendingPurchase,
     PendingPurchaseCreate,
     PendingPurchaseList,
+    PendingPurchaseUpdate,
     PhoneNumberListResponse,
     PhoneNumberResponse,
     PhoneNumberRoutingUpdate,
@@ -648,6 +649,31 @@ class HailClient:
     async def list_pending_purchases(self) -> dict[str, Any]:
         resp = await self._client.get("/numbers/pending-purchases")
         return PendingPurchaseList.model_validate(_decode(resp)).model_dump(mode="json")
+
+    async def update_pending_purchase(
+        self,
+        purchase_id: str,
+        *,
+        connect_agent_id: str | None = None,
+        call_flow: dict[str, Any] | None = None,
+        clear_agent: bool = False,
+        clear_call_flow: bool = False,
+    ) -> dict[str, Any]:
+        """PATCH /numbers/pending-purchases/{id}: who answers the number once
+        it is bought. ``clear_*`` sends null."""
+        fields: dict[str, Any] = {}
+        if connect_agent_id is not None or clear_agent:
+            fields["connect_agent_id"] = connect_agent_id
+        if call_flow is not None or clear_call_flow:
+            fields["call_flow"] = call_flow
+        body = PendingPurchaseUpdate.model_validate(fields).model_dump(
+            mode="json", exclude_unset=True
+        )
+        purchase_id_ = _path_id(purchase_id, name="purchase_id")
+        resp = await self._client.patch(
+            f"/numbers/pending-purchases/{purchase_id_}", json=body
+        )
+        return PendingPurchase.model_validate(_decode(resp)).model_dump(mode="json")
 
     async def cancel_pending_purchase(self, purchase_id: str) -> None:
         purchase_id_ = _path_id(purchase_id, name="purchase_id")

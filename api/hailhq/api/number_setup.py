@@ -953,7 +953,13 @@ async def _connect_channel(
         if flow is None:
             await db.commit()
             return
-        await replace_flow(db, number, flow)
+        try:
+            await replace_flow(db, number, flow)
+        except FlowSaveError as exc:
+            # Refused before anything is written, and so on every try.
+            logger.warning("call flow not put on %s: %s", number_id, exc.msg)
+            await db.commit()
+            return
         agents = [n.agent_id for n in flow.nodes if n.agent_id]
         lk = lk or await get_livekit_optional()
         await refresh_registration(db, lk, number)

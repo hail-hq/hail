@@ -580,6 +580,20 @@ def _phone_first(*rings):
             set(),
             ({"s": None, "a": AGENT}, {("s", "a", "next")}),
         ),
+        # A call that rings nobody follows ``failed`` first.
+        (
+            flow(
+                [n("s", "start"), n("r", "ring"), n("a", "agent"), n("x", "end")],
+                [
+                    e("s", "r", "next"),
+                    e("r", "x", "no_answer"),
+                    e("r", "a", "failed"),
+                ],
+            ),
+            {AGENT},
+            set(),
+            ({"s": None, "a": AGENT}, {("s", "a", "next")}),
+        ),
         # Two in a row left.
         (
             _phone_first(n("r", "ring"), n("q", "ring")),

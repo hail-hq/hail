@@ -250,7 +250,9 @@ caller's number, as for an [agent handover](agents.md#hand-over-to-a-person).
   `FlowIn`, `FlowOut` and `PhoneCheckCreate` in the
   [OpenAPI spec](../../openapi/openapi.yaml) and the
   [API reference](https://hail.so/docs/api).
-- [MCP](mcp.md): `get_call_flow`, `set_call_flow` and `delete_call_flow`.
+- [MCP](mcp.md): `get_call_flow`, `set_call_flow` and `delete_call_flow`, and
+  `call_flow` in `create_pending_purchase` and `update_pending_purchase`.
   Check phones through the API or the CLI.
-- [CLI](cli.md): `hail numbers flow get|set|delete` and
+- [CLI](cli.md): `hail numbers flow get|set|delete`,
+  `hail numbers pending create|update --flow-file` and
   `hail phone-checks start|get|confirm|list|stop`.

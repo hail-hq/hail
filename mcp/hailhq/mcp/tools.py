@@ -56,6 +56,7 @@ Exposes the following tools to the calling agent:
 * ``create_pending_purchase`` — buy a quoted number once its registration is
   approved (spends money then; needs ``confirm_total_cents``)
 * ``list_pending_purchases`` — the purchases waiting for an approval, and their results
+* ``update_pending_purchase`` — change who answers the number of a waiting one
 * ``cancel_pending_purchase`` — stop one, so the number is not bought
 * ``list_numbers`` — page through the workspace's numbers
 * ``get_number`` — fetch one number
@@ -1151,6 +1152,40 @@ async def create_pending_purchase(
 async def list_pending_purchases(*, client: HailClient) -> dict[str, Any]:
     try:
         return await client.list_pending_purchases()
+    except HailAPIError as exc:
+        return _format_api_error(exc)
+    except httpx.TransportError:
+        return {"error": _TRANSPORT_ERROR}
+
+
+async def update_pending_purchase(
+    *,
+    client: HailClient,
+    purchase_id: str,
+    connect_agent_id: str | None = None,
+    call_flow: dict[str, Any] | None = None,
+    clear_agent: bool = False,
+    clear_call_flow: bool = False,
+) -> dict[str, Any]:
+    purchase_id_ = _as_uuid(purchase_id)
+    if purchase_id_ is None:
+        return _not_uuid("purchase_id")
+    if connect_agent_id is not None and _as_uuid(connect_agent_id) is None:
+        return _not_uuid("connect_agent_id")
+    if clear_agent and connect_agent_id is not None:
+        return {"error": "use connect_agent_id or clear_agent, not both"}
+    if clear_call_flow and call_flow is not None:
+        return {"error": "use call_flow or clear_call_flow, not both"}
+    try:
+        return await client.update_pending_purchase(
+            purchase_id_,
+            connect_agent_id=connect_agent_id,
+            call_flow=call_flow,
+            clear_agent=clear_agent,
+            clear_call_flow=clear_call_flow,
+        )
+    except ValidationError as exc:
+        return {"error": _validation_error_message(exc)}
     except HailAPIError as exc:
         return _format_api_error(exc)
     except httpx.TransportError:
@@ -4113,6 +4148,65 @@ def register_tools(
         try:
             async with _client_for(ctx, mode=mode, singleton=singleton) as client:
                 return await list_pending_purchases(client=client)
+        except RuntimeError as exc:
+            return {"error": str(exc)}
+
+    @mcp_app.tool(
+        name="update_pending_purchase",
+        title="Change who answers a number bought on approval",
+        annotations=ToolAnnotations(
+            title="Change who answers a number bought on approval",
+            readOnlyHint=False,
+            destructiveHint=True,
+            idempotentHint=True,
+            openWorldHint=False,
+        ),
+    )
+    async def update_pending_purchase_tool(
+        ctx: Context,
+        purchase_id: Annotated[
+            str, _d("Purchase ID, from ``list_pending_purchases``.")
+        ],
+        connect_agent_id: Annotated[
+            str | None,
+            _d(
+                "Agent ID, from ``list_agents``: the agent that answers the "
+                "number's calls and texts, or its texts only while a "
+                "``call_flow`` is saved. Omitted: the saved one stays."
+            ),
+        ] = None,
+        call_flow: Annotated[
+            dict | None,
+            _d(
+                "What happens when someone calls the number: an object with the "
+                "``nodes`` and ``edges`` of ``set_call_flow``, as in "
+                "``create_pending_purchase``. It replaces the saved one. "
+                "Omitted: the saved one stays."
+            ),
+        ] = None,
+        clear_agent: Annotated[bool, _d("``true`` removes the saved agent.")] = False,
+        clear_call_flow: Annotated[
+            bool, _d("``true`` removes the saved call flow.")
+        ] = False,
+    ) -> dict[str, Any]:
+        """Change who answers a number while its purchase waits for an approval.
+
+        Only the values sent change. The purchase itself stays as it is, and a
+        stopped one is not started again: it returns 404. A number that is
+        bought already returns 409; ``route_number`` and ``set_call_flow``
+        change that one.
+        Returns the purchase with ``connect_agent_id`` and ``call_flow`` as
+        saved, or an error."""
+        try:
+            async with _client_for(ctx, mode=mode, singleton=singleton) as client:
+                return await update_pending_purchase(
+                    client=client,
+                    purchase_id=purchase_id,
+                    connect_agent_id=connect_agent_id,
+                    call_flow=call_flow,
+                    clear_agent=clear_agent,
+                    clear_call_flow=clear_call_flow,
+                )
         except RuntimeError as exc:
             return {"error": str(exc)}
 

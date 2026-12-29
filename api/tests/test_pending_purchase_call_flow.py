@@ -403,6 +403,25 @@ async def test_the_tries_end_after_a_week(
     assert (row.buy_call_flow, row.buy_connect_agent_id) == (None, None)
 
 
+async def test_a_flow_the_number_refuses_is_not_tried_again(
+    async_session, monkeypatch, inbound_hooks, livekit_mock  # noqa: F811
+) -> None:
+    org, _, _ = await insert_org_and_key(async_session)
+    [person, _] = await _two_people(async_session, org)
+    number_id, quote_id = await _flow_bought(
+        async_session, org, _forward_body([person])
+    )
+
+    async def refuses(*_args):
+        raise call_flows.FlowSaveError("ring", "refused", "targets")
+
+    monkeypatch.setattr(number_setup, "replace_flow", refuses)
+    await number_setup.apply_waiting_setups(livekit_mock)
+    assert await call_flows.load_flow(async_session, number_id) is None
+    row = await _read(async_session, NumberOffer, quote_id)
+    assert (row.buy_agent_owes, row.buy_call_flow) == ([], None)
+
+
 @pytest.mark.parametrize(
     ("caps", "calls", "texts"),
     [(("voice",), True, False), (("sms",), False, True)],
