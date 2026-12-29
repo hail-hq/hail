@@ -6074,6 +6074,10 @@ class PendingPurchase(BaseModel):
     number_type: str = Field(
         description="The number type: local, mobile, toll_free or national."
     )
+    capabilities: list[str] = Field(
+        default_factory=list,
+        description="Channels the number supports: ['voice'], ['sms'], or both. One without 'voice' takes no `call_flow`.",
+    )
     locality: str | None = Field(default=None, description="The number's place.")
     region: str | None = Field(default=None, description="The number's region.")
     subject_type: Literal["person", "business"] = Field(

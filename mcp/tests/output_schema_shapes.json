@@ -1405,6 +1405,12 @@
        }
       ]
      },
+     "capabilities": {
+      "items": {
+       "type": "string"
+      },
+      "type": "array"
+     },
      "connect_agent_id": {
       "anyOf": [
        {
@@ -5440,6 +5446,12 @@
           }
          ]
         },
+        "capabilities": {
+         "items": {
+          "type": "string"
+         },
+         "type": "array"
+        },
         "connect_agent_id": {
          "anyOf": [
           {
@@ -8657,6 +8669,12 @@
         "type": "null"
        }
       ]
+     },
+     "capabilities": {
+      "items": {
+       "type": "string"
+      },
+      "type": "array"
      },
      "connect_agent_id": {
       "anyOf": [

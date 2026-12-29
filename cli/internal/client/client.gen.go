@@ -5457,6 +5457,9 @@ type PendingPurchase struct {
 	// CallFlow The call flow Hail puts on the number once it is bought, in the shape PUT /numbers/{number_id}/call-flow takes. An agent that was deleted or a person who left the workspace is left out, and no longer rings or answers. Null when none was saved, when nobody in it is left, and once Hail is done with calls: the flow is on the number, calls were routed or the number released first, or they were still not set up a week after the purchase. GET /numbers/{number_id}/call-flow shows the flow the number has.
 	CallFlow *PendingCallFlow `json:"call_flow,omitempty"`
 
+	// Capabilities Channels the number supports: ['voice'], ['sms'], or both. One without 'voice' takes no `call_flow`.
+	Capabilities *[]string `json:"capabilities,omitempty"`
+
 	// ConnectAgentId The agent Hail connects to the number once it is bought: to its calls and texts, or to its texts only with a `call_flow`. Null when none was named, when that agent was deleted, and once Hail is done with what it answers: the agent answers it, the number was routed or released first, or calls were still not set up a week after the purchase. The number shows the agents it has.
 	ConnectAgentId *openapi_types.UUID `json:"connect_agent_id,omitempty"`
 

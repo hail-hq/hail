@@ -106,6 +106,7 @@ def _out(row: NumberOffer) -> PendingPurchase:
         e164=offer.e164,
         country_code=offer.country_code,
         number_type=offer.number_type,
+        capabilities=offer.capabilities,
         locality=offer.locality,
         region=offer.region,
         subject_type=row.buy_subject_type,

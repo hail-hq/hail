@@ -181,7 +181,8 @@ async def test_a_number_without_calls_takes_no_call_flow(client, async_session) 
     )
     assert resp.status_code == 422, resp.text
     assert resp.json()["detail"][0]["loc"] == ["body", "call_flow"]
-    await _ask(client, key, quote_id)
+    asked = await _ask(client, key, quote_id)
+    assert asked["capabilities"] == ["sms"]
     refused = await _change(
         client, key, quote_id, 422, call_flow=_forward_body([person])
     )

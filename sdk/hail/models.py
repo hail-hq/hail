@@ -530,6 +530,8 @@ class PendingPurchase(BaseModel):
     e164: str | None = None
     country_code: str
     number_type: str
+    # Channels: "voice", "sms" or both. One without "voice" takes no call flow.
+    capabilities: list[str] = []
     locality: str | None = None
     region: str | None = None
     subject_type: Literal["person", "business"]

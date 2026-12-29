@@ -15974,6 +15974,14 @@ components:
           type: string
           title: Number Type
           description: "The number type: local, mobile, toll_free or national."
+        capabilities:
+          items:
+            type: string
+          type: array
+          title: Capabilities
+          description:
+            "Channels the number supports: ['voice'], ['sms'], or both.
+            One without 'voice' takes no `call_flow`."
         locality:
           anyOf:
             - type: string
