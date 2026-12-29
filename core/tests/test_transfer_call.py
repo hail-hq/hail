@@ -3,7 +3,7 @@ import uuid
 from unittest.mock import AsyncMock
 
 from hailhq.core.agent_tools import transfer_call
-from hailhq.core.agent_tools.spec import BridgeOutcome, ToolContext
+from hailhq.core.agent_tools.spec import BridgeOutcome, Refusal, ToolContext
 
 CID = str(uuid.uuid4())
 META = {"handover_targets": [{"contact_id": CID, "label": "Sam", "note": "Billing"}]}
@@ -715,5 +715,7 @@ async def test_from_the_browser_the_agent_never_says_it_connects() -> None:
     assert "say nothing before" in spec.description
     assert "First tell the caller you are connecting" not in spec.description
     ctx, _, bridge = _ctx({"ok": False, "spoken": "No phone rings."})
-    assert await spec.execute(ctx, {"contact": "Sam"}) == "No phone rings."
+    said = await spec.execute(ctx, {"contact": "Sam"})
+    assert isinstance(said, Refusal) and '"No phone rings."' in said
+    assert said.startswith("Nobody was called")
     bridge.assert_not_awaited()

@@ -49,6 +49,12 @@ _SAMPLE_PASS = (
     "Tell the caller you are passing them to {name} now and say goodbye, "
     "then end the call."
 )
+# The answer in a conversation from the browser. As a plain sentence the model
+# still says that it is connecting the caller.
+_BROWSER_ANSWER = (
+    "Nobody was called and nobody is being connected. Tell the caller this, in "
+    'the language of the conversation, and offer more help: "{spoken}"'
+)
 # Instruction to the agent when the dial ends without a connect.
 _NO_ANSWER = "{name} could not pick up. Tell the caller and offer to take a message."
 # How long a new transfer waits for a ring that is ending (a cancel in the
@@ -173,6 +179,9 @@ def bind(metadata: dict[str, Any]) -> ToolSpec | None:
     # dialed: the agent says it passes the call, and Hail rings the person
     # next with the passed call.
     sample = sample_step(metadata) == "agent"
+    # A conversation from the browser has no phone number to ring from: the
+    # tool's answer says who a phone call would reach.
+    browser = metadata.get("transport") == BROWSER
     on_call = set() if sample else {t["label"] for t in targets if t.get("on_call")}
 
     def _entry(t: dict) -> str:
@@ -282,7 +291,8 @@ def bind(metadata: dict[str, Any]) -> ToolSpec | None:
         if not route.get("ok"):
             ringing[0] = None
             ring_over.set()
-            return Refusal(str(route.get("spoken") or SPOKEN_FALLBACK))
+            spoken = str(route.get("spoken") or SPOKEN_FALLBACK)
+            return Refusal(_BROWSER_ANSWER.format(spoken=spoken) if browser else spoken)
         notice = {
             "tool_invocation_id": invocation_id,
             "call_id": str(ctx.call_id),
@@ -342,13 +352,11 @@ def bind(metadata: dict[str, Any]) -> ToolSpec | None:
         # connecting them and that it is still here while it rings.
         return None
 
-    # A conversation from the browser has no phone number to ring from: the
-    # tool's answer says who a phone call would reach.
     how = (
         "The caller talks from the browser, so no phone rings and nobody is "
         "connected: say nothing before you call this tool, then tell the "
         "caller what its answer says. Never say that you are connecting them."
-        if metadata.get("transport") == BROWSER
+        if browser
         else "First tell the caller you are connecting them, and that you are "
         "still here while it rings so they can say stop if they change their "
         "mind. This tool starts the ring and returns at once; say nothing "
