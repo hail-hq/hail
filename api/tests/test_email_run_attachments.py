@@ -500,6 +500,48 @@ async def test_a_reply_the_tool_sent_with_files_counts_once(
 
 
 @pytest.mark.asyncio
+async def test_a_file_reply_after_the_fallback_took_over_counts_at_the_send(
+    client, async_session, monkeypatch, email_mock
+):
+    org, _, _, inbound = await _seed(async_session)
+    async_session.add(
+        OrgProviderConfig(
+            organization_id=org,
+            layer="llm",
+            provider="anthropic",
+            encrypted_api_key="x",
+            params={"model": "m"},
+            is_active=True,
+            fallback_enabled=True,
+        )
+    )
+    await async_session.commit()
+    att = await file(async_session, inbound)
+    s3 = AsyncMock()
+    s3.fetch_raw.return_value = b"pngdata"
+    monkeypatch.setattr(emails, "get_s3_mail", lambda: s3)
+    sent = await post(
+        client,
+        "/internal/agent/email-run/send-email",
+        {
+            "inbound_email_id": str(inbound.id),
+            "tool_invocation_id": str(uuid.uuid4()),
+            "recipient_name": "sender",
+            "subject": "Your file",
+            "body_text": "Here is the original file.",
+            "reply_to_email_id": str(inbound.id),
+            "attachment_ids": [str(att.id)],
+            "hail_model": True,
+        },
+    )
+    assert sent.json()["ok"], sent.text
+    # The worker's own post finds it counted.
+    assert len(await _answered(async_session, org)) == 1
+    await _reply_by(client, inbound.id, hail_model=True)
+    assert len(await _answered(async_session, org)) == 1
+
+
+@pytest.mark.asyncio
 async def test_a_reply_with_files_that_the_worker_resends_counts(
     client, async_session, monkeypatch, email_mock
 ):

@@ -260,7 +260,9 @@ async def _execute(ctx: ToolContext, args: dict[str, Any]) -> str:
             f"send_email\x00{key_name}\x00{subject}\x00{body_text}" + files,
         )
         path = "/internal/agent/email-run/send-email"
-        source = {"inbound_email_id": str(ctx.inbound_email_id)}
+        source: dict[str, Any] = {"inbound_email_id": str(ctx.inbound_email_id)}
+        if ctx.hail_model is not None and ctx.hail_model():
+            source["hail_model"] = True
     else:
         invocation = uuid.uuid4()
         path = "/internal/agent/send-email"

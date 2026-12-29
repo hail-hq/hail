@@ -136,7 +136,9 @@ class ReplyWork:
         return not self.hail_model or needed <= EMAIL_REPLY_WORK
 
 
-def _tool_context(claimed: ClaimedEmailReply, api: AgentApiClient) -> ToolContext:
+def _tool_context(
+    claimed: ClaimedEmailReply, api: AgentApiClient, work: ReplyWork
+) -> ToolContext:
     """The run's tools are bound to the row, never to the model's arguments."""
     return ToolContext(
         call_id=None,
@@ -145,6 +147,7 @@ def _tool_context(claimed: ClaimedEmailReply, api: AgentApiClient) -> ToolContex
         hangup=None,
         send_dtmf=None,
         inbound_email_id=claimed.email.id,
+        hail_model=lambda: work.hail_model,
     )
 
 
@@ -191,7 +194,7 @@ async def generate_reply(
     own = org_cfgs.get("llm")
     work = ReplyWork(own)
     llm = build_llm(None, own, on_house_metrics=work.add)
-    tctx = _tool_context(claimed, api)
+    tctx = _tool_context(claimed, api, work)
     by_name = {s.name: s for s in specs}
     tool_time = HttpToolTime()
 

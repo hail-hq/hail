@@ -1372,6 +1372,70 @@ async def test_a_full_reply_reads_no_more_but_still_sends(acts) -> None:
     ]
 
 
+async def test_files_asked_for_at_once_are_read_while_they_fit() -> None:
+    asked = [
+        FunctionToolCall(
+            name="read_email",
+            arguments=json.dumps({"email_id": "e", "attachment_id": str(n)}),
+            call_id=str(n),
+        )
+        for n in range(3)
+    ]
+    seen: list[list[str]] = []
+
+    class ThreeReads:
+        def chat(self, *, chat_ctx, **_kwargs):
+            seen.append(
+                [i.output for i in chat_ctx.items if i.type == "function_call_output"]
+            )
+            delta = SimpleNamespace(
+                content=None if len(seen) == 1 else "Two of three.",
+                tool_calls=asked if len(seen) == 1 else [],
+            )
+
+            @asynccontextmanager
+            async def stream():
+                async def chunks():
+                    yield SimpleNamespace(delta=delta)
+
+                yield chunks()
+
+            return stream()
+
+        async def aclose(self):
+            pass
+
+    ran = AsyncMock(return_value=("a page", False))
+    text = await run_chat(
+        ThreeReads(),
+        [{"role": "user", "content": "Hi"}],
+        [],
+        ran,
+        max_rounds=6,
+        log_label="t",
+        has_room=emailbot.ReplyWork(None).has_room,
+    )
+    assert text == "Two of three."
+    assert [c.args[0].call_id for c in ran.await_args_list] == ["0", "1"]
+    assert seen[-1] == ["a page", "a page", NO_WORK_LEFT]
+
+
+@pytest.mark.parametrize("took_over", [False, True])
+async def test_a_tool_send_says_whose_model_worked(took_over) -> None:
+    claimed = SimpleNamespace(
+        email=SimpleNamespace(id=uuid.uuid4()),
+        agent=SimpleNamespace(organization_id=uuid.uuid4()),
+    )
+    api = SimpleNamespace(post=AsyncMock(return_value={"ok": True, "spoken": "Sent."}))
+    work = emailbot.ReplyWork(_own())
+    tctx = emailbot._tool_context(claimed, api, work)
+    if took_over:
+        work.add(_metrics(prompt=100))
+    args = {"recipient_name": "sender", "subject": "Hi", "body_text": "Your file."}
+    await send_email.SPEC.execute(tctx, args)
+    assert api.post.await_args.args[1].get("hail_model", False) is took_over
+
+
 @pytest.mark.parametrize("own,want", [(None, True), (_own(), False)])
 async def test_the_reply_says_whose_model_wrote_it(
     async_session, monkeypatch, own, want

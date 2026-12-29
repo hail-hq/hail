@@ -2112,6 +2112,9 @@ class AgentEmailRunEmailRequest(AgentEmailRunBase):
     attachment_ids: list[UUID] = Field(default_factory=list, max_length=10)
     subject: str = Field(min_length=1, max_length=MAX_SUBJECT_CHARS)
     body_text: str = Field(min_length=1, max_length=EMAIL_MAX_BODY_CHARS)
+    # True when a model Hail pays for worked on the run before this send, also
+    # as the fallback of the workspace's own one.
+    hail_model: bool = False
 
 
 class AgentEmailRunSmsRequest(AgentEmailRunBase):
@@ -2263,7 +2266,7 @@ async def agent_email_run_send_email(
         # Marked here, not by the worker's later request: after this send the
         # model may write nothing more, or the run may fail, and none comes.
         llm = (await load_org_provider_configs(db, org)).get("llm")
-        if llm is None or llm.encrypted_api_key is None:
+        if body.hail_model or llm is None or llm.encrypted_api_key is None:
             meta[HAIL_MODEL_KEY] = True
     to_sender = parent is not None or normalize_address(recipient) == normalize_address(
         inbound.from_address

@@ -91,10 +91,11 @@ async def run_chat(
     runs_when_full: Callable[[FunctionToolCall], bool] = lambda _call: False,
 ) -> str:
     """The model's text over the chat. Each tool result goes back into the chat
-    and the model is asked again, for at most ``max_rounds`` model calls. When
-    ``has_room`` says the asked tools no longer fit, only those that
-    ``runs_when_full`` allows run, and the next call must write the text. Closes ``llm``: plugin LLMs own an HTTP
-    client each, and one is built per reply."""
+    and the model is asked again, for at most ``max_rounds`` model calls. The
+    asked tools run in order while ``has_room`` says they fit together. Of the
+    rest, only those that ``runs_when_full`` allows run, and the next call must
+    write the text. Closes ``llm``: plugin LLMs own an HTTP client each, and one
+    is built per reply."""
     chat_ctx = chat_context(messages)
     text = ""
     full = False
@@ -124,12 +125,19 @@ async def run_chat(
                 raise RuntimeError("model made a tool call on the last round")
             if not calls or last:
                 break
-            full = has_room is not None and not has_room(calls)
+            # Decided before any of them runs, so the reads that fit are done
+            # even when the model asks for more at once than the limit allows.
+            fitting: list[FunctionToolCall] = []
+            runs: list[bool] = []
             for call in calls:
+                fits = has_room is None or has_room([*fitting, call])
+                if fits:
+                    fitting.append(call)
+                runs.append(fits or runs_when_full(call))
+            full = len(fitting) < len(calls)
+            for call, allowed in zip(calls, runs):
                 output, is_error = (
-                    await run_tool(call)
-                    if not full or runs_when_full(call)
-                    else (NO_WORK_LEFT, True)
+                    await run_tool(call) if allowed else (NO_WORK_LEFT, True)
                 )
                 logger.info(
                     "%s agent tool round=%d error=%s",
