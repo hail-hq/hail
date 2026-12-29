@@ -30,8 +30,7 @@ import (
 const DefaultAuthURL = "https://hail.so"
 
 // deviceClientID identifies this CLI to the device-authorization endpoint.
-// Free-form for now (no client allowlist on the server) but kept stable so
-// audit logs remain coherent if one is added.
+// Keep it stable so audit logs stay coherent.
 const deviceClientID = "hail-cli"
 
 // RFC 8628 § 3.5 token-endpoint error codes. Hoisted so the polling switch

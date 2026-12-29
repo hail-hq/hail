@@ -13,7 +13,7 @@
 ## Global Constraints
 
 - hail work on branch `feat/stt-operating-point` off `main` (this repo).
-- hail-website work in a **git worktree** off `master` (the hail-website main checkout has uncommitted unrelated work on `feat/competitive-pricing-page` — do not touch the main checkout). Branch `feat/console-speechmatics-stt`. Create via `git -C <hail-website root> worktree add <hail-website worktree> -b feat/console-speechmatics-stt origin/master`.
+- hail-website work in a **git worktree** off `master`. Branch `feat/console-speechmatics-stt`. Create via `git -C <hail-website root> worktree add <hail-website worktree> -b feat/console-speechmatics-stt origin/master`.
 - Conventional Commits. NEVER any Co-Authored-By / AI-attribution trailer.
 - hail: `uv run pytest <pkg>/tests -q` from repo root; `uv run ruff check --fix` + `uvx black` before commits. hail-website: `pnpm test` (vitest), `pnpm lint` if present (check package.json scripts).
 - Ship PR 2a before merging PR 2b's operating-point UI (a console PUT carrying `operating_point` 422s against today's backend). PR 2b's provider-select-only parts work against today's backend but ship together with the field for one review cycle.
@@ -237,7 +237,7 @@ One review per repo diff (hail: `main..feat/stt-operating-point`; website worktr
 
 ---
 
-## Part C — owner rulings on the four product calls (2026-08-07)
+## Part C — rulings on the four product calls (2026-08-07)
 
 Rulings: (1) = option c, (2) = option b, (3) = accept/no work, (4) = leave + startup warning.
 Unifying rule for C1: **`fallback_enabled` on a BYO row is consent to house-provider rerouting; without it, a capability mismatch is an error, never a silent reroute.**

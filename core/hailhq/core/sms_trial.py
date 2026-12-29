@@ -64,8 +64,7 @@ TRIAL_COST_LIMIT_MICROS = 2_000_000
 # texts. Each text keeps the person who set up its trial phone.
 PERSON_COST_LIMIT_MICROS = 2_000_000
 # What trial and code texts outside the US and Canada may cost Hail in any 24
-# hours, from every workspace together. Texts abroad can earn a fraudster money, and
-# many logins get past the limits above. Reaching it pauses those texts until
+# hours, from every workspace together. Reaching it pauses those texts until
 # earlier ones leave the window, and is logged at error level.
 ABROAD_DAY_COST_LIMIT_MICROS = 20_000_000
 _COST_WINDOW = timedelta(hours=24)

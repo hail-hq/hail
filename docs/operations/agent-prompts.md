@@ -299,7 +299,7 @@ The normal `read_email` tool uses the same checks. Ordinary phone calls cannot
 read email history. Neither caller ID nor an editable profile phone proves
 email ownership. Browser sessions use the signed-in account's verified email.
 
-`send_email` on a phone call (owner decision, 2026-11-19): caller ID may pick
+`send_email` on a phone call: caller ID may pick
 the caller's own address on file, with limits. Caller ID can be faked.
 
 - Only the reserved `recipient_name` `me` (also `caller`) uses it. On a
@@ -344,8 +344,7 @@ the caller's own address on file, with limits. Caller ID can be faked.
   - No secret key (self-host): the address found is used for that send
     and nothing is kept; a spelled address is compared with it in memory.
 - Still none: the caller may spell one (`email_address`, only with `me`).
-  This reverses the old "no spoken address" rule for the caller's own
-  follow-up only (owner decision, 2026-12-09). Caps (raised 2026-12-11):
+  A spoken address is for the caller's own follow-up only. Caps:
   `MAX_CALL_EMAILS` (3) per call, `MAX_SPOKEN_EMAILS_PER_ADDRESS_PER_DAY` (5)
   to one address a day, `MAX_SPOKEN_EMAILS_PER_DAY` (50) per workspace a
   day. Each cap has its own refusal, so the agent gives the real reason. Its
@@ -376,7 +375,7 @@ the caller's own address on file, with limits. Caller ID can be faked.
 In an email run, `me` is the sender that DMARC proved. Like a name saved
 with their address, it sends its own email, and the run's reply still
 follows. With original files, it is the run's threaded reply instead. Email
-runs may still email saved contacts by name (owner decision, 2026-11-19).
+runs may still email saved contacts by name.
 
 Stored transcripts contain spoken user/assistant text only. Send receipts
 mean provider acceptance, never delivery. Disabled providers expose no send

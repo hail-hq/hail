@@ -8,7 +8,7 @@
 
 **Tech Stack:** FastAPI, SQLAlchemy 2 async, Alembic (hand-written), Pydantic v2, pytest (async), Go CLI codegen, FastMCP.
 
-**Spec:** `docs/superpowers/specs/2026-11-15-us-trial-texting-design.md`. Owner decisions in this plan override the spec where they differ.
+**Spec:** `docs/superpowers/specs/2026-11-15-us-trial-texting-design.md`. This plan wins over the spec where they differ.
 
 ## Global Constraints
 
@@ -17,7 +17,7 @@
 - Cap: 25 trial texts per workspace, ever. No daily limit, no end date. An approved US registration does not end the trial.
 - A `from`-less send to the verified phone prefers the workspace's own registered number (`registered_sms_number`); that text is not a trial text.
 - The trial number is a normal `phone_numbers` row in Hail's own workspace, found by the setting `HAIL_SMS_TRIAL_NUMBER` (E.164). Empty = feature off (self-host default).
-- Sending needs two things (`trial_sender`, Task 1): the trial number is on an approved registration of its owner org, AND `HAIL_SMS_TRIAL_SENDING=true`. The owner files the toll-free verification for account notices first; that approval alone must not start trial sending, because trial texts are a second use case filed later. The owner turns `HAIL_SMS_TRIAL_SENDING` on only after the combined filing (notices + trial) is approved. Until then no code or trial text is sent; `GET /v1/sms/trial` says `configured: true, available: false`, so the console shows the form for the filing's opt-in evidence.
+- Sending needs two things (`trial_sender`, Task 1): the trial number is on an approved registration of its owner org, AND `HAIL_SMS_TRIAL_SENDING=true`. An approved registration alone does not start trial sending.
 - Only the workspace's verified trial phone receives trial texts. One row per workspace; one workspace per verified phone (DB partial unique index).
 - Phone proof: 6-digit code, 10 minutes, 5 tries, stored hashed, at most 5 code texts per workspace per rolling 24 hours. Code texts are not `sms` rows, are not billed, and do not count toward the 25.
 - Trial path runs when `from` is omitted or equals the trial number, and before the "no dedicated SMS-capable phone number" 422 in `api/hailhq/api/routes/sms.py`. An explicit own unregistered `from` keeps today's 422, and its message names the trial.
@@ -693,7 +693,7 @@ diff <(sed -E 's/^([A-Z][A-Z0-9_]*)=.*/\1=/' .env) \
 
 - [ ] **Step 6: Check the trial number has no text agent**
 
-The trial number must not answer replies ("Hail does not read replies"). Read its `phone_numbers.sms_agent_id` in production; it must be NULL. If it is set, stop and ask the owner before merge.
+The trial number must not answer replies ("Hail does not read replies"). Its `phone_numbers.sms_agent_id` must be NULL.
 
 - [ ] **Step 7: Commit and open the PR**
 
@@ -704,7 +704,7 @@ git commit -m "docs(sms): trial texting contracts and docs"
 
 PR body: what merge does (GHA deploy on push to `main`, Alembic migration on deploy), what it does not do (the VM `.env` key, the toll-free verification). Generic steps only; the exact number and VM steps go in the chat reply.
 
-**After merge (owner, from the chat reply):**
+**After merge:**
 
 1. Copy the main checkout `.env` to the VM as is; restart the `api` service.
 2. No code or trial text goes out until the trial number's toll-free verification is approved (`trial_sender`). Before that, the console card shows the form with sending turned off, so the owner can screenshot the opt-in step for the filing. File the combined use case (account notices and trial texts) from that screenshot (spec, "Toll-free verification").

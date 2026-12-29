@@ -248,7 +248,7 @@ validated via the new probe through the existing validation endpoint.
 
 ## Amendment 2026-07-30
 
-Owner decision: per-call STT provider pinning is removed. STT provider
+Per-call STT provider pinning is removed. STT provider
 selection happens **only** via the org's console BYO row. Routing
 becomes: org BYO STT row > language auto-route (the per-call pin layer
 above it is gone; the `stt_choice`/pin parameter is deleted from

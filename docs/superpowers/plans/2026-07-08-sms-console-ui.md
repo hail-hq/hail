@@ -16,7 +16,7 @@
     - Behavioral notes that affect the UI copy: alphanumeric Sender ID applies only to **no-pre-registration corridors (UK, Germany)**; **US/Canada/India require a dedicated number**, **Australia is forced to the platform default "HAIL"**. Sender ID is **per-org only** — `POST /sms` has no per-message alphanumeric-sender field (`from` is E.164). Number **acquisition is not metered/charged** by the backend today (this plan's Tasks 2–3 add the monthly fees). `enable-sms` provisions the org's Messaging Service but sends do **not** yet route through it — deliverability for US still depends on Hail's shared 10DLC campaign wiring, which is out of scope for both this plan and the Numbers phase.
 - **No backend migration in this plan.** Task 1 is pure code (`pricing_tier.py` + a `ref` string change); it adds no Alembic revision. If a later change here ever needs one, it starts at **`0034`** (head is `0033` once PR #17 lands — was `0027` when this plan was first written).
 - **Cross-repo**: Task 1 touches `hail/` (a small, additive change to `api/hailhq/api/routes/sms.py`'s existing `write_usage_event` call). Every other task touches `hail-website/`.
-- **The SMS pricing in `hail-website/lib/private-rates.ts` is still the pre-research 1¢/segment flat placeholder today** — confirmed by direct read, not assumed (re-verified 2026-07-09: `RATES_CENTS_PER_UNIT.sms_cents_per_segment: 1.0`; voice `9/60_000`, email `0.2`; `rateUsageCents(channel, units)` takes exactly two args today and there is no `getPublicFacingMonthlyFees` export yet). This plan replaces it with the researched tiers (US 2.5¢, Canada 3.5¢, rest-of-world 20¢ flat) and the two monthly fees (dedicated number $1.15/mo — priced at cost, no margin, per a later pricing decision that superseded the design spec's original $2.50/mo figure; 10DLC compliance fee $1.00/mo/org).
+- **The SMS pricing in `hail-website/lib/private-rates.ts` is still the pre-research 1¢/segment flat placeholder today** — confirmed by direct read, not assumed (re-verified 2026-07-09: `RATES_CENTS_PER_UNIT.sms_cents_per_segment: 1.0`; voice `9/60_000`, email `0.2`; `rateUsageCents(channel, units)` takes exactly two args today and there is no `getPublicFacingMonthlyFees` export yet). This plan replaces it with the researched tiers (US 2.5¢, Canada 3.5¢, rest-of-world 20¢ flat) and the two monthly fees (dedicated number $1.15/mo at the carrier's price; 10DLC compliance fee $1.00/mo/org).
 - **Pricing tier ≠ Sender ID corridor.** The Numbers & Sender ID plan's `sender_id.py` classifies destinations for alphanumeric-ID eligibility (US/CA/UK/DE/AU/IN + fallback); this plan's pricing tier classifies for billing rate (US/CA/rest-of-world only, three buckets). They are different axes over the same E.164 input — do not try to reuse one classifier for the other's purpose, even though both parse a country prefix.
 - **No real cron infrastructure exists in `hail-website` today** — confirmed by direct read: `usage-rater.ts` is invoked by a push-triggered internal endpoint (voicebot calls it right after writing a usage event) plus an opportunistic call on every `billing/page.tsx` render; there is no Vercel Cron config (`vercel.json` has no `crons` array) and no scheduled job of any kind anywhere in the repo. This plan follows the same opportunistic-call pattern for the new monthly-fee rater rather than inventing new scheduling infrastructure — an org that never opens its billing page won't get billed promptly, which is an accepted, pre-existing-pattern limitation (flagged in Risks), not something this plan fixes.
 - **`Rates`/`getPublicFacingRates()` cannot silently absorb the new tiers and flat fees** — `Rates` is a per-unit type consumed by `estimateFor`/`buildTiers` for "$X buys N units" math; a flat monthly fee doesn't fit that shape. This plan adds a separate `getPublicFacingMonthlyFees()` accessor rather than overloading `Rates`.
@@ -233,7 +233,7 @@ describe("sms pricing", () => {
 });
 
 describe("sms monthly fees", () => {
-  it("exposes the dedicated-number fee at cost, no margin", () => {
+  it("exposes the dedicated-number fee at the carrier's price", () => {
     expect(getPublicFacingMonthlyFees().dedicatedNumberUsdPerMonth).toBeCloseTo(
       1.15,
       2,
@@ -265,8 +265,7 @@ import type { Rates } from "@/lib/billing-tiers";
  * ... (keep the existing module docstring, extend it) ...
  *
  * SMS is tiered by destination since carrier costs vary sharply by
- * country: US and Canada are priced individually (Canada's wholesale
- * cost runs higher than US), everything else is one flat rest-of-world
+ * country: US and Canada are priced individually, everything else is one flat rest-of-world
  * rate. The tier is embedded in the usage_events.ref the hail API writes
  * (format `sms:<uuid>:<tier>`, tier in "us"|"ca"|"row") since there's no
  * other column carrying it — see hail/core/hailhq/core/pricing_tier.py.
@@ -284,11 +283,8 @@ const RATES_CENTS_PER_UNIT = {
 
 /** Flat monthly fees, billed once per org per billing cycle (not
  * per-unit) — see lib/monthly-fee-rater.ts. Dedicated number is priced
- * at cost (Twilio's own ~$1.15/mo US long-code rate, no margin, since
- * SMS margin comes from per-segment usage and the compliance fee, not
- * from holding a number). The 10DLC fee is itemized separately even
- * though the underlying platform registration is shared across all
- * orgs, not billed per-org at Twilio's actual cost. */
+ * at cost (Twilio's US long-code price). The 10DLC fee is itemized
+ * separately. */
 const MONTHLY_FEES_CENTS = {
   dedicated_number_cents_per_month: 115,
   ten_dlc_compliance_cents_per_month: 100,

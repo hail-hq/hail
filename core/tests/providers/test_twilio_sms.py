@@ -415,7 +415,7 @@ async def test_attach_number_moves_it_out_of_another_messaging_service(
     responses.add(
         responses.GET,
         "https://messaging.twilio.com/v1/Services/MG_other/PhoneNumbers",
-        json=_page("phone_numbers", [{"sid": pn, "phone_number": "+12762763280"}]),
+        json=_page("phone_numbers", [{"sid": pn, "phone_number": "+12765550128"}]),
     )
     responses.add(
         responses.DELETE,
@@ -462,7 +462,7 @@ async def test_attach_number_already_in_our_service_is_a_no_op(
     responses.add(
         responses.GET,
         "https://messaging.twilio.com/v1/Services/MG_ours/PhoneNumbers",
-        json=_page("phone_numbers", [{"sid": pn, "phone_number": "+12762763280"}]),
+        json=_page("phone_numbers", [{"sid": pn, "phone_number": "+12765550128"}]),
     )
     await provider.attach_number(
         messaging_service_sid="MG_ours", provider_resource_id=pn
@@ -491,7 +491,7 @@ def _add_holder_scan() -> None:
     responses.add(
         responses.GET,
         _OTHER_NUMBERS,
-        json=_page("phone_numbers", [{"sid": _PN, "phone_number": "+12762763280"}]),
+        json=_page("phone_numbers", [{"sid": _PN, "phone_number": "+12765550128"}]),
     )
 
 

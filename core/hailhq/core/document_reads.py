@@ -4,19 +4,13 @@ Each file sent to the model is one read, whatever happens to the call after
 (an error, a timeout, a cancellation): Hail may already be paying for it.
 The reads of a request are reserved before any file is fetched; a reserved
 read whose file was never sent (not readable, over the limits, not decoded)
-is given back. Hail pays the model
-provider for every read, and reads are free to customers for now, so each
-workspace gets at most ``DAILY_DOCUMENT_READS`` per UTC day. Past the cap the
+is given back. Reads are free to
+customers, so each workspace gets at most ``DAILY_DOCUMENT_READS`` per UTC day. Past the cap the
 check skips the model: the slot comes back ``read: false`` and ``skipped:
 "daily_limit"``, with no error and no warning, and the customer fills the form by hand. A file that is not sent
 (skipped, unsupported, over the limits) does not count.
 
-Cost: at most 30 reads x about 1 US cent = about 30 cents per workspace per
-day. That is a ceiling: a read sent 1.3k to 2.3k input tokens and got under
-200 back in tests (2026-11), well under 1 cent at Haiku 5.5 list prices.
-
-Open decision: charge per read or keep free. See
-docs/operations/carrier-verification.md#document-check-ai-read.
+See docs/operations/carrier-verification.md#document-check-ai-read.
 
 The count lives in ``agent_send_log`` (the per-workspace send counter behind
 the agent caps), one row per read with ``channel = 'document_read'`` and the
@@ -41,8 +35,7 @@ __all__ = [
     "reserve_document_reads",
 ]
 
-# Reads per workspace per UTC day. A placeholder until the pricing decision
-# above; not in .env on purpose (one number for every deploy).
+# Reads per workspace per UTC day. Not in .env on purpose (one number for every deploy).
 DAILY_DOCUMENT_READS = 30
 DOCUMENT_READ_CHANNEL = "document_read"
 

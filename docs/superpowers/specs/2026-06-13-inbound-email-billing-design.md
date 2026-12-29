@@ -7,8 +7,7 @@ Repos: `hail/` (api, core), `hail-website/` (rater, ledger copy)
 ## Goal
 
 Charge **$0.01 per inbound email received**, once, regardless of what happens
-to it downstream (forward, webhook, both, neither). Close the cost hole where a
-zero-balance org consumes paid SES sends via forwarding for free.
+to it downstream (forward, webhook, both, neither).
 
 ## Decisions (locked)
 
@@ -16,7 +15,7 @@ zero-balance org consumes paid SES sends via forwarding for free.
    (not per forward/webhook), and outbound is **also flattened to 1¢ per send**
    regardless of recipient count (today outbound bills per-recipient and rounds
    up). Both channels: `units=1 × 1.0 cent`. Simpler to explain and to reason
-   about; the small revenue change on multi-recipient sends is intentional.
+   about.
 2. **Metered for every newly-created inbound row**, including spam/virus-suppressed
    ones — we still received, parsed, and stored the message. SES redeliveries
    (`created=False`) are **not** charged.
@@ -111,7 +110,7 @@ as outbound metering lives in `POST /emails` — `core` never writes
 
 ## Risks / notes
 
-- **Negative balances** are now reachable via inbound (we charge even when broke).
+- **Negative balances** are now reachable via inbound.
   Acceptable per decision 3; the next top-up settles it. Surfaced honestly in the
   ledger.
 - **Funds check adds a balance query per ingested org.** Cheap (indexed sum) and

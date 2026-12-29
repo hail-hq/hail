@@ -263,7 +263,7 @@ much past 1 hour (for example every 10 minutes).
   from the spec (see how the 2026-07-06 email attachments plan did it).
 - `docs/public/mcp.md` tool table, `docs/public/email.md` (upload link
   example), the verification docs page if there is one, and
-  `docs/submissions/claude-ai-connectors-directory.md` tool list.
+  the Claude connector listing's tool list.
 - `CHANGELOG.md`: one short user-facing line.
 - Nothing about any customer in code, docs, commits or the PR.
 

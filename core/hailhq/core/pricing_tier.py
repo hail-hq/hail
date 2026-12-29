@@ -54,9 +54,8 @@ _ROW_NANP_AREA_CODES = frozenset(
 #
 # An unlisted +1 NPA falls through to "us", which is the safe default only
 # because _ROW_NANP_AREA_CODES above already removed the foreign ones: what
-# remains of the NANP really is US-or-Canada, and US outnumbers Canada ~9:1.
-# A missing entry here therefore costs the ca/us spread (1¢/segment), not the
-# row/us spread. Keep this list current with CNA relief plans.
+# remains of the NANP really is US-or-Canada.
+# Keep this list current with CNA relief plans.
 _CANADIAN_AREA_CODES = frozenset(
     {
         "204",

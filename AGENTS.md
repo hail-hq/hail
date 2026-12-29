@@ -45,6 +45,7 @@ Go CLI module path is `github.com/hail-hq/hail/cli`. npm packages are published 
 - **MCP docs ship with MCP changes.** Follow the [MCP documentation checklist](docs/public/contributing.md#updating-mcp-documentation) when changing the server or its tools.
 - **Secrets live only in `.env` / `.env.local`.** Only `.env.example` is committed. Adding a new env var? Update `.env.example` in the same commit, under the right provider section.
 - **The repo is public: no live security gaps in it.** Never write the current state of a weakness in production in any committed file, PR body or commit message: which path is unlocked, which check is off or not enforced, a security test result against production, a known bypass, real hostnames, trunk ids, account ids or phone numbers. Docs say how a protection works, how to set it up, how to test it, and what a result would mean. The current state of a gap goes to the owner in chat or a private note, never into a doc, runbook, plan or spec.
+- **No internal notes in the repo.** Competitors, customers and regulators read every file, commit message and PR. State the rule and its technical reason, never who decided it, when, or their words. Leave out margins, what a unit costs Hail, plans not announced, staff tasks, production measurements, real call ids and customer names. Marketing drafts, launch plans and directory listings live in the private website repo. `python3 scripts/public_text.py` checks files, PR titles and PR bodies for the common cases; it cannot catch all of them, so read the diff as an outsider before each push.
 - **No test results in the repo.** Never commit test results, measurements or test status: what was checked and when, its outcome, what is not tested yet, latency or accuracy numbers, model comparisons. This holds for docs, runbooks, plans, PR bodies and commit messages. Docs say how to test and what a result means; results go to the owner in chat or a private note.
 - **One key per API, named after that API.** A key's name says which API it calls (`OPENAI_API_KEY`, `DEEPGRAM_API_KEY`). Never a vendor-only name like `GOOGLE_API_KEY` that could mean several APIs, and never two keys for the same API. Before adding a key, check `.env.example` for one that already calls that API and reuse it. Every Google API Hail calls uses one Google Cloud service account (`GOOGLE_CLOUD_PROJECT`, `hailhq.core.google_cloud`), never a Google API key: a new Google API is turned on in that project and signed through `google_cloud`. Every `*_API_KEY` line has a comment right above it: the API it calls and what Hail uses it for. Renaming a key renames it everywhere in the same PR (code, tests, docs, `.env.example`, the main checkout `.env`) with a CHANGELOG line; no old-name fallbacks. `core/tests/test_env_example.py` checks this.
 - **`.env` mirrors `.env.example` line for line.** Same keys, same order, same comments; only the values differ. A branch that adds keys writes them, with real values, into the main checkout `.env` so it is deployment-ready at merge. Never add a key or comment to `.env` that its `.env.example` does not have.
@@ -87,7 +88,7 @@ picking up this codebase: read it before making any infra-shaped change.**
 
 Internal runbooks (not published) live in `docs/operations/`:
 [number-order-failures.md](docs/operations/number-order-failures.md) (carrier error references, account restrictions, safe reconciliation, and the number ready and top-up reminder emails),
-[carrier-verification.md](docs/operations/carrier-verification.md) (verification states, background pass, cancel rules; [Document check (AI read)](docs/operations/carrier-verification.md#document-check-ai-read): model setting, 30 reads/day cap, open pricing decision),
+[carrier-verification.md](docs/operations/carrier-verification.md) (verification states, background pass, cancel rules; [Document check (AI read)](docs/operations/carrier-verification.md#document-check-ai-read): model setting, 30 reads/day cap),
 [number-catalog-sync.md](docs/operations/number-catalog-sync.md) (the `costs/<carrier>.json` files, weekly sync, secrets, purchase gate),
 [voice-rate-sync.md](docs/operations/voice-rate-sync.md) (carrier call rates in `costs/voice.json`, weekly sync),
 [call-leg-costs.md](docs/operations/call-leg-costs.md) (what each carrier charged per call leg, the `call_legs` table),
@@ -121,7 +122,7 @@ Some changes only work when they ship in a fixed order. Follow these every time.
    5. hail-website: the pricing copy ("from" a price per minute).
 
    The copy (step 5) never ships before the rater (step 3) is live. Otherwise the site shows prices Hail does not charge.
-   Decided on 2026-11-09: step 5 (copy) ships before step 4 (plain forwarding), once step 3 is live.
+   Step 5 (copy) ships before step 4 (plain forwarding), once step 3 is live.
 
 4. **Call flows (an agent, a phone, or both).** Details in the call routing design spec. Each PR merges after the one before it is deployed:
    1. hail-website: the rater and the price quote count a `forward` leg like a `handover` leg. Nothing changes while no `forward` leg exists, so it ships first.
@@ -129,8 +130,8 @@ Some changes only work when they ship in a fixed order. Follow these every time.
    3. hail-website: every page that reads a number's `voice_agent_id` reads the call flow instead.
    4. hail: the voicebot runs the flow and the API allows `ring` nodes.
    5. hail: docs, MCP, CLI and SDK.
-   6. hail-website: onboarding, then the flow editor. Both write `ring` nodes, so both need step 4 deployed. Onboarding builds each flow through the call flow API. It ships without one later hail feature, the website reader. Decided on 2026-12-20.
-   7. The free test run before payment (the customer's own agent calls them from Hail's line, then the passed call or a test caller, a text and an email) replaces the welcome call. hail ships it first; the hail-website onboarding step that offers it merges after the hail deploy. Decided on 2026-12-27.
+   6. hail-website: onboarding, then the flow editor. Both write `ring` nodes, so both need step 4 deployed. Onboarding builds each flow through the call flow API. It ships without one later hail feature, the website reader.
+   7. The free test run before payment (the customer's own agent calls them from Hail's line, then the passed call or a test caller, a text and an email) replaces the welcome call. hail ships it first; the hail-website onboarding step that offers it merges after the hail deploy.
 
    Neither the API nor the site offers "ring my phone" before the voicebot can run it.
 

@@ -23,7 +23,7 @@ Two other ways were tested and not picked for v1:
 - Forwarding at the carrier needs a new path per carrier and has no agent
   in the call at all.
 
-## Price (owner decision, 2026-12-01)
+## Price
 
 A forwarded minute is priced like any other call minute: each leg uses a
 plan minute of its country price group, or the same group price on pay as
@@ -36,12 +36,12 @@ A flow is a small directed graph.
 
 Node kinds:
 
-| Kind    | Settings                                    | Outgoing edges               |
-| ------- | ------------------------------------------- | ---------------------------- |
-| `start` | none; exactly one per flow                  | exactly one, kind `next`     |
-| `agent` | `agent_id` (a voice agent of the workspace) | at most one, kind `handover` |
-| `ring`  | 1 to 5 targets; `ring_seconds` 10 to 60; `answer_check` | see below |
-| `end`   | none (hang up)                              | none                         |
+| Kind    | Settings                                                | Outgoing edges               |
+| ------- | ------------------------------------------------------- | ---------------------------- |
+| `start` | none; exactly one per flow                              | exactly one, kind `next`     |
+| `agent` | `agent_id` (a voice agent of the workspace)             | at most one, kind `handover` |
+| `ring`  | 1 to 5 targets; `ring_seconds` 10 to 60; `answer_check` | see below                    |
+| `end`   | none (hang up)                                          | none                         |
 
 A `ring` node is one of 2 kinds, set by its parent edges:
 
@@ -67,7 +67,7 @@ node `key`):
   covers busy, a carrier refusal, a target that fails a dial-time check,
   and a node with no targets left.
 
-Settings (owner decisions, 2026-12-02): `answer_check` is set on each
+Settings: `answer_check` is set on each
 `ring` node; the others are one value per flow.
 
 - `answer_check` on each `ring` node: how Hail knows a person, not a
@@ -191,7 +191,7 @@ Tables checked before adding new ones:
 ### `phone_checks`: proof the workspace can answer a phone
 
 Every phone Hail forwards or hands a call to needs a verified check once,
-a contact's or a member's (owner decisions, 2026-12-01 and 2026-12-02):
+a contact's or a member's:
 
 - every call flow target;
 - every agent handover contact added after PR 2 is deployed;
@@ -221,7 +221,7 @@ a contact's or a member's (owner decisions, 2026-12-01 and 2026-12-02):
   reads the code twice, for phones that cannot get texts. The spoken line
   is one of the voicebot's translated spoken lines; the request names the
   language.
-- The code text and call are free: no credits and no plan texts or minutes are used (owner, 2026-12-04). Only a workspace with credits or a plan can send one, so free signups cannot make Hail send codes. The phone system ownership check call stays billed.
+- The code text and call are free: no credits and no plan texts or minutes are used. Only a workspace with credits or a plan can send one, so free signups cannot make Hail send codes. The phone system ownership check call stays billed.
 - The check is per phone, not per contact. A contact whose phone changes
   needs a new check, also a contact that existed before PR 2.
 - Adding a handover contact (`PUT` of an agent's handover contacts)
@@ -380,9 +380,8 @@ first passing an `agent` node with no agent.
     `no_answer`. No verdict in time: connected, and the silence check
     still applies.
   - One classifier for every kind of call (outbound AI calls, forward,
-    handover). The owner wants it accurate: PR 3 measures it on test
-    calls to real mailboxes and to people, writes the result in its PR,
-    and only then lifts the API's refusal of `detect`.
+    handover). It must be accurate: PR 3 measures it on test
+    calls to mailboxes and to people, and only then lifts the API's refusal of `detect`.
 - **Caller ID** on a forward or handover leg the flow dials:
   - `show_caller_number` off (default): the Hail number. The person
     hears the caller's number in the `press_1` prompt, and gets it by text

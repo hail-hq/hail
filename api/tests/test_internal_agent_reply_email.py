@@ -1173,7 +1173,7 @@ async def test_a_failed_dmarc_gets_no_reply_under_anyone(
 async def test_a_proven_outside_sender_keeps_the_tools(
     client, async_session, email_mock
 ) -> None:
-    """The owner asked for full tools under anyone, for a proven address."""
+    """A proven address gets full tools under the anyone scope."""
     _org, _agent, _domain, inbound = await _seed(
         async_session, scope="anyone", sender="stranger@example.net"
     )

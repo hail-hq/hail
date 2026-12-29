@@ -518,7 +518,7 @@ async def test_answered_uncertain_unavailable_recheck_ends_call_without_greeting
 async def test_atlantis_welcome_misclassified_unavailable_keeps_late_menu_alive(
     async_session: AsyncSession, monkeypatch: pytest.MonkeyPatch, verification: str
 ) -> None:
-    """Call 435dd50f: the menu arrived one second after the unavailable verdict.
+    """The menu arrived one second after the unavailable verdict.
 
     Exercise the real AMD verification and entrypoint outcome together. A
     machine-ivr recheck, or a recheck that fails without a verdict, must keep
@@ -1182,7 +1182,7 @@ async def test_failed_greeting_is_not_saved_as_no_answer(
 async def test_amd_is_skipped_when_the_sip_leg_already_disconnected(
     async_session: AsyncSession, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Regression: call 3c7e39b7 was rejected at :20.475, yet AMD still ran
+    """Regression: a call was rejected, yet AMD still ran
     to its 30s backstop and the job had to be force-cancelled."""
     ran = {"amd": False}
 
@@ -1211,7 +1211,7 @@ async def test_amd_is_skipped_when_the_sip_leg_already_disconnected(
 async def test_ivr_does_not_speak_the_greeting_into_the_menu(
     async_session: AsyncSession, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Regression: call fe1d2d08 recited the disclosure at a "press one /
+    """Regression: a call recited the disclosure at a "press one /
     press two" menu and pressed nothing, because `session.say` is TTS-only
     and never gives the LLM a turn."""
     _call_id, ctx, session = await _drive_entrypoint(

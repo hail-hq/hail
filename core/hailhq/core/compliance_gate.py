@@ -184,9 +184,7 @@ async def check_national_dnc(e164: str) -> bool:
     """Check the US National Do Not Call registry (donotcall.gov).
 
     STUB: there is no live vendor integration for the national DNC
-    registry today — a real check requires a paid subscription, which is
-    a Bucket-1/founder task, not something wireable with real credentials
-    here. Always returns ``False`` (not on the registry). Gated behind
+    registry: a real check requires a paid subscription. Always returns ``False`` (not on the registry). Gated behind
     ``settings.hail_national_dnc_enabled`` (default ``False``) by the
     caller; flip that on and replace this body once a vendor contract +
     credentials land.

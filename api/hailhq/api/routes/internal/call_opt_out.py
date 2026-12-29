@@ -5,9 +5,7 @@ The phone comes from the call row, never from the model: the person Hail
 called. Only calls Hail placed save a row: Hail dialed that number, so the
 person on the line holds it. A caller ID on a call Hail answers can be
 faked, and a faked number would stop the workspace from ever calling the
-real person. Hail does not record the carrier's caller ID check
-(STIR/SHAKEN) on a call yet; once it does, an inbound call with full
-attestation can save a row too. The row is a ``voice``
+real person. The row is a ``voice``
 suppression in the call's workspace (source ``call_request``), the same
 kind of row a text STOP adds for texts. The call compliance gate
 (``compliance_gate.check_call_allowed``) then refuses the next call to that

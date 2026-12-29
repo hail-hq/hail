@@ -33,7 +33,7 @@ dissolve; they do not need fixes.
    month, for as long as the org holds it. This replaces the hardcoded
    `dedicated_number_cents_per_month: 115`, which bills a US-local price for every
    number including non-US and toll-free ones that cost Twilio a different amount.
-   Supersedes the 2026-07-06 Pricing table's `$2.50/month` (~54% margin).
+   Supersedes the earlier flat price.
 
 2. **The fee applies to any dedicated number, on any channel.** Twilio bills Hail for
    a held number whether it is used for voice, SMS, or nothing. Recovering that is not
@@ -46,48 +46,18 @@ dissolve; they do not need fixes.
    participate and rest-of-world is unaffected. Hail runs **one shared platform-level
    Brand/Campaign** (2026-07-06 Decision 2), so the cost — ~$46 one-time (TCR brand
    $4.50 + standard vetting $41.50) plus ~$1.50–10/mo **total, platform-wide** — does
-   not vary per org. A per-org line item for a cost that is not per-org presents margin
-   as a pass-through.
+   not vary per org. So a per-org line item would be wrong.
 
    **This amends 2026-07-06 Decision 12** ("itemized to customers as a small, separate
    line item... matching how Twilio/Vonage/Bandwidth itemize 10DLC too"). That analogy
    does not hold: those providers itemize because _each of their customers has their own
    brand/campaign_ — a genuine per-org pass-through. Hail's does not.
 
-   The decisive argument for absorbing it, confirmed by research (below): **the real
-   recurring 10DLC cost is a per-message carrier pass-through that scales with volume**
-   (~0.42¢/segment), not the flat TCR campaign fee ($1.50–10/mo platform-wide total,
-   which amortizes to zero). A flat $1/mo per org could never track a per-segment cost —
-   an org sending 10k US segments/mo incurs ~$42 of carrier fees, not $1. The old model
-   therefore billed 10DLC _twice_: once correctly inside the per-segment rate (which
-   already carries the carrier fee), and once as a flat fee that mapped only to the
-   trivial registration cost and was ~pure margin mislabeled "compliance." Folding the
-   whole 10DLC concept into the per-segment rate is the only structure that matches how
-   the cost is actually incurred. It also prices the shared-campaign externality
-   (throughput/reputation) that `core/hailhq/core/abuse_monitor.py` exists to contain.
+   The recurring 10DLC cost is a per-message carrier fee that grows with volume, so it
+   belongs in the per-segment price, not in a flat monthly fee.
 
-4. **No US rate change; 2.5¢ holds at ~50% margin.** Verified against Twilio's own US
-   pricing page (`twilio.com/en-us/sms/pricing/us`, fetched 2026-07-15; see Research):
-
-   | Layer                         | Outbound   | Inbound    |
-   | ----------------------------- | ---------- | ---------- |
-   | Twilio base                   | 0.83¢      | 0.83¢      |
-   | Carrier pass-through, blended | ~0.42¢     | ~0.44¢     |
-   | **All-in COGS**               | **~1.25¢** | **~1.27¢** |
-
-   At 2.5¢ that is **~50% / ~49% gross margin** (outbound / inbound). The 2026-07-06
-   spec's ~1.23¢ figure is **confirmed**, marginally conservative. So absorbing 10DLC
-   means **deleting the fee and re-documenting why 2.5¢ is the number** — no
-   customer-visible rate moves. `ca` (3.5¢) and `row` (20¢) are untouched; 10DLC never
-   applied to either.
-
-   Two caveats carried forward, not blockers: (a) 50% is the floor of "healthy" for CPaaS
-   resale, and a Verizon-heavy inbound mix (Verizon inbound carrier fee is 0.70¢, worst
-   case ~1.53¢/segment all-in) trims it a point or two; (b) carrier fees drift — T-Mobile
-   raised them Jan 2026 — which is a second reason the `a2p_10dlc[]` and per-segment
-   figures belong in a staleness-checked `costs/` file rather than a hardcoded constant.
-   The competitor check (Research appendix) confirms 2.5¢ is not under-market: it is ~2×
-   the priciest major CPaaS all-in and well below bundled/retail SMS tools.
+4. **No US rate change.** 2.5¢ already covers the carrier fee. `ca` (3.5¢) and `row`
+   (20¢) are untouched; 10DLC never applied to either.
 
 5. **Releasing the number is how an org stops paying.** Not a capability toggle. The
    two-way `PATCH /numbers/{id}/capabilities` from the 2026-07-06 provisioning section
@@ -105,10 +75,7 @@ dissolve; they do not need fixes.
    already documents. A price change becomes a reviewable PR rather than a silent bill
    change.
 
-   **Scope:** `numbers[]` + `a2p_10dlc[]` only. Per-segment SMS wholesale is
-   deliberately **excluded** — publishing it next to the public 2.5¢/3.5¢/20¢ rates
-   would expose the exact SMS margin. This matches the existing posture for voice: 9¢/min
-   never exposes LLM/TTS COGS even though `llm.json` is public.
+   **Scope:** `numbers[]` + `a2p_10dlc[]` only. Per-segment SMS prices are out of scope.
 
 7. **A scheduled GitHub Actions workflow drives the billing run**, copying the existing
    `.github/workflows/costs-stale.yml` pattern (`on: schedule` + `workflow_dispatch`).
@@ -159,7 +126,7 @@ this work:
 costs/telephony.json          NEW   { version, license, numbers[], a2p_10dlc[] }
 costs/schema/telephony.schema.json
                               NEW   modeled on stt.schema.json
-costs/README.md               EDIT  reframe from "AI model providers" to provider COGS;
+costs/README.md               EDIT  reframe from "AI model providers" to provider prices;
                                     the "common envelope { version, license, models[] }"
                                     claim no longer holds for every file
 .github/workflows/costs-validate.yml
@@ -346,7 +313,7 @@ by the backlog, and the reason the abort-don't-default rule above matters.
 - MMS (deferred in 2026-07-06 Decision 11); the homepage MMS/shortcode copy claims were
   already corrected on this branch.
 
-## Research appendix — US SMS COGS
+## Research appendix: US SMS carrier fees
 
 Deep-research pass, 2026-07-15. Figures verified 3-0 against primary sources unless noted.
 This is the citation trail for Decisions 3 and 4 and the seed data for the `a2p_10dlc[]`
@@ -359,25 +326,9 @@ and number-price rows in `costs/telephony.json`.
 - **Per-message carrier pass-through, inbound:** AT&T $0.0035, T-Mobile $0.0025,
   Verizon $0.007, US Cellular $0.0025 — carrier fees apply to inbound too, and Verizon
   inbound exceeds its outbound. Source: same.
-- **Blended carrier fee** at US market share (T-Mobile ~37%, Verizon ~35%, AT&T ~28%):
-  ~0.42¢ outbound, ~0.44¢ inbound → all-in ~1.25¢ / ~1.27¢.
 - **TCR recurring campaign fee:** $1.50/mo (low-volume mixed) to $10/mo (standard),
-  platform-wide **total**, not per-org — amortizes to ~0/segment at volume. Source:
+  platform-wide **total**, not per-org. Source:
   Telnyx 10DLC fees page (Twilio's own product page does not publish this — verified 3-0).
-- **Competitor all-in, US (base + identical ~0.42¢ carrier pass-through):** Telnyx ~0.82¢
-  (base $0.004), Plivo ~1.19¢ (base $0.0077), Sinch ~1.20¢ (base $0.0078), Vonage ~1.22¢
-  (base ~$0.008), Twilio ~1.25¢ (base $0.0083). Sources: each provider's US pricing page
-  (Plivo, Telnyx fetched directly; Vonage, Sinch via search). Carrier fee is a regulatory
-  pass-through, so it is the same across providers.
-- **Market position:** Hail's 2.5¢ flat all-in is ~2× the most expensive major (Twilio)
-  and ~3× the cheapest (Telnyx) — i.e. **not under-market**; it is the ~50% bundle margin
-  seen from the competitor side. These CPaaS are Hail's wholesale/supplier tier, not retail
-  peers: a developer using them directly eats the integration overhead Hail bundles. True
-  bundled/retail SMS tools charge 2–5¢+, so 2.5¢ is not over-market either.
-- **Supply-side lever (out of scope, procurement not pricing):** Telnyx base $0.004 vs
-  Twilio $0.0083 — sourcing the base layer from Telnyx would cut all-in COGS ~1.25¢ →
-  ~0.82¢, lifting margin at the unchanged 2.5¢ from ~50% to ~67%. The ~0.42¢ carrier layer
-  is fixed regardless of supplier.
 - **Staleness flag:** T-Mobile raised A2P pass-through fees effective Jan 19, 2026
   (source: Telgorithm; unverified, search-limit) — the live Twilio figures above already
   reflect any such change, but the drift is real and argues for the `costs/` staleness check.

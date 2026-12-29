@@ -209,9 +209,9 @@ async def test_shared_trunk_serves_every_carrier(async_session, monkeypatch) -> 
     wildcard trunk): a DIDWW number on the shared trunk is answered."""
     monkeypatch.setattr(settings, "livekit_twilio_sip_inbound_trunk_id", "ST_shared")
     monkeypatch.setattr(settings, "livekit_didww_sip_inbound_trunk_id", "ST_shared")
-    await _seed(async_session, provider="didww", e164="+351300509184")
+    await _seed(async_session, provider="didww", e164="+351300550184")
     outcome = await inbound_calls.open_inbound_call(
-        async_session, _attrs(dialed="+351300509184", trunk_id="ST_shared")
+        async_session, _attrs(dialed="+351300550184", trunk_id="ST_shared")
     )
     assert isinstance(outcome, inbound_calls.Accepted)
 

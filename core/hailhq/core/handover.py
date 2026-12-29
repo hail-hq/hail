@@ -36,8 +36,7 @@ _log = logging.getLogger("hailhq.core.handover")
 MAX_HANDOVER_CONTACTS = 10
 
 # A newly added handover contact's phone needs a verified, not stopped
-# phone check. Off until the console has a step to send the code (owner
-# decision, 2026-12-02).
+# phone check. Off until the console has a step to send the code.
 HANDOVER_PHONE_CHECK_ENABLED = False
 # Said when an agent handover contact's phone has no verified, not stopped
 # check. A call flow's ring step names the person in its own message.

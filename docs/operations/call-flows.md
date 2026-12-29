@@ -239,7 +239,7 @@ starts with a ring records nothing until an agent that records takes over.
 
 ## Forward rings to phone system extensions (parked)
 
-Owner ruling, 2026-12-08: a forward ring rings phone numbers only, never a
+A forward ring rings phone numbers only, never a
 phone system extension. An agent's handover to an extension works as
 before.
 

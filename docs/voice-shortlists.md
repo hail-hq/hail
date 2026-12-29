@@ -73,7 +73,7 @@ the catalogue: one voice speaks every language its provider supports. Cartesia
 and ElevenLabs choices leave the key out.
 
 `core/hailhq/core/approved_voices.py` lists Hail's approved voices: up to 3 per
-language, each listened to at phone quality and approved by the owner. Each
+language, each checked at phone quality. Each
 entry has a provider, a voice ID, a gender and a reason.
 
 An approved voice must fit phone calls, have a stated lifetime and not be

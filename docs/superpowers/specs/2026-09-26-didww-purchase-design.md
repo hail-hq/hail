@@ -20,7 +20,7 @@ DIDWW numbers work for outbound calls (`docs/public/self-host/didww.md`), but a 
 - Console changes. The wizard and the number picker already speak the neutral models.
 - DIDWW emergency calling, capacity pools, trunk groups.
 
-## Decisions (agreed with the product owner)
+## Decisions
 
 1. Every country and number type DIDWW sells with `voice_out`, not only Portugal.
 2. DIDWW competes in the same quote ranking as Twilio and Telnyx. No carrier preference.

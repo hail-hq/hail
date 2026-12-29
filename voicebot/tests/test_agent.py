@@ -2115,7 +2115,7 @@ async def test_generated_opening_reacts_to_pickup_transcript() -> None:
 
 
 def test_speech_text_strips_tool_syntax() -> None:
-    """Regression for call d8f4743f: fast-tier models leaked tool-call
+    """Regression: fast-tier models leaked tool-call
     syntax as spoken turns during IVR navigation."""
     assert speech_text("```json\n{}\n") == ""
     assert speech_text('{"digits":"2"}') == ""

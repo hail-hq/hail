@@ -50,7 +50,7 @@ CALL_META_PLAN_ONLY = "plan_only"
 # .agent_uses_knowledge). Set when the call starts with that agent, when a
 # call flow's agent step takes the call over, or when the voicebot loads the
 # documents for a call that was not marked yet (the knowledge base was turned
-# on mid-call: the agent uses them, owner 2026-12-25, and the call is priced
+# on mid-call: the agent uses them, and the call is priced
 # for them). Never cleared. Read from the agent's settings, not from whether
 # the call searched, so the price is known before the call whenever it can be. hail-website's rater prices such a call's caller
 # line at the Premium rate; the call price quote carries the same flag

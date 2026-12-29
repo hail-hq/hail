@@ -122,10 +122,8 @@ _MAX_PEEK_SECONDS = 5.0
 # from _MAX_PEEK_BYTES above (that bounds per-request memory, not session
 # count). Not applied to _SESSION_REQUIRED_METHODS: they are only safelisted
 # with an Mcp-Session-Id header or on the newer protocol, so they cannot
-# create a session. The cap only
-# bounds requests with no Authorization header — PassThroughVerifier accepts
-# any non-empty bearer, so it guards against accidental floods, not against
-# a client that adds a junk Authorization header.
+# create a session. It counts
+# requests with no Authorization header.
 #
 # Self-contained in-memory fixed-window counter keyed by remote IP —
 # approximate is fine, this only needs to bound the worst case, not be

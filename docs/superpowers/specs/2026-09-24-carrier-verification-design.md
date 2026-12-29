@@ -21,7 +21,7 @@ Some countries (the UK is the first case) require a number holder to be verified
 - The superadmin role itself. It is built separately. This spec only depends on one check for it.
 - SMS sender registration (10DLC, alphanumeric IDs). Different process.
 
-## Decisions (agreed with the product owner)
+## Decisions
 
 1. Documents go straight to the carrier. Hail keeps nothing.
 2. A superadmin approves each verification before it is submitted.
@@ -186,7 +186,7 @@ The existing debit order does not change: no debit before the carrier call succe
 
 ## Open items
 
-- Superadmin role interface (owner: product owner). The two checks are the only coupling.
+- Superadmin role interface. The two checks are the only coupling.
 - Whether `submitted` state polling runs in the API process or a separate job.
 - Migration number: `main` is at `0043`, but branch `codex/telnyx-discovery` already uses `0044` and `0045`. Renumber at implementation time to whatever is free when the work starts.
 - Retention: a `cancelled` row's `provider_refs` are cleared on cancel.

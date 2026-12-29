@@ -1440,7 +1440,7 @@ def _detail(error: dict) -> str | None:
 
 def _error_log(response: httpx.Response) -> list:
     """Telnyx's errors, for the log: code, field and text. The text can quote
-    the customer's details; logged anyway (owner decision 2026-10-28), since
+    the customer's details; logged anyway, since
     the code alone does not say which field Telnyx refused."""
     return [
         {"code": e.get("code"), "field": _pointer(e), "detail": _detail(e)}

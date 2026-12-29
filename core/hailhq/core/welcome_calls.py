@@ -82,8 +82,7 @@ DIAL_DELAY = timedelta(seconds=45)
 MAX_ATTEMPTS = 2
 # Most new welcome calls scheduled in one hour, across every account. Each new
 # account gets one call, so one person with many free accounts could make Hail
-# call many numbers; this caps that. Normal signups run a few a day, far
-# below it. Above the cap the call is refused and the card still saves.
+# call many numbers; this caps that. Above the cap the call is refused and the card still saves.
 HOURLY_CAP = 20
 # After a call that rang out or reached voicemail. A declined or busy call
 # gets no second dial.
@@ -141,7 +140,7 @@ SAMPLE_ANSWERS = ("ai", "phone_first", "phone")
 # sent again.
 MESSAGE_STATUSES = ("scheduled", "sending", "sent", "skipped", "failed")
 # The most a minute of a sample call may cost Hail at the carrier, in
-# millionths of a US dollar (owner decision): a sample rings in every
+# millionths of a US dollar: a sample rings in every
 # country, through a pool line whose rate to that phone is at most this.
 # Above it, or with no known rate, the call steps are skipped and the text
 # and email still go. Welcome calls keep the sold-country rule.
