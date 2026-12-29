@@ -60,9 +60,12 @@ agents get none of its tools.
   (`GET /v1/integrations/catalog`) gives `ready` per tool: Hail asks Nango
   for a connect session with that tool's keys (the only check the secret
   key's scopes allow) and holds the answer 10 minutes when set up, 1 minute
-  when not. The console and onboarding show Connect only when `ready` is
+  when not. The API checks every tool at startup, and a search never waits for
+  an old answer: it gets the last one, and Hail asks Nango again behind it. The
+  console and onboarding show Connect only when `ready` is
   true, and `connect-session` answers 503 for a tool Nango does not have.
-  Adding a tool's app in Nango turns its button on, with no deploy.
+  Adding a tool's app in Nango turns its button on, with no deploy: search
+  once to start the check, then again.
 
 ## How a connection is saved
 

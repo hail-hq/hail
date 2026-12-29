@@ -19,6 +19,7 @@ import asyncio
 import logging
 import time
 import weakref
+from collections.abc import Iterable
 from dataclasses import dataclass
 from datetime import datetime
 from http.cookiejar import DefaultCookiePolicy
@@ -211,28 +212,52 @@ def integration_missing(exc: NangoError) -> bool:
 # shortly after staff add it in Nango.
 READY_SECONDS: Final = 600.0
 NOT_READY_SECONDS: Final = 60.0
-# The catalog search waits at most this long per check: a slow Nango shows
+# A search with no earlier answer waits at most this long: a slow Nango shows
 # the tool as not ready instead of holding the search (TIMEOUT_SECONDS).
 READY_CHECK_SECONDS: Final = 3.0
+# The tag of a ready check's connect session, which nobody opens.
+_NO_ORGANIZATION: Final = UUID(int=0)
 _ready: dict[tuple[str, ...], tuple[float, bool]] = {}
+# One running check per key set, so searches share it.
+_checks: dict[tuple[str, ...], asyncio.Task[bool]] = {}
 
 
-async def integration_ready(organization_id: UUID, integration_keys: list[str]) -> bool:
+async def integration_ready(integration_keys: list[str]) -> bool:
     """True when Nango has every one of ``integration_keys`` set up, so the
-    sign-in window would open. Asked with a connect session (the only check
-    the secret key's scopes allow; the session is never used), and held a
-    while per key set. Not configured, or Nango not reachable: False, never
-    held, so no Connect button shows that would fail."""
+    sign-in window would open. Only the first check of a key set is waited
+    for (``warm_ready`` does it at startup): later ones answer at once from
+    the last answer, and an old one is checked again in the background. Not
+    configured, or no answer yet from Nango: False, so no Connect button
+    shows that would fail."""
     if not configured():
         return False
     keys = tuple(sorted(integration_keys))
     held = _ready.get(keys)
-    now = time.monotonic()
-    if held is not None and held[0] > now:
+    if held is not None and held[0] > time.monotonic():
         return held[1]
+    check = _checks.get(keys)
+    if check is None:
+        check = asyncio.create_task(_check_ready(keys), name="nango-ready-check")
+        _checks[keys] = check
+        check.add_done_callback(lambda _done: _checks.pop(keys, None))
+    if held is not None:
+        return held[1]
+    # Shielded: a search that goes away does not stop the check others wait for.
+    return await asyncio.shield(check)
+
+
+async def warm_ready(key_sets: Iterable[Iterable[str]]) -> None:
+    """Check every key set now, so no search waits for its first check."""
+    await asyncio.gather(*(integration_ready(list(keys)) for keys in key_sets))
+
+
+async def _check_ready(keys: tuple[str, ...]) -> bool:
+    """Ask Nango with a connect session: the only check the secret key's
+    scopes allow. The session is never used. A failed check is not held, and
+    leaves an earlier answer as it is."""
     try:
         async with asyncio.timeout(READY_CHECK_SECONDS):
-            await create_connect_session(organization_id, list(keys))
+            await create_connect_session(_NO_ORGANIZATION, list(keys))
         ready = True
     except NangoError as exc:
         if not integration_missing(exc):
@@ -244,7 +269,8 @@ async def integration_ready(organization_id: UUID, integration_keys: list[str]) 
         # token) never fails the search.
         logger.warning("nango: ready check failed (%r)", exc)
         return False
-    _ready[keys] = (now + (READY_SECONDS if ready else NOT_READY_SECONDS), ready)
+    seconds = READY_SECONDS if ready else NOT_READY_SECONDS
+    _ready[keys] = (time.monotonic() + seconds, ready)
     return ready
 
 

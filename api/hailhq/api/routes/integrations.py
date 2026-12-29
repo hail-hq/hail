@@ -349,12 +349,7 @@ async def search_integrations(
     # ones other requests need.
     await db.commit()
     ready = await asyncio.gather(
-        *(
-            nango.integration_ready(
-                principal.organization_id, list(i.nango_integrations)
-            )
-            for i in found
-        )
+        *(nango.integration_ready(list(i.nango_integrations)) for i in found)
     )
     return IntegrationCatalogResponse(
         items=[

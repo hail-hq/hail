@@ -86,6 +86,7 @@ from hailhq.core.db_size_alert import ses_sender
 from hailhq.core.domain_verification_worker import DomainVerificationWorker
 from hailhq.core.email_attachment_gc import EmailAttachmentGcWorker
 from hailhq.core.http_post import httpx_post
+from hailhq.core.integrations import catalog, nango
 from hailhq.core.knowledge.ingest import KnowledgeIngestWorker
 from hailhq.core.outbound_worker import OutboundForwardWorker
 from hailhq.core.pool import sweep_pool_reservations
@@ -275,6 +276,11 @@ async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
     sms_setup_task = _background_task(_sms_setup_loop(), name="sms-setup")
     leg_cost_task = _background_task(_leg_cost_loop(), name="leg-costs")
     welcome_call_task = _background_task(welcome_call_loop(), name="welcome-calls")
+    # So the first search for a tool does not wait for the sign-in service.
+    ready_task = _background_task(
+        nango.warm_ready(i.nango_integrations for i in catalog.INTEGRATIONS.values()),
+        name="integrations-ready",
+    )
 
     webhook_worker: WebhookWorker | None = None
     webhook_task: asyncio.Task | None = None
@@ -387,12 +393,14 @@ async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
         sms_setup_task.cancel()
         leg_cost_task.cancel()
         welcome_call_task.cancel()
+        ready_task.cancel()
         for task in (
             sweeper_task,
             order_reconciler_task,
             sms_setup_task,
             leg_cost_task,
             welcome_call_task,
+            ready_task,
         ):
             try:
                 await task

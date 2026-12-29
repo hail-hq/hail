@@ -381,8 +381,63 @@ async def test_a_ready_check_that_hangs_or_fails_oddly_is_not_ready(
         raise KeyError("data")
 
     monkeypatch.setattr(nango, "create_connect_session", session)
-    assert await nango.integration_ready(ORG, ["google-calendar"]) is False
+    assert await nango.integration_ready(["google-calendar"]) is False
     assert nango._ready == {}
+
+
+async def test_a_search_never_waits_for_an_old_ready_check(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """An old answer is given at once, and one check runs behind it."""
+    monkeypatch.setattr(settings, "nango_secret_key", "sk-test")
+    monkeypatch.setattr(nango, "_ready", {("crm",): (0.0, False)})
+    monkeypatch.setattr(nango, "_checks", {})
+    answer, asked = asyncio.Event(), []
+
+    async def session(_org, keys):
+        asked.append(keys)
+        await answer.wait()
+
+    monkeypatch.setattr(nango, "create_connect_session", session)
+    async with asyncio.timeout(1):
+        assert await nango.integration_ready(["crm"]) is False
+        assert await nango.integration_ready(["crm"]) is False
+    check = nango._checks[("crm",)]
+    answer.set()
+    await check
+    assert asked == [["crm"]]
+    assert await nango.integration_ready(["crm"]) is True
+
+
+async def test_a_failed_check_keeps_the_last_ready_answer(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(settings, "nango_secret_key", "sk-test")
+    monkeypatch.setattr(nango, "_ready", {("crm",): (0.0, True)})
+    monkeypatch.setattr(nango, "_checks", {})
+
+    async def session(_org, _keys):
+        raise nango.NangoError(503, "down")
+
+    monkeypatch.setattr(nango, "create_connect_session", session)
+    assert await nango.integration_ready(["crm"]) is True
+    await nango._checks[("crm",)]
+    assert await nango.integration_ready(["crm"]) is True
+
+
+async def test_startup_checks_every_tool_once(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(settings, "nango_secret_key", "sk-test")
+    monkeypatch.setattr(nango, "_ready", {})
+    monkeypatch.setattr(nango, "_checks", {})
+    asked = []
+
+    async def session(_org, keys):
+        asked.append(keys)
+
+    monkeypatch.setattr(nango, "create_connect_session", session)
+    await nango.warm_ready([("crm",), ("desk", "desk-key")])
+    assert await nango.integration_ready(["desk-key", "desk"]) is True
+    assert sorted(asked) == [["crm"], ["desk", "desk-key"]]
 
 
 async def test_nango_sends_the_secret_and_the_connection(monkeypatch) -> None:
