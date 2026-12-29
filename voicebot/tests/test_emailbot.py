@@ -37,6 +37,7 @@ from hailhq.voicebot import emailbot
 from hailhq.voicebot.chat_loop import NO_WORK_LEFT, run_chat
 from hailhq.voicebot.pipeline import ProviderKeyError, ResolvedLayer
 from hailhq.voicebot.tools import wrap_tool
+from livekit.agents import llm as agents_llm
 from livekit.agents.llm import FunctionToolCall
 from opentelemetry import metrics
 from opentelemetry.sdk.metrics import MeterProvider
@@ -1309,6 +1310,34 @@ def test_reply_work_on_the_workspaces_own_model() -> None:
     assert work.hail_model and not work.has_room([_call()])
     # The workspace picked a model but runs it on Hail's key.
     assert emailbot.ReplyWork(_own(api_key=None)).hail_model
+
+
+class _CutOffStream(agents_llm.LLMStream):
+    async def _run(self) -> None:
+        delta = agents_llm.ChoiceDelta(role="assistant", content="So far")
+        self._event_ch.send_nowait(agents_llm.ChatChunk(id="r", delta=delta))
+        await asyncio.sleep(60)  # the usage would come at the end
+
+
+class _CutOffLLM(agents_llm.LLM):
+    def chat(self, *, chat_ctx, tools=None, conn_options, **_kwargs):
+        return _CutOffStream(
+            self, chat_ctx=chat_ctx, tools=tools or [], conn_options=conn_options
+        )
+
+
+async def test_a_file_read_stopped_part_way_counts_as_work() -> None:
+    """The library reports such a request with no tokens."""
+    work = emailbot.ReplyWork(None)
+    model = _CutOffLLM()
+    model.on("metrics_collected", work.add)
+    chain = agents_llm.FallbackAdapter([model])
+    with pytest.raises(TimeoutError):
+        async with asyncio.timeout(0.2):
+            async with chain.chat(chat_ctx=agents_llm.ChatContext.empty()) as stream:
+                async for _ in stream:
+                    pass
+    assert work.used == emailbot.FILE_WORK
 
 
 async def test_a_full_reply_runs_no_more_tools_and_answers() -> None:

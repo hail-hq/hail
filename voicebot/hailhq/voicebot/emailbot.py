@@ -112,6 +112,11 @@ class ReplyWork:
     def add(self, metrics: LLMMetrics) -> None:
         """One request Hail paid for (``build_llm``'s ``on_house_metrics``)."""
         self.hail_model = True
+        if not metrics.prompt_tokens:
+            # A request stopped part way (a file read's time or size limit)
+            # reports no tokens, but was paid for: count a whole file read.
+            self.used += FILE_WORK
+            return
         cached, written = metrics.prompt_cached_tokens, metrics.cache_creation_tokens
         self.used += (
             metrics.prompt_tokens

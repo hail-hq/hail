@@ -57,6 +57,7 @@ from uuid import UUID
 
 from hailhq.core.config import settings
 from hailhq.core.models import (
+    EMAIL_REPLY_REF,
     AuditLog,
     ChannelSuspension,
     Sms,
@@ -671,7 +672,11 @@ async def check_email_allowed(
         UsageEvent,
         UsageEvent.occurred_at,
         organization_id=organization_id,
-        extra_filters=[UsageEvent.channel == "email"],
+        extra_filters=[
+            UsageEvent.channel == "email",
+            # The price of an answer, not one more email.
+            func.coalesce(UsageEvent.ref, "").not_like(f"{EMAIL_REPLY_REF}%"),
+        ],
         per_hour=settings.hail_velocity_email_per_hour,
         per_day=settings.hail_velocity_email_per_day,
         unit="emails",

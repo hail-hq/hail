@@ -257,6 +257,11 @@ class AccountCredit(Base):
     )
 
 
+# Starts the ref of the extra usage row for an email the agent answered. That
+# row is no email of its own: the reply has its own ``email:{uuid}`` row.
+EMAIL_REPLY_REF = "email-reply:"
+
+
 class UsageEvent(Base):
     """Raw, channel-typed unit counts written by voicebot / SMS / email senders.
 

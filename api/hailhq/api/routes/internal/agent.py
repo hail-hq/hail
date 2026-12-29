@@ -150,6 +150,7 @@ from hailhq.core.integrations.store import conversation_person, usable_connectio
 from hailhq.core.internal_webhook import quotes_enabled
 from hailhq.core.jsonb import merge_object
 from hailhq.core.models import (
+    EMAIL_REPLY_REF,
     Agent,
     AgentHandoverContact,
     Call,
@@ -1837,7 +1838,7 @@ async def _reply_sent(reply: Email) -> AgentReplyEmailResponse:
             organization_id=reply.organization_id,
             channel="email",
             units=1,
-            ref=f"email-reply:{reply.id}",
+            ref=f"{EMAIL_REPLY_REF}{reply.id}",
         )
     return AgentReplyEmailResponse(ok=True, state="done", reply_id=reply.id)
 
@@ -1912,6 +1913,14 @@ async def agent_reply_email(
     # Idempotent per inbound row: the worker retries with the same email_id.
     prior = await prior_email_reply(db, inbound)
     if prior is not None and (finished := _finished_reply(prior)) is not None:
+        meta = prior.metadata_ or {}
+        if finished.state == "done" and body.hail_model and HAIL_MODEL_KEY not in meta:
+            # The run's send_email tool sent the reply, with original files. It
+            # does not know whose model wrote it; the worker says so here. The
+            # key is saved under the thread lock, so it counts once.
+            prior.metadata_ = {**meta, HAIL_MODEL_KEY: True}
+            await db.commit()
+            return await _reply_sent(prior)
         return finished
     if prior is not None and prior.status == "queued":
         age = datetime.now(timezone.utc) - prior.requested_at
@@ -1975,6 +1984,10 @@ async def agent_reply_email(
         # The row exists, so the audit row does too: only the send is missing.
         # requested_at restarts the grace above, so a retry during a slow resend
         # waits. The guard means one claim wins even without the thread lock.
+        if body.hail_model:
+            # The run's send_email tool wrote this row without the key.
+            prior.metadata_ = {**(prior.metadata_ or {}), HAIL_MODEL_KEY: True}
+            await db.flush()
         claimed_at = datetime.now(timezone.utc)
         claim = await db.execute(
             update(Email)
