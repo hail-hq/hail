@@ -103,7 +103,9 @@ def browser_identity(call_id: UUID) -> str:
 def free_seconds_used(calls, now: datetime) -> int:
     """What the workspace's free conversations used of the free minutes: from
     the moment the agent answered to the end, at most each one's limit. One
-    nobody joined used nothing; a live one counts in full."""
+    nobody joined used nothing, nor one the sweeper closed: its agent was
+    lost, and its end is only the time of the sweep. A live one counts in
+    full."""
     used = 0.0
     for call in calls:
         limit = call.max_duration_seconds or FREE_TALK_SECONDS
@@ -113,7 +115,10 @@ def free_seconds_used(calls, now: datetime) -> int:
             used += 0 if stale else limit
         elif kept is not None:  # rows from before the phone runner ran these
             used += max(0, int(kept)) / 1000
-        elif call.answered_at is not None:
+        elif (
+            call.answered_at is not None
+            and call.end_reason != CallEndReason.SWEEPER_TIMEOUT.value
+        ):
             ended = call.ended_at or now
             used += min(limit, max(0.0, (ended - call.answered_at).total_seconds()))
     return int(-(-used // 1))
@@ -127,7 +132,11 @@ async def _has_paid(db: AsyncSession, org_id: UUID) -> bool:
     """True when the workspace ever bought credits or had a plan."""
     if await db.scalar(
         select(OrganizationPlan.id)
-        .where(OrganizationPlan.organization_id == org_id)
+        .where(
+            OrganizationPlan.organization_id == org_id,
+            # A plan whose first payment never went through.
+            OrganizationPlan.status.not_in(("incomplete", "incomplete_expired")),
+        )
         .limit(1)
     ):
         return True

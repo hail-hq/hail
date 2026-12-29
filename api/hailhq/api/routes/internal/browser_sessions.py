@@ -130,6 +130,20 @@ async def _end_unanswered_room(lk: LiveKitClient, call_id: UUID) -> None:
     await _delete_room(lk, room)
 
 
+async def _hang_up(lk: LiveKitClient, call_id: UUID) -> None:
+    """End an answered conversation. The person leaves first, so the voicebot
+    sees a hang-up like a caller's and not only a room that closed."""
+    room = f"hail-{call_id}"
+    try:
+        await lk.remove_participant(room, browser_identity(call_id))
+    except api.TwirpError as exc:
+        if exc.code != "not_found":
+            logger.warning("person of call_id=%s not removed", call_id, exc_info=True)
+    except Exception:
+        logger.warning("person of call_id=%s not removed", call_id, exc_info=True)
+    await _delete_room(lk, room)
+
+
 def _token(call: Call) -> str:
     """Lets one person into this one room, to talk and listen."""
     return (
@@ -237,7 +251,7 @@ async def stop(
         if closed:
             await _end_unanswered_room(lk, call.id)
         else:
-            await _delete_room(lk, f"hail-{call.id}")
+            await _hang_up(lk, call.id)
         await db.refresh(call)
     elif call.answered_at is None:
         # Asked again: the room may still be there from a delete that failed.

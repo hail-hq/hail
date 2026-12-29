@@ -4,6 +4,7 @@ send: a phone call's rules, to the signed-in person's own contacts."""
 import json
 import uuid
 from datetime import datetime, timedelta, timezone
+from unittest.mock import call as mock_call
 
 import jwt
 import pytest
@@ -262,7 +263,12 @@ async def test_stop_leaves_an_answered_call_for_the_voicebot_to_bill(
     response = await post(client, STOP, stop)
     assert response.json()["status"] == "in_progress"
     livekit_mock.cancel_dispatches.assert_not_awaited()
-    livekit_mock.delete_room.assert_awaited_once()
+    # The person leaves before the room goes: the voicebot sees a hang-up.
+    room = f"hail-{started['id']}"
+    assert livekit_mock.mock_calls[-2:] == [
+        mock_call.remove_participant(room, f"browser-{started['id']}"),
+        mock_call.delete_room(room),
+    ]
 
 
 @pytest.mark.parametrize("room_here", [True, False])

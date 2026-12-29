@@ -358,6 +358,26 @@ async def test_a_plan_counts_as_paid(async_session) -> None:
     assert await _open(async_session, agent) is Refusal.NO_CREDITS
 
 
+async def test_a_plan_never_paid_keeps_the_free_minutes(async_session) -> None:
+    agent = await _agent(async_session)
+    await _plan(async_session, agent.organization_id, 0)
+    plan = (await async_session.scalars(select(OrganizationPlan))).one()
+    plan.status, plan.ended_at = "incomplete_expired", datetime.now(timezone.utc)
+    await async_session.commit()
+    opened = await _open(async_session, agent)
+    assert opened.call.max_duration_seconds == FREE_TALK_SECONDS
+
+
+async def test_a_talk_whose_agent_was_lost_uses_nothing(async_session) -> None:
+    agent = await _agent(async_session)
+    first = (await _open(async_session, agent)).call
+    await _end(async_session, first, 400, status="failed")
+    first.end_reason = "sweeper_timeout"
+    await async_session.commit()
+    opened = await _open(async_session, agent)
+    assert opened.call.max_duration_seconds == FREE_TALK_SECONDS
+
+
 async def test_unknown_price_is_refused(async_session, monkeypatch) -> None:
     async def none(*_a, **_k):
         return None

@@ -197,6 +197,12 @@ class LiveKitClient:
         """Delete a room and disconnect any participants still inside it."""
         await self._lkapi.room.delete_room(api.DeleteRoomRequest(room=room_name))
 
+    async def remove_participant(self, room_name: str, identity: str) -> None:
+        """Disconnect one participant; the others see them leave."""
+        await self._lkapi.room.remove_participant(
+            api.RoomParticipantIdentity(room=room_name, identity=identity)
+        )
+
     async def create_sip_participant(
         self,
         room_name: str,
