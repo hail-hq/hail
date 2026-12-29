@@ -192,9 +192,14 @@ async def load_org_provider_configs(
 
 
 async def answers_on_own_model(session: AsyncSession, organization_id: UUID) -> bool:
-    """True when the workspace's texts and emails run on its own model and key."""
+    """True when the workspace's texts and emails only ever run on its own model
+    and key: with the fallback on, one of Hail's models can answer instead."""
     row = (await load_org_provider_configs(session, organization_id)).get("llm")
-    return row is not None and row.encrypted_api_key is not None
+    return (
+        row is not None
+        and row.encrypted_api_key is not None
+        and not row.fallback_enabled
+    )
 
 
 async def own_tts_key_provider(

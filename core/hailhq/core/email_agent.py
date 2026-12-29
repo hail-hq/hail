@@ -549,13 +549,15 @@ async def run_refusal(
         )
         if count >= MAX_REPLIES_PER_THREAD:
             return "thread_cap"
-    # A reply that exists only needs sending: its email is all it costs now.
-    use = (
-        "email"
-        if not check_cap or await answers_on_own_model(db, email.organization_id)
-        else "email_reply"
-    )
-    if not await has_funds(db, email.organization_id, use):
+    org = email.organization_id
+    if not await has_funds(db, org, "email"):
+        return "insufficient_funds"
+    # A new reply also needs its model paid for; one that exists only its email.
+    if (
+        check_cap
+        and not await answers_on_own_model(db, org)
+        and not await has_funds(db, org, "email_reply")
+    ):
         return "insufficient_funds"
     return None
 

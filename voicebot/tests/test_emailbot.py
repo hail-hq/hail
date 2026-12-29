@@ -156,7 +156,7 @@ def _use(monkeypatch: pytest.MonkeyPatch, llm) -> None:
         return {}
 
     monkeypatch.setattr(emailbot, "resolve_org_configs", fake_resolve)
-    monkeypatch.setattr(emailbot, "build_llm", lambda cfg, org=None: llm)
+    monkeypatch.setattr(emailbot, "build_llm", lambda *a, **k: llm)
 
 
 async def _state(session, email_id) -> str | None:
@@ -1270,9 +1270,8 @@ async def test_expanded_tool_workflow_can_finish_after_old_three_round_budget(
     )
 
 
-def _metrics(*, model="hail-model", prompt=0, cached=0, written=0, out=0):
+def _metrics(*, prompt=0, cached=0, written=0, out=0):
     return SimpleNamespace(
-        metadata=SimpleNamespace(model_name=model),
         prompt_tokens=prompt,
         prompt_cached_tokens=cached,
         cache_creation_tokens=written,
@@ -1280,8 +1279,8 @@ def _metrics(*, model="hail-model", prompt=0, cached=0, written=0, out=0):
     )
 
 
-def _own(*, api_key="key", fallback=False):
-    return ResolvedLayer("anthropic", api_key, {"model": "own-model"}, fallback)
+def _own(*, api_key="key"):
+    return ResolvedLayer("anthropic", api_key, {"model": "own-model"}, False)
 
 
 def _call(name="search_knowledge", **args):
@@ -1304,8 +1303,7 @@ def test_reply_work_weighs_tokens_and_leaves_room_for_the_answer() -> None:
 
 def test_reply_work_on_the_workspaces_own_model() -> None:
     """Its own model has no limit; one of Hail's models taking over counts."""
-    work = emailbot.ReplyWork(_own(fallback=True))
-    work.add(_metrics(model="own-model", prompt=1_000_000))
+    work = emailbot.ReplyWork(_own())
     assert not work.hail_model and work.has_room([_call()])
     work.add(_metrics(prompt=emailbot.EMAIL_REPLY_WORK))
     assert work.hail_model and not work.has_room([_call()])

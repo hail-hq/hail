@@ -104,17 +104,13 @@ class ReplyWork:
     no limit, unless one of Hail's models takes over for it."""
 
     def __init__(self, own: ResolvedLayer | None) -> None:
-        # Without a key of its own, the workspace's model runs on Hail's key.
-        self._own = own if own is not None and own.api_key else None
         self.used = 0.0
-        # True when a model Hail pays for did any of the work.
-        self.hail_model = self._own is None
+        # True when a model Hail pays for did any of the work. Without a key
+        # of its own, the workspace's model runs on Hail's.
+        self.hail_model = own is None or own.api_key is None
 
     def add(self, metrics: LLMMetrics) -> None:
-        if self._own is not None:
-            name = metrics.metadata.model_name if metrics.metadata else None
-            if not self._own.fallback_enabled or name == self._own.params.get("model"):
-                return
+        """One request Hail paid for (``build_llm``'s ``on_house_metrics``)."""
         self.hail_model = True
         cached, written = metrics.prompt_cached_tokens, metrics.cache_creation_tokens
         self.used += (
@@ -188,9 +184,8 @@ async def generate_reply(
     a model Hail pays for worked on it."""
     org_cfgs = await resolve_org_configs(claimed.agent.organization_id)
     own = org_cfgs.get("llm")
-    llm = build_llm(None, own)
     work = ReplyWork(own)
-    llm.on("metrics_collected", work.add)
+    llm = build_llm(None, own, on_house_metrics=work.add)
     tctx = _tool_context(claimed, api)
     by_name = {s.name: s for s in specs}
     tool_time = HttpToolTime()

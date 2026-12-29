@@ -23,6 +23,7 @@ from hailhq.core.models import (
     EmailInbox,
     OrganizationMember,
     OrgProviderConfig,
+    PlanAllowance,
     Sms,
     Suppression,
     UsageEvent,
@@ -1595,14 +1596,28 @@ async def test_a_reply_counts_when_a_later_attempt_delivers_it(
 
 
 @pytest.mark.parametrize(
-    "minutes_left,own_model,answered",
-    [(True, False, True), (False, False, False), (False, True, True)],
+    "minutes_left,emails_left,own_model,answered",
+    [
+        (True, True, None, True),
+        (False, True, None, False),
+        (True, False, None, False),
+        (False, True, "alone", True),
+        # One of Hail's models may answer when the workspace's own one fails.
+        (False, True, "with fallback", False),
+    ],
 )
 async def test_without_credit_a_reply_needs_plan_minutes_or_an_own_model(
-    client, async_session, email_mock, minutes_left, own_model, answered
+    client, async_session, email_mock, minutes_left, emails_left, own_model, answered
 ) -> None:
     org, _agent, _domain, inbound = await _seed(async_session, credits=0)
     await _plan(async_session, org, minutes=60, used=0 if minutes_left else 60)
+    if not emails_left:
+        await async_session.execute(
+            update(PlanAllowance)
+            .where(PlanAllowance.organization_id == org)
+            .values(used_emails=PlanAllowance.included_emails)
+        )
+        await async_session.commit()
     if own_model:
         async_session.add(
             OrgProviderConfig(
@@ -1612,6 +1627,7 @@ async def test_without_credit_a_reply_needs_plan_minutes_or_an_own_model(
                 encrypted_api_key="x",
                 params={"model": "m"},
                 is_active=True,
+                fallback_enabled=own_model == "with fallback",
             )
         )
         await async_session.commit()
