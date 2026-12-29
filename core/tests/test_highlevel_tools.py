@@ -15,8 +15,13 @@ from hailhq.core.agent_tools import highlevel as tools
 from hailhq.core.agent_tools.spec import Refusal
 from hailhq.core.config import settings
 from hailhq.core.integrations import highlevel, nango
-from hailhq.core.integrations.store import Person, Where
-from hailhq.core.models import IntegrationConnection
+from hailhq.core.integrations.store import (
+    Person,
+    Where,
+    name_misses,
+    note_name_miss,
+)
+from hailhq.core.models import Call, IntegrationConnection, PhoneNumber, Sms
 from hailhq.core.prompts import tool_guide_section
 
 ORG = uuid.uuid4()
@@ -140,6 +145,18 @@ def crm(monkeypatch: pytest.MonkeyPatch):
     async def noted(_db, _where, provider):
         return list(notes) if provider == "highlevel" else []
 
+    # Wrong names kept per conversation row, as the store keeps them.
+    fake.misses = {}  # type: ignore[attr-defined]
+
+    async def miss(_db, where, provider):
+        assert provider == "highlevel"
+        if where.channel != "email":
+            fake.misses[where.id] = fake.misses.get(where.id, 0) + 1  # type: ignore[attr-defined]
+
+    async def misses(_db, _org, phone, provider):
+        assert provider == "highlevel"
+        return sum(fake.misses.values()) if phone else 0  # type: ignore[attr-defined]
+
     async def connection(connection_id, key):
         return nango.NangoConnection(
             connection_id, key, {}, {"companyId": "co-1", "locationId": "loc-1"}
@@ -157,6 +174,8 @@ def crm(monkeypatch: pytest.MonkeyPatch):
     monkeypatch.setattr(tools, "key_lock", no_lock)
     monkeypatch.setattr(tools, "note_booking", note)
     monkeypatch.setattr(tools, "message_bookings", noted)
+    monkeypatch.setattr(tools, "note_name_miss", miss)
+    monkeypatch.setattr(tools, "name_misses", misses)
     monkeypatch.setattr(tools, "session_scope", _Session)
     monkeypatch.setattr(tools, "independent_session_scope", _Session)
     monkeypatch.setattr(nango, "get_connection", connection)
@@ -291,6 +310,79 @@ async def test_one_word_of_a_name_is_never_the_full_name(crm, on_file, part) -> 
     assert f"Name: {on_file}" in await find(None, {"name": on_file})
     crm.contacts["+12125550100"] = {"id": "c-1", "name": part}
     assert await find(None, {"name": part}) == tools.NAME_UNCONFIRMED
+
+
+async def test_wrong_names_count_across_texts(crm) -> None:
+    """Every text starts a new run of the tools: the wrong names of earlier
+    texts from the same number still count."""
+    for _ in range(tools.MAX_WRONG_NAMES):
+        where = Where(ORG, "sms", uuid.uuid4())  # type: ignore[arg-type]
+        run = {s.name: tools._bound(s, where, set(), []).execute for s in tools.SPECS}
+        out = await run["highlevel_find_contact"](None, {"name": "Alex Kim"})
+        assert out == tools.NAME_UNCONFIRMED
+    out = await _tools("sms")["highlevel_find_contact"](None, {"name": "Sam Lee"})
+    assert out == tools.NAME_UNCONFIRMED and "Sam Lee" not in out
+
+
+async def test_wrong_names_are_kept_per_number_for_a_day(async_session) -> None:
+    org, phone, ours = uuid.uuid4(), "+12125550100", "+12125550199"
+    number = PhoneNumber(
+        organization_id=org,
+        e164=ours,
+        country_code="US",
+        number_type="local",
+        provider="twilio",
+        provisioning_state="active",
+    )
+    async_session.add(number)
+    await async_session.flush()
+
+    def call(direction: str, **more: Any) -> Call:
+        side = "to" if direction == "inbound" else "from"
+        return Call(
+            organization_id=org,
+            **{f"{side}_number_id": number.id},
+            from_e164=phone if direction == "inbound" else ours,
+            to_e164=ours if direction == "inbound" else phone,
+            direction=direction,
+            voice_config={},
+            **more,
+        )
+
+    def text(sender: str, **more: Any) -> Sms:
+        return Sms(
+            organization_id=org,
+            provider="twilio",
+            from_e164=sender,
+            to_e164=ours,
+            direction="inbound",
+            status="received",
+            body="Hi",
+            **more,
+        )
+
+    inbound, outbound = call("inbound"), call("outbound")
+    first, other = text(phone, metadata_={"kept": "yes"}), text("+12125550111")
+    old = text(phone, requested_at=datetime.now(timezone.utc) - timedelta(days=2))
+    async_session.add_all([inbound, outbound, first, other, old])
+    await async_session.commit()
+    for row, channel in (
+        (inbound, "call"),
+        (outbound, "call"),
+        (first, "sms"),
+        (first, "sms"),
+        (other, "sms"),
+        (old, "sms"),
+    ):
+        await note_name_miss(async_session, Where(org, channel, row.id), "highlevel")
+    # The inbound call and both misses on the first text; never the outbound
+    # call, another number or a text of two days ago.
+    assert await name_misses(async_session, org, phone, "highlevel") == 3
+    assert await name_misses(async_session, org, phone, "other") == 0
+    assert await name_misses(async_session, uuid.uuid4(), phone, "highlevel") == 0
+    assert await name_misses(async_session, org, None, "highlevel") == 0
+    await async_session.refresh(first)
+    assert first.metadata_["kept"] == "yes"
 
 
 async def test_an_accent_or_a_middle_name_still_matches(crm) -> None:

@@ -55,7 +55,9 @@ from hailhq.core.integrations.store import (
     Where,
     conversation_person,
     message_bookings,
+    name_misses,
     note_booking,
+    note_name_miss,
     usable_connection,
 )
 from hailhq.core.models import IntegrationConnection
@@ -80,7 +82,8 @@ SHORT_CHARS: Final = 120
 NOTE_CHARS: Final = 4000
 # Words a given name may have beyond the one on file (a middle name).
 EXTRA_NAME_WORDS: Final = 2
-# Wrong names one call may give before no name is checked any more.
+# Wrong names one phone number may give, over all its calls and texts of a
+# day, before no name is checked any more.
 MAX_WRONG_NAMES: Final = 3
 # All of one tool run's CRM requests together (the reply budget).
 RUN_SECONDS: Final = HTTP_TOOL_TIMEOUT_MAX
@@ -304,7 +307,8 @@ class _Run:
     # The bookings this reply run sent itself (calendar id and start), shared
     # by its tools.
     mine: set[tuple[str, datetime]]
-    # The wrong names given in this reply run (a whole call is one run).
+    # The wrong names given in this reply run (a whole call is one run). The
+    # count across the person's calls and texts is kept on their rows.
     wrong_names: list[str] = dataclasses.field(default_factory=list)
     sent: bool = False
 
@@ -358,10 +362,16 @@ async def _find_contact(run: _Run, args: dict[str, Any]) -> str:
         name = _text(args, "name", SHORT_CHARS)
         if not name:
             return NAME_NEEDED
-        if len(run.wrong_names) >= MAX_WRONG_NAMES:
+        async with session_scope() as db:
+            earlier = await name_misses(
+                db, run.where.organization_id, run.person.phone, PROVIDER
+            )
+        if max(earlier, len(run.wrong_names)) >= MAX_WRONG_NAMES:
             return NAME_UNCONFIRMED
         if not _same_person(name, contact.name):
             run.wrong_names.append(name)
+            async with session_scope() as db:
+                await note_name_miss(db, run.where, PROVIDER)
             return NAME_UNCONFIRMED
     zone = await highlevel.account_zone(run.conn)
     now = datetime.now(timezone.utc)

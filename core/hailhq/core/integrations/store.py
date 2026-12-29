@@ -22,7 +22,7 @@ from hailhq.core.jsonb import merge_object
 from hailhq.core.models import Call, Email, IntegrationConnection, PhoneNumber, Sms
 from hailhq.core.plans import plan_allows
 from hailhq.core.pool import CALL_META_FROM_POOL
-from sqlalchemy import Text, cast, delete, func, select, update
+from sqlalchemy import Integer, Text, cast, delete, func, literal_column, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 __all__ = [
@@ -35,8 +35,10 @@ __all__ = [
     "earlier_booked_texts",
     "has_coming_booking",
     "message_bookings",
+    "name_misses",
     "needs_account",
     "note_booking",
+    "note_name_miss",
     "usable_connection",
     "workspace_connection",
 ]
@@ -241,6 +243,69 @@ async def business_numbers(db: AsyncSession, where: Where) -> list[str]:
             )
         ).scalars()
     )
+
+
+# Metadata key on an inbound call or text where the person gave a name that is
+# not the one on file: ``name_miss:<provider>``, its value how many times.
+_NAME_MISS_KEY = "name_miss"
+# How long a wrong name counts against a phone number, over all its calls and
+# texts: a caller ID or a text's sender can be faked, and every new call or
+# text starts a new run of the tools.
+NAME_MISS_WINDOW: Final = timedelta(hours=24)
+
+
+async def note_name_miss(db: AsyncSession, where: Where, provider: str) -> None:
+    """Count one wrong name on the inbound call or text being answered
+    (commits). Kept on the row, so a reply that runs again cannot start from
+    nothing. An outbound call is not counted: Hail dialled that number."""
+    if where.channel == "email":
+        return
+    model = Call if where.channel == "call" else Sms
+    key = f"{_NAME_MISS_KEY}:{provider}"
+    current = func.coalesce(
+        func.nullif(model.metadata_, literal_column("'null'::jsonb")),
+        literal_column("'{}'::jsonb"),
+    )
+    count = func.coalesce(cast(current.op("->>")(key), Integer), 0) + 1
+    await db.execute(
+        update(model)
+        .where(
+            model.id == where.id,
+            model.organization_id == where.organization_id,
+            model.direction == "inbound",
+        )
+        .values(metadata_=current.op("||")(func.jsonb_build_object(key, count)))
+    )
+    await db.commit()
+
+
+async def name_misses(
+    db: AsyncSession, organization_id: UUID, phone: str | None, provider: str
+) -> int:
+    """The wrong names given from ``phone`` in the workspace's inbound calls
+    and texts of the last ``NAME_MISS_WINDOW``."""
+    if not phone:
+        return 0
+    key = f"{_NAME_MISS_KEY}:{provider}"
+    since = datetime.now(timezone.utc) - NAME_MISS_WINDOW
+    total = 0
+    for model in (Call, Sms):
+        total += (
+            await db.execute(
+                select(
+                    func.coalesce(
+                        func.sum(cast(model.metadata_.op("->>")(key), Integer)), 0
+                    )
+                ).where(
+                    model.organization_id == organization_id,
+                    model.direction == "inbound",
+                    model.from_e164 == phone,
+                    model.requested_at >= since,
+                    model.metadata_.has_key(key),
+                )
+            )
+        ).scalar_one()
+    return int(total)
 
 
 # Metadata key on a text or email the agent booked a calendar time for:
