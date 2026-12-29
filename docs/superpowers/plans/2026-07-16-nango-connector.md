@@ -215,7 +215,7 @@ Expected: the DCR response's `grant_types` (on stderr) includes `refresh_token`;
 
 - [ ] **Step 5: Record the throwaway client for cleanup**
 
-Append the `client_id` printed above to the follow-up note in the the listing notes "Testing side effects" list (DCR returns no `registration_access_token`, so it can't self-delete). This is a note only — no code change.
+DCR returns no `registration_access_token`, so a test client cannot delete itself: keep the `client_id` printed above.
 
 - [ ] **Step 6: Commit**
 
@@ -438,7 +438,7 @@ Expected: refresh token present.
 
 - [ ] **Step 5: Record results**
 
-Note pass/fail for each of Steps 2–4 in the listing notes under Notes, and flip the `- [ ]` "Confirm a refresh_token actually comes back" TODO there to done if Step 4 passed. Note only — no nango-repo change.
+Steps 2–4 must all pass, including the refresh token in Step 4.
 
 ---
 

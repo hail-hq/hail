@@ -35,7 +35,7 @@ This design covers milestone 1. The others stay on the list and get their own de
 | Handover                | The agent dials the person through the PBX, as today's handover dials through a carrier. The agent comes back when nobody answers.                                                                                                                                                                    |
 | Caller ID on a handover | The original caller's number, when it is `+E.164` or a 1-6 digit extension. Otherwise (anonymous, unreadable) the connected number.                                                                                                                                                                   |
 | Price per minute        | 10¢ a minute, every direction, every country. A handover adds 10¢ a minute for the handover leg, from its answer to its end, on top of the call (20¢ a minute while the person is on the line). Recording adds 1¢ a minute of call length (as today). Each price is one config value, easy to change. |
-| Monthly and setup fee   | $0 in milestone 1. Recurring pricing is milestone 2.                                                                                                                                                                                                                                                  |
+| Monthly and setup fee   | $0.                                                                                                                                                                                                                                                                                                   |
 | Ownership check         | Hail calls the claimed number over the public phone network; the call must arrive back on the connection's trunk. Billed as a normal call.                                                                                                                                                            |
 | SMS                     | None in milestone 1.                                                                                                                                                                                                                                                                                  |
 | Porting                 | Milestone 3.                                                                                                                                                                                                                                                                                          |
@@ -188,7 +188,7 @@ A test call the customer makes through their own PBX proves nothing: they choose
 
 ### 7. Billing
 
-Prices. Kept in `hail-website/lib/private-rates.ts` as one `pbx` entry (`PBX_PRICES`: `cents_per_minute`, `handover_cents_per_minute`, `monthly_cents`, `setup_cents`), so milestone 2 or another session can change them in one place.
+Prices. One entry holds them all, so a change is made in one place.
 
 | Item                             | Price                                                                                                            |
 | -------------------------------- | ---------------------------------------------------------------------------------------------------------------- |

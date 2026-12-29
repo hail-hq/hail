@@ -13,7 +13,7 @@
 ## Global Constraints
 
 - The code never reaches anything the workspace can read: no `Sms` row body, no `Call` metadata, transcript, event or webhook. Only its hash is stored.
-- `HANDOVER_PHONE_CHECK_ENABLED = False`: the handover code rule is built and tested but off until the console has a code step.
+- `HANDOVER_PHONE_CHECK_ENABLED` switches the handover code rule. It goes on with the console's code step.
 - `show_caller_number: true` and `recording_enabled: true` are refused with 422 "not available yet" until PR 3 runs them.
 - A flow's agent "can answer" when the agent row exists (deleted agents are the only change hail re-checks; pause and `voice_enabled` are checked at call time, as today).
 - `ring` nodes are refused with 422 "not available yet" (constant `RING_NODES_ENABLED = False`). `answer_check: detect` is refused the same way (`DETECT_ENABLED = False`).

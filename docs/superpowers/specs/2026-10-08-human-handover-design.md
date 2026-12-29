@@ -22,7 +22,7 @@ During a call, the agent can connect the caller to a person the admin chose.
 | Time limit                    | `max_duration_seconds` applies until the contact answers (agent talking, contact ringing). Once the contact answers, it stops applying: the call runs until the caller or the contact hangs up. |
 | Person hangs up first         | The whole call ends.                                                                                                                                                                            |
 | Safety check                  | `check_call_allowed` (DNC, premium rate) when the admin saves the agent AND right before dialing.                                                                                               |
-| Billing                       | Unchanged: one call, all minutes until the last hang-up, normal voice rate (10¢/min). After the handover the AI is muted, so its STT/LLM/TTS cost stops and covers the second phone leg.        |
+| Billing                       | Unchanged: one call, all minutes until the last hang-up, normal voice rate (10¢/min). After the handover the AI is muted.                                                                       |
 | Destination guard             | The contact's country must be one Hail sells numbers in (`costs/<carrier>.json`). Blocks costly countries the flat rate does not cover.                                                         |
 | Webhook                       | New `call.transferred`, sent when the person answers.                                                                                                                                           |
 
