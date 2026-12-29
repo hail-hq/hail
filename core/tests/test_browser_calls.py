@@ -17,6 +17,7 @@ from hailhq.core.billing import (
 from hailhq.core.browser_calls import (
     FREE_TALK_SECONDS,
     FREE_TALKS_AT_ONCE,
+    SETUP_SECONDS,
     Opened,
     Refusal,
     open_browser_call,
@@ -260,6 +261,19 @@ async def test_a_talk_nobody_joined_uses_nothing(async_session) -> None:
     assert second.call.max_duration_seconds == FREE_TALK_SECONDS
 
 
+async def test_a_late_talk_is_closed_before_the_next_opens(async_session) -> None:
+    """Only one of the two can still be answered, so the free minutes are
+    counted once."""
+    agent = await _agent(async_session)
+    first = await _open(async_session, agent)
+    first.call.requested_at -= timedelta(seconds=SETUP_SECONDS + 1)
+    await async_session.commit()
+    second = await _open(async_session, agent)
+    assert second.call.max_duration_seconds == FREE_TALK_SECONDS
+    await async_session.refresh(first.call)
+    assert (first.call.status, first.call.answered_at) == ("canceled", None)
+
+
 async def test_agent_limit_also_cuts_the_free_minutes(async_session) -> None:
     agent = await _agent(async_session, max_duration_seconds=60)
     opened = await _open(async_session, agent)
@@ -270,6 +284,12 @@ async def test_paid_workspace_without_credits_is_refused(async_session) -> None:
     agent = await _agent(async_session)
     await _credits(async_session, agent.organization_id, 500)
     await _credits(async_session, agent.organization_id, -500, channel="voice")
+    assert await _open(async_session, agent) is Refusal.NO_CREDITS
+
+
+async def test_a_plan_counts_as_paid(async_session) -> None:
+    agent = await _agent(async_session)
+    await _plan(async_session, agent.organization_id, 0)
     assert await _open(async_session, agent) is Refusal.NO_CREDITS
 
 

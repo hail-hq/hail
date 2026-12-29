@@ -2718,6 +2718,40 @@ async def _browser_person_joined(
     return identity in room.remote_participants
 
 
+async def _browser_talk_open(call_id: UUID) -> bool:
+    """False once the call's row is closed (or gone)."""
+    async with session_scope() as session:
+        status = await session.scalar(select(Call.status).where(Call.id == call_id))
+    return status is not None and status not in TERMINAL_CALL_STATUSES
+
+
+async def _browser_talk_answered(call_id: UUID) -> bool:
+    """Answer a call from the browser in the database, the one place that
+    decides: a session runs only on a row that is ``in_progress``, so every
+    conversation has the answer time its billing and free minutes count from.
+    The join handler may have written it first."""
+    if await mark_call_answered(call_id):
+        return True
+    async with session_scope() as session:
+        status = await session.scalar(select(Call.status).where(Call.id == call_id))
+    return status == "in_progress"
+
+
+async def _leave_closed_talk(ctx: JobContext, call_id: UUID) -> None:
+    """The conversation was closed before the agent could answer: nobody
+    talks. Its row is final, so only the room and the job are left to end."""
+    logger.info("call_id=%s closed before the agent answered", call_id)
+    try:
+        await ctx.delete_room()
+    except Exception as exc:
+        logger.warning(
+            "call_id=%s room of a closed conversation not deleted (%s)",
+            call_id,
+            type(exc).__name__,
+        )
+    ctx.shutdown(reason="call_closed")
+
+
 def is_sip_answer_signal(participant: rtc.Participant) -> bool:
     """True when ``participant`` is the SIP leg and its call just went active.
 
@@ -4660,6 +4694,13 @@ async def _run_call(
 
     await ctx.connect()
 
+    if metadata.get("transport") == BROWSER:
+        # Connecting takes a moment, and the person may have ended it by now.
+        browser_call = metadata["call_id"]
+        if not await _browser_talk_open(browser_call):
+            await _leave_closed_talk(ctx, browser_call)
+            return
+
     if metadata.get("pbx_check_send"):
         # Ownership check call: only the code sender. The API finalizes the
         # call (status, usage, pool line); no session, no webhook.
@@ -4808,6 +4849,12 @@ async def _run_call(
         caller_here = await _browser_person_joined(
             ctx.room, browser_person, browser_joined
         )
+        if caller_here:
+            if not await _browser_talk_answered(call_id):
+                await _leave_closed_talk(ctx, call_id)
+                return
+            answered["done"] = True
+            answer_event.set()
         if bridge_state.get("ending"):
             # They joined and left again: the disconnect handler started the
             # hang-up, and no session will close the row.

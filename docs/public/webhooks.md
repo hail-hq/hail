@@ -159,7 +159,9 @@ the caller as `anonymous` for a reason, `caller_hidden_reason`
 
 A conversation held from the browser sends the same events with
 `"transport": "browser"`, and `from` and `to` are null: no phone number is
-in use. Phone calls carry no `transport`.
+in use. Phone calls carry no `transport`. `GET /v1/calls` and
+`GET /v1/calls/{id}` return phone calls only: read a browser conversation's
+transcript from `call.summarized`, or in the console under Activity.
 
 Failed call responses and `call.failed` events also carry `failure_message`.
 For a confirmed geographic-permission block, it explains that calling the

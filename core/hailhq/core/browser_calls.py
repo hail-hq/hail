@@ -20,6 +20,7 @@ from __future__ import annotations
 import asyncio
 import enum
 import logging
+from collections.abc import Collection
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from typing import Any
@@ -46,6 +47,7 @@ from hailhq.core.models import (
     Call,
     CallEvent,
     OrganizationCallSettings,
+    OrganizationPlan,
 )
 from hailhq.core.recordings import recording_call_metadata
 from hailhq.core.schemas import (
@@ -121,6 +123,13 @@ def _joining(call, now: datetime) -> bool:
 
 
 async def _has_paid(db: AsyncSession, org_id: UUID) -> bool:
+    """True when the workspace ever bought credits or had a plan."""
+    if await db.scalar(
+        select(OrganizationPlan.id)
+        .where(OrganizationPlan.organization_id == org_id)
+        .limit(1)
+    ):
+        return True
     return (
         await db.scalar(
             select(AccountCredit.id)
@@ -134,7 +143,24 @@ async def _has_paid(db: AsyncSession, org_id: UUID) -> bool:
     ) is not None
 
 
-async def _live_talk(db: AsyncSession, org_id: UUID, now: datetime) -> bool:
+async def answered_talks(db: AsyncSession, org_id: UUID) -> list[UUID]:
+    """The workspace's conversations that were answered and are not closed."""
+    rows = await db.scalars(
+        select(Call.id).where(
+            Call.organization_id == org_id,
+            Call.transport == BROWSER,
+            Call.answered_at.is_not(None),
+            Call.status.not_in(TERMINAL_CALL_STATUSES),
+        )
+    )
+    return list(rows.all())
+
+
+async def _live_talk(
+    db: AsyncSession, org_id: UUID, now: datetime, roomless: Collection[UUID]
+) -> bool:
+    """True while the workspace has an open conversation. One nobody joined in
+    time is closed here, so it cannot be answered beside the next one."""
     rows = await db.scalars(
         select(Call).where(
             Call.organization_id == org_id,
@@ -142,7 +168,14 @@ async def _live_talk(db: AsyncSession, org_id: UUID, now: datetime) -> bool:
             Call.status.not_in(TERMINAL_CALL_STATUSES),
         )
     )
-    return any(c.answered_at is not None or _joining(c, now) for c in rows)
+    for call in rows.all():
+        if call.id in roomless:
+            continue
+        if call.answered_at is not None or _joining(call, now):
+            return True
+        if not await close_unanswered(db, call, failure=None):
+            return True  # answered this very moment
+    return False
 
 
 async def _free_limit(
@@ -184,13 +217,17 @@ async def open_browser_call(
     agent_id: UUID,
     request_id: UUID,
     contacts: dict[str, str | None],
+    roomless: Collection[UUID] = (),
 ) -> Opened | Refusal:
     """Check, price and write the ``Call`` row. Commits when it opens.
 
     ``request_id`` becomes the call id, so a start sent twice opens one call.
     ``contacts`` are the signed-in person's own confirmed ``email`` and
     ``sms``: where the agent's emails and texts to them go. Any agent of the
-    workspace can be talked to, also a draft or one whose calls are off."""
+    workspace can be talked to, also a draft or one whose calls are off.
+    ``roomless``: answered conversations whose room is gone. They are over
+    and only wait to be closed, so they hold up no new one; their free
+    minutes stay counted."""
     org_id = organization_id
     agent = await db.get(Agent, agent_id)
     if agent is None or agent.organization_id != org_id:
@@ -231,7 +268,7 @@ async def open_browser_call(
     now = datetime.now(timezone.utc)
     if await db.get(Call, request_id) is not None:
         return Refusal.ALREADY_STARTED
-    if await _live_talk(db, org_id, now):
+    if await _live_talk(db, org_id, now, roomless):
         return Refusal.ALREADY_RUNNING
     money = None
     free = False

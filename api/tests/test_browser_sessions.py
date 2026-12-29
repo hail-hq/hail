@@ -8,7 +8,7 @@ from datetime import datetime, timedelta, timezone
 import jwt
 import pytest
 from hailhq.core import browser_calls
-from hailhq.core.browser_calls import browser_identity
+from hailhq.core.browser_calls import browser_identity, close_unanswered
 from hailhq.core.config import settings
 from hailhq.core.hmac_signing import sign
 from hailhq.core.models import (
@@ -240,6 +240,7 @@ async def test_stop_before_the_agent_answered(
     for _ in range(2):  # the page and its closing tab may both ask
         response = await post(client, STOP, stop)
         assert response.json() == {"id": started["id"], "status": "canceled"}
+    livekit_mock.cancel_dispatches.assert_awaited_once_with(f"hail-{started['id']}")
     livekit_mock.delete_room.assert_awaited_once_with(f"hail-{started['id']}")
 
 
@@ -257,6 +258,66 @@ async def test_stop_leaves_an_answered_call_for_the_voicebot_to_bill(
     stop = {"organization_id": body["organization_id"], "id": started["id"]}
     response = await post(client, STOP, stop)
     assert response.json()["status"] == "in_progress"
+    livekit_mock.cancel_dispatches.assert_not_awaited()
+    livekit_mock.delete_room.assert_awaited_once()
+
+
+@pytest.mark.parametrize("room_here", [True, False])
+async def test_an_ended_room_holds_up_no_new_talk(
+    client, async_session, livekit_mock, room_here
+):
+    body = await seed(async_session)
+    started = (await post(client, START, body)).json()
+    call = await async_session.get(
+        Call, uuid.UUID(started["id"]), populate_existing=True
+    )
+    call.status, call.answered_at = "in_progress", datetime.now(timezone.utc)
+    call.max_duration_seconds = 100
+    await async_session.commit()
+    livekit_mock.room_exists.return_value = room_here
+    again = await post(client, START, {**body, "request_id": str(uuid.uuid4())})
+    if room_here:
+        assert again.json() == {"refused": "already_running"}
+    else:
+        # Its own free minutes stay counted until it is closed.
+        assert again.json()["seconds"] == 200
+
+
+async def test_stopped_while_it_starts_gives_no_way_in(
+    client, async_session, livekit_mock
+):
+    body = await seed(async_session)
+
+    async def dispatch(**_):
+        call = await async_session.get(Call, uuid.UUID(body["request_id"]))
+        assert await close_unanswered(async_session, call, failure=None)
+        await async_session.commit()
+        return "AD_1"
+
+    livekit_mock.dispatch_agent.side_effect = dispatch
+    response = await post(client, START, body)
+    assert (response.status_code, response.json()) == (503, {"refused": "not_started"})
+    livekit_mock.cancel_dispatches.assert_awaited_once()
+    livekit_mock.delete_room.assert_awaited_once()
+
+
+async def test_stop_closes_the_row_before_it_touches_the_room(
+    client, async_session, livekit_mock
+):
+    body = await seed(async_session)
+    started = (await post(client, START, body)).json()
+    call_id = uuid.UUID(started["id"])
+    seen = []
+
+    async def cancel(_room):
+        call = await async_session.get(Call, call_id, populate_existing=True)
+        seen.append(call.status)
+        raise RuntimeError("LiveKit did not answer")
+
+    livekit_mock.cancel_dispatches.side_effect = cancel
+    stop = {"organization_id": body["organization_id"], "id": started["id"]}
+    assert (await post(client, STOP, stop)).json()["status"] == "canceled"
+    assert seen == ["canceled"]
     livekit_mock.delete_room.assert_awaited_once()
 
 
@@ -362,6 +423,15 @@ async def test_a_paid_talk_emails_like_a_phone_call(client, async_session, email
     sent = {tuple(e.to_addresses) for e in await async_session.scalars(select(Email))}
     assert sent == {(MINE,), ("alex.kim@example.test",)}
     assert len((await async_session.scalars(select(UsageEvent))).all()) == 2
+
+
+async def test_a_spelled_address_works_with_only_a_phone_on_file(
+    client, async_session, email_mock
+):
+    call = await talk(async_session, free=False, funded=True, contacts={"sms": PHONE})
+    body = {**_email(call, "me"), "email_address": "sam.lee@example.org"}
+    response = await post(client, "/internal/agent/send-email", body)
+    assert response.json()["ok"] is True, response.text
 
 
 async def test_a_text_with_no_confirmed_phone_says_so(client, async_session, sms_mock):

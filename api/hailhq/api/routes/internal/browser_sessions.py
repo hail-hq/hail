@@ -8,6 +8,7 @@ the status, transcript and charge from the ``calls`` row.
 
 import logging
 from datetime import timedelta
+from functools import partial
 from typing import Annotated
 from uuid import UUID
 
@@ -18,6 +19,7 @@ from hailhq.api.routes.internal.auth import verify_internal_request
 from hailhq.core.browser_calls import (
     SETUP_SECONDS,
     Refusal,
+    answered_talks,
     browser_identity,
     close_unanswered,
     open_browser_call,
@@ -109,6 +111,25 @@ async def _delete_room(lk: LiveKitClient, room: str) -> None:
             raise
 
 
+async def _room_open(lk: LiveKitClient, call_id: UUID) -> bool:
+    """Whether LiveKit still has the room. Unknown counts as open."""
+    try:
+        return await lk.room_exists(f"hail-{call_id}")
+    except Exception:
+        logger.warning("room of call_id=%s not checked", call_id, exc_info=True)
+        return True
+
+
+async def _end_unanswered_room(lk: LiveKitClient, call_id: UUID) -> None:
+    """End the agent's job, then the room. The row is closed already."""
+    room = f"hail-{call_id}"
+    try:
+        await lk.cancel_dispatches(room)
+    except Exception:
+        logger.warning("agent of call_id=%s not cancelled", call_id, exc_info=True)
+    await _delete_room(lk, room)
+
+
 def _token(call: Call) -> str:
     """Lets one person into this one room, to talk and listen."""
     return (
@@ -140,7 +161,8 @@ async def start(
     phone = body.sms_recipient
     if phone and not await phone_proved_by_code(db, org, phone):
         phone = None
-    opened = await open_browser_call(
+    ask = partial(
+        open_browser_call,
         db,
         organization_id=org,
         agent_id=body.agent_id,
@@ -150,6 +172,16 @@ async def start(
             "sms": phone,
         },
     )
+    opened = await ask()
+    if opened is Refusal.ALREADY_RUNNING:
+        # One whose room is gone has ended: only its close is still to come.
+        roomless = [
+            talk
+            for talk in await answered_talks(db, org)
+            if not await _room_open(lk, talk)
+        ]
+        if roomless:
+            opened = await ask(roomless=roomless)
     if isinstance(opened, Refusal):
         return JSONResponse({"refused": opened.value}, _REFUSAL_STATUS[opened])
     call = opened.call
@@ -160,6 +192,11 @@ async def start(
         await lk.dispatch_agent(
             room_name=room, agent_name="hail-voicebot", metadata=opened.metadata
         )
+        # Stopped while it started: hand out no way in.
+        await db.refresh(call)
+        if call.status in TERMINAL_CALL_STATUSES:
+            await _end_unanswered_room(lk, call.id)
+            return JSONResponse({"refused": "not_started"}, 503)
         return Started(
             id=call.id,
             url=settings.livekit_url,
@@ -195,8 +232,12 @@ async def stop(
     ):
         raise HTTPException(404, "Conversation not found.")
     if call.status not in TERMINAL_CALL_STATUSES:
-        await _delete_room(lk, f"hail-{call.id}")
-        await close_unanswered(db, call, failure=None)
+        # The row first: the voicebot answers only an open one.
+        closed = await close_unanswered(db, call, failure=None)
         await db.commit()
+        if closed:
+            await _end_unanswered_room(lk, call.id)
+        else:
+            await _delete_room(lk, f"hail-{call.id}")
         await db.refresh(call)
     return Stopped(id=call.id, status=call.status)

@@ -988,7 +988,8 @@ async def _call_recipient(
     else:
         own = await entry_email(db, org, phone, caller) if phone else None
     if is_self_recipient(name, on_call=True):
-        if not own and phone:
+        # A conversation from the browser looks up no help desk by phone.
+        if not own and phone and call.transport != BROWSER:
             kept = _help_desk_email(call, found, spoken)
             if kept is False:
                 # Not "no address": the help desk may hold one that a

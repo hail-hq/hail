@@ -13,7 +13,7 @@ from unittest.mock import AsyncMock
 
 import pytest
 from hailhq.core.agent_tools import extend_call
-from hailhq.core.browser_calls import browser_identity
+from hailhq.core.browser_calls import browser_identity, close_unanswered
 from hailhq.core.call_end_reasons import CallEndReason
 from hailhq.core.models import (
     Call,
@@ -235,6 +235,86 @@ async def test_nobody_joins(async_session, run, monkeypatch):
     assert (call.status, call.answered_at) == ("canceled", None)
     assert ctx.shutdown_calls == ["caller_left"] and session.say_calls == []
     assert await _usage(async_session) == []
+
+
+async def _stopped(session, call) -> None:
+    """What POST /internal/browser-sessions/stop writes."""
+    assert await close_unanswered(session, call, failure=None)
+    await session.commit()
+
+
+async def _nothing_ran(async_session, call, ctx, session) -> None:
+    assert session.say_calls == [] and not session.started
+    assert ctx.delete_room_calls == 1 and ctx.shutdown_calls == ["call_closed"]
+    await async_session.refresh(call)
+    assert (call.status, call.answered_at) == ("canceled", None)
+    assert await _usage(async_session) == []
+
+
+@pytest.mark.parametrize("trial", [False, True])
+async def test_stopped_while_the_agent_connects(async_session, run, trial):
+    call = await _call(async_session, trial=trial)
+    ctx, session = run(call, browser_trial=trial)
+    connect = ctx.connect
+
+    async def slow_connect(*args, **kwargs):
+        await connect(*args, **kwargs)
+        await _stopped(async_session, call)
+
+    ctx.connect = slow_connect
+    ctx.room.join(browser_identity(call.id))
+    await agent_mod.entrypoint(ctx)
+    await _nothing_ran(async_session, call, ctx, session)
+
+
+@pytest.mark.parametrize("trial", [False, True])
+async def test_stopped_before_the_person_joins(async_session, run, trial):
+    call = await _call(async_session, trial=trial)
+    ctx, session = run(call, browser_trial=trial)
+    task = asyncio.create_task(agent_mod.entrypoint(ctx))
+    await asyncio.sleep(0.05)
+    assert not task.done()
+    await _stopped(async_session, call)
+    ctx.room.join(browser_identity(call.id))
+    await task
+    await _nothing_ran(async_session, call, ctx, session)
+
+
+@pytest.mark.parametrize("trial", [False, True])
+async def test_stopped_between_join_and_answer(async_session, run, monkeypatch, trial):
+    call = await _call(async_session, trial=trial)
+    ctx, session = run(call, browser_trial=trial)
+    joined = agent_mod._browser_person_joined
+    mark = agent_mod.mark_call_answered
+    closed = asyncio.Event()
+
+    async def then_stopped(*args):
+        here = await joined(*args)
+        await _stopped(async_session, call)
+        closed.set()
+        return here
+
+    async def mark_late(call_id):
+        await closed.wait()
+        return await mark(call_id)
+
+    monkeypatch.setattr(agent_mod, "_browser_person_joined", then_stopped)
+    monkeypatch.setattr(agent_mod, "mark_call_answered", mark_late)
+    ctx.room.join(browser_identity(call.id))
+    await agent_mod.entrypoint(ctx)
+    await _nothing_ran(async_session, call, ctx, session)
+
+
+async def test_a_stop_after_the_answer_leaves_a_billed_call(async_session, run):
+    """The answer wins: the stop route closes nothing, the voicebot bills."""
+    call = await _call(async_session)
+    ctx, _ = run(call)
+    person = ctx.room.join(browser_identity(call.id))
+    await agent_mod.entrypoint(ctx)
+    assert not await close_unanswered(async_session, call, failure=None)
+    ctx.room.leave(person, rtc.DisconnectReason.ROOM_DELETED)
+    await _finish(ctx)
+    assert len(await _usage(async_session)) == 1
 
 
 @pytest.mark.parametrize(
