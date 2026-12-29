@@ -87,7 +87,7 @@ Component versions cut alongside this release:
 
 ### Changed
 
-- Agents: an email the agent answers has its own price, and uses plan minutes on a plan. On your own model you pay only for the emails.
+- Agents: an email the agent answers has its own price, and uses plan minutes on a plan. When your own model writes the answer, you pay only for the emails.
 - Numbers: a list of numbers comes sooner: paperwork rules are read once for the list.
 - Calls: your agent answers in its own language unless you turn on Follow the caller's language (`follow_caller_language`) for the agent, the call or your workspace. Existing agents go back to their own language.
 
