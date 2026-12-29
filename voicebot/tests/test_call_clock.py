@@ -39,3 +39,9 @@ def test_a_pool_number_is_not_the_business_location() -> None:
     out = _call_clock(meta, inbound=False)
     assert out is not None
     assert "phone number is: unknown. Go by UTC" in out
+
+
+def test_a_conversation_from_the_browser_uses_the_business_number() -> None:
+    meta = {"from_e164": None, "to_e164": None, "business_e164": "+442079460000"}
+    clock = _call_clock(meta, inbound=True)
+    assert clock is not None and "Europe/London" in clock

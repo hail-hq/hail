@@ -2382,13 +2382,15 @@ async def agent_send_email(
     if source != "name":
         # The caller's own address, which caller ID found (and can be
         # faked) or the caller said: fixed words in the subject, first
-        # line and footer say why it came.
-        org_name = await _organization_name(db, org)
-        language = await _call_language(db, call)
-        subject = caller_email_subject(subject, org_name, language)
-        body_text = caller_email_body(
-            body_text, org_name, language, spoken=source == "spoken"
-        )
+        # line and footer say why it came. A person in the browser is signed
+        # in, and it goes to their own confirmed address: no phone call.
+        if call.transport != BROWSER:
+            org_name = await _organization_name(db, org)
+            language = await _call_language(db, call)
+            subject = caller_email_subject(subject, org_name, language)
+            body_text = caller_email_body(
+                body_text, org_name, language, spoken=source == "spoken"
+            )
         # Sent from the address routed to this agent, so the caller's
         # reply comes back to it.
         reply_domain = await _routed_reply_domain(db, call)

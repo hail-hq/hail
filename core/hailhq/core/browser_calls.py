@@ -48,6 +48,7 @@ from hailhq.core.models import (
     CallEvent,
     OrganizationCallSettings,
     OrganizationPlan,
+    PhoneNumber,
 )
 from hailhq.core.recordings import recording_call_metadata
 from hailhq.core.schemas import (
@@ -57,7 +58,7 @@ from hailhq.core.schemas import (
     TERMINAL_CALL_STATUSES,
 )
 from hailhq.core.webhook_fanout import call_event_data, fanout_call_event
-from sqlalchemy import func, select, update
+from sqlalchemy import case, func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 logger = logging.getLogger(__name__)
@@ -227,7 +228,7 @@ async def open_browser_call(
     workspace can be talked to, also a draft or one whose calls are off.
     ``roomless``: answered conversations whose room is gone. They are over
     and only wait to be closed, so they hold up no new one; their free
-    minutes stay counted."""
+    minutes stay counted, and their money stays held until that close."""
     org_id = organization_id
     agent = await db.get(Agent, agent_id)
     if agent is None or agent.organization_id != org_id:
@@ -280,7 +281,8 @@ async def open_browser_call(
             plan_only = await get_balance_cents(db, org_id) <= 0
     if quotes_enabled() and money is None:
         if await _has_paid(db, org_id):
-            return Refusal.NO_CREDITS
+            # One that is over may still hold the money until it is closed.
+            return Refusal.ALREADY_RUNNING if roomless else Refusal.NO_CREDITS
         allowed = await _free_limit(db, org_id, limit, now)
         if isinstance(allowed, Refusal):
             return allowed
@@ -337,6 +339,7 @@ async def open_browser_call(
         data=call_event_data(call),
     )
     targets = await handover_targets(db, agent.id)
+    business_number = await _business_number(db, org_id, agent.id)
     await db.commit()
     logger.info("browser call_id=%s opened (free=%s)", call.id, free)
     name = await _name(org_id)
@@ -351,6 +354,7 @@ async def open_browser_call(
             "organization_id": str(org_id),
             "from_e164": None,
             "to_e164": None,
+            "business_e164": business_number,
             "pbx": False,
             "max_duration_seconds": limit,
             **agent_metadata(agent, workspace, name, targets),
@@ -393,6 +397,29 @@ async def close_unanswered(
             data=call_event_data(call, status=status, end_reason=reason),
         )
     return True
+
+
+async def _business_number(db: AsyncSession, org_id: UUID, agent_id: UUID):
+    """The number whose place gives the business's local time: the one this
+    agent answers, else the workspace's oldest."""
+    return await db.scalar(
+        select(PhoneNumber.e164)
+        .where(
+            PhoneNumber.organization_id == org_id,
+            PhoneNumber.provisioning_state == "active",
+            PhoneNumber.released_at.is_(None),
+        )
+        .order_by(
+            case(
+                (PhoneNumber.voice_agent_id == agent_id, 0),
+                (PhoneNumber.sms_agent_id == agent_id, 1),
+                else_=2,
+            ),
+            PhoneNumber.created_at,
+            PhoneNumber.id,
+        )
+        .limit(1)
+    )
 
 
 async def _name(org_id: UUID) -> str | None:

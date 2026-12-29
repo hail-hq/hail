@@ -395,6 +395,7 @@ async def test_a_free_talk_emails_the_person_and_charges_nothing(
     assert response.json()["ok"] is True, response.text
     sent = (await async_session.scalars(select(Email))).one()
     assert sent.to_addresses == [MINE]
+    assert sent.subject == _email(call, "me")["subject"]  # no phone call words
     assert (await async_session.scalars(select(UsageEvent))).all() == []
 
 

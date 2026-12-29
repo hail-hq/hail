@@ -17,6 +17,7 @@ from hailhq.core.browser_calls import browser_identity, close_unanswered
 from hailhq.core.call_end_reasons import CallEndReason
 from hailhq.core.models import (
     Call,
+    CallBalanceHold,
     CallEvent,
     CallLeg,
     UsageEvent,
@@ -326,6 +327,32 @@ async def test_leaving_before_the_agent_speaks_costs_nothing(
     assert await _usage(async_session) == []
     sent = (await async_session.scalars(select(WebhookDelivery))).all()
     assert {d.event_type for d in sent} == {"call.answered", "call.completed"}
+
+
+async def test_leaving_while_the_answer_is_written_still_closes_it(
+    async_session, run, monkeypatch
+):
+    call = await _call(async_session)
+    async_session.add(
+        CallBalanceHold(
+            call_id=call.id,
+            cents=500,
+            hold_until=datetime.now(timezone.utc) + timedelta(minutes=10),
+        )
+    )
+    await async_session.commit()
+    ctx, session = run(call)
+
+    async def gone(*_):
+        return False
+
+    monkeypatch.setattr(agent_mod, "_browser_person_joined", gone)
+    ctx.room.join(browser_identity(call.id))
+    await agent_mod.entrypoint(ctx)
+    await async_session.refresh(call)
+    assert call.status == "completed" and not session.started
+    assert await _usage(async_session) == []
+    assert (await async_session.scalars(select(CallBalanceHold))).all() == []
 
 
 @pytest.mark.parametrize("step", ["_browser_talk_open", "_browser_talk_answered"])

@@ -89,7 +89,7 @@ from hailhq.core.inbound_calls import (
 from hailhq.core.internal_webhook import notify_usage_event_recorded
 from hailhq.core.languages import SUPPORTED_LANGUAGES
 from hailhq.core.livekit import VOICE_READY_ATTRIBUTE
-from hailhq.core.models import Call, CallEvent, UsageEvent
+from hailhq.core.models import Call, CallBalanceHold, CallEvent, UsageEvent
 from hailhq.core.phone_checks import (
     PHONE_CHECK_LINE_SECONDS,
     PHONE_CHECK_RING_SECONDS,
@@ -262,7 +262,7 @@ from livekit.plugins import silero
 from opentelemetry import context as otel_context
 from opentelemetry import trace
 from opentelemetry.trace.propagation.tracecontext import TraceContextTextMapPropagator
-from sqlalchemy import cast, select, update
+from sqlalchemy import cast, delete, select, update
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.exc import SQLAlchemyError
 
@@ -858,7 +858,9 @@ def _call_clock(metadata: dict[str, Any], inbound: bool) -> str | None:
     return safe_clock_section(
         started_at=datetime.now(timezone.utc),
         inbound=inbound,
-        business_number=dialed if inbound else caller,
+        # A conversation from the browser dials nothing: it names the number.
+        business_number=metadata.get("business_e164")
+        or (dialed if inbound else caller),
         other_number=caller if inbound else dialed,
     )
 
@@ -4086,6 +4088,11 @@ async def on_call_end(
             session.add(usage)
             await session.flush()
             usage_event_id = str(usage.id)
+        if transitioned and not talked:
+            # Nothing will be billed: give the money back to the next call now.
+            await session.execute(
+                delete(CallBalanceHold).where(CallBalanceHold.call_id == call_id)
+            )
         await session.commit()
 
     await _revive_skipped_texts(call_id)
@@ -4900,8 +4907,11 @@ async def _run_call(
         if bridge_state.get("ending"):
             # They joined and left again: the disconnect handler started the
             # hang-up, and no session will close the row.
-            left_unheard = caller_here
             caller_here = False
+        if not caller_here:
+            # The join handler may still be writing the answer.
+            await asyncio.gather(*list(answer_tasks), return_exceptions=True)
+            left_unheard = answered["done"]
     else:
         caller_here = not inbound or any(
             p.kind == rtc.ParticipantKind.PARTICIPANT_KIND_SIP

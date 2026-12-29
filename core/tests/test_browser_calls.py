@@ -287,6 +287,45 @@ async def test_paid_workspace_without_credits_is_refused(async_session) -> None:
     assert await _open(async_session, agent) is Refusal.NO_CREDITS
 
 
+async def test_money_still_held_by_a_finished_talk_is_not_missing_credit(
+    async_session,
+) -> None:
+    agent = await _agent(async_session)
+    await _credits(async_session, agent.organization_id, 100)
+    first = (await _open(async_session, agent)).call
+    first.status, first.answered_at = "in_progress", datetime.now(timezone.utc)
+    await async_session.commit()
+    again = await open_browser_call(
+        async_session,
+        organization_id=agent.organization_id,
+        agent_id=agent.id,
+        request_id=uuid.uuid4(),
+        contacts={},
+        roomless=[first.id],
+    )
+    assert again is Refusal.ALREADY_RUNNING
+
+
+async def test_the_clock_follows_the_agents_number(async_session) -> None:
+    agent = await _agent(async_session)
+    await _credits(async_session, agent.organization_id, 10_000)
+    for e164, answers in (("+442071838750", None), ("+14155550100", agent.id)):
+        async_session.add(
+            PhoneNumber(
+                organization_id=agent.organization_id,
+                e164=e164,
+                country_code="US",
+                number_type="local",
+                provider="twilio",
+                provisioning_state="active",
+                voice_agent_id=answers,
+            )
+        )
+        await async_session.commit()
+    opened = await _open(async_session, agent)
+    assert opened.metadata["business_e164"] == "+14155550100"
+
+
 async def test_a_plan_counts_as_paid(async_session) -> None:
     agent = await _agent(async_session)
     await _plan(async_session, agent.organization_id, 0)
@@ -447,7 +486,7 @@ async def test_the_voicebot_gets_what_a_phone_call_gets(
     )
     browser = await _open(async_session, agent)
     assert isinstance(phone, inbound_calls.Accepted) and isinstance(browser, Opened)
-    of_the_call = {"call_id", "from_e164", "to_e164"}
+    of_the_call = {"call_id", "from_e164", "to_e164", "business_e164"}
     of_the_flow = {"flow", "flow_step", "agents", "skip_forward"}
     same = phone.metadata.keys() - of_the_call - of_the_flow
     assert {"system_prompt", "tools", "first_message", "voice_config"} <= same
