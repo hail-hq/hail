@@ -1709,6 +1709,19 @@ class IntegrationConnectionResponse(BaseModel):
             "or an email address). Empty when the tool did not say."
         )
     )
+    account_id: str | None = Field(
+        description=(
+            "The tool's own id for that account, when one sign-in can cover "
+            "several. Null for other tools, and until you pick an account."
+        )
+    )
+    needs_account: bool = Field(
+        description=(
+            "True when the sign-in covers several accounts and you have not "
+            "picked the one your agents work in. The tools stay off until you "
+            "do: PATCH /v1/integrations/connections/{id}."
+        )
+    )
     tools: list[str] = Field(
         description=(
             "Agent tool names this integration adds. Turn them on per agent "
@@ -1716,6 +1729,36 @@ class IntegrationConnectionResponse(BaseModel):
         )
     )
     created_at: datetime = Field(description="When the workspace connected.")
+
+
+class IntegrationConnectionUpdate(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    account_id: str = Field(
+        min_length=1,
+        max_length=255,
+        description=(
+            "Id of the account your agents work in, from GET "
+            "/v1/integrations/connections/{id}/accounts."
+        ),
+    )
+
+
+class IntegrationAccount(BaseModel):
+    id: str = Field(description="The tool's own id for the account.")
+    name: str = Field(description="The account's name in the tool.")
+    detail: str = Field(
+        description=(
+            "What tells apart two accounts with one name, such as the "
+            "address. Empty when the tool has none."
+        )
+    )
+
+
+class IntegrationAccountListResponse(BaseModel):
+    items: list[IntegrationAccount] = Field(
+        description="Accounts the connection's sign-in covers, by name."
+    )
 
 
 class IntegrationConnectionListResponse(BaseModel):
@@ -1868,6 +1911,10 @@ RESERVED_TOOL_NAMES = frozenset(
         "google_calendar_find_times",
         "outlook_calendar_book",
         "outlook_calendar_find_times",
+        "highlevel_add_note",
+        "highlevel_book",
+        "highlevel_find_contact",
+        "highlevel_find_times",
     }
 )
 HTTP_TOOLS_MAX = 10

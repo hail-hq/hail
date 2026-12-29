@@ -91,6 +91,10 @@ def test_zendesk_tools_are_opt_in() -> None:
         "google_calendar_book",
         "outlook_calendar_find_times",
         "outlook_calendar_book",
+        "highlevel_find_contact",
+        "highlevel_add_note",
+        "highlevel_find_times",
+        "highlevel_book",
     }
     assert not names & {t.name for t in all_tools()}
     # Turned on in agents.integration_tools, never in `tools`.
@@ -105,6 +109,8 @@ def test_only_the_searches_read_only() -> None:
         "zendesk_find_tickets",
         "google_calendar_find_times",
         "outlook_calendar_find_times",
+        "highlevel_find_contact",
+        "highlevel_find_times",
     }
 
 
@@ -403,6 +409,14 @@ async def test_nango_sends_the_secret_and_the_connection(monkeypatch) -> None:
     assert req.headers["Authorization"] == "Bearer sk-test"
     assert req.headers["Connection-Id"] == "c/1"
     assert req.headers["Provider-Config-Key"] == "zd"
+    assert "Nango-Proxy-Content-Type" not in req.headers
+    # Without this header Nango sends a form on as JSON.
+    await nango.proxy(
+        "POST", "/token", connection_id="c", integration_key="zd", form={"a": "b"}
+    )
+    form = "application/x-www-form-urlencoded"
+    assert seen[1].headers["Nango-Proxy-Content-Type"] == form
+    assert seen[1].content == b"a=b"
 
 
 async def test_nango_network_failure_is_a_nango_error(monkeypatch) -> None:

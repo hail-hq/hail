@@ -6,6 +6,7 @@ agents use them mid-conversation.
   refreshes it, and forwards Hail's requests to the tool (its proxy).
 * ``store``: the ``integration_connections`` rows and which agents use them.
 * One module per kind of tool: the requests its agent tools make.
+* ``accounts``: what general code asks a tool's module about the account.
 
 Ops: docs/operations/integrations.md.
 """

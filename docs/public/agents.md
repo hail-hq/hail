@@ -531,84 +531,22 @@ curl -X PATCH "$HAIL_API/v1/agents/<id>" -H "Authorization: Bearer $HAIL_KEY" \
   built-in tool (`tools: null`) keeps getting new built-in tools.
   MCP does not set them: use the console, API, CLI or SDK.
 - Integrations come with the Pro, Business and Enterprise plans.
+- When one sign-in covers several of the tool's accounts, the connection says
+  `needs_account`: pick the one your agents work in on the Integrations page,
+  or by API:
+
+  ```bash
+  curl "$HAIL_API/v1/integrations/connections/<id>/accounts" -H "Authorization: Bearer $HAIL_KEY"
+  curl -X PATCH "$HAIL_API/v1/integrations/connections/<id>" -H "Authorization: Bearer $HAIL_KEY" \
+    -H "Content-Type: application/json" -d '{"account_id": "<account id>"}'
+  ```
+
 - Disconnect with `DELETE /v1/integrations/connections/{id}`. Agents stop
   using the tools at once.
+- What each tool does, with examples, is on its own page, under Integrations
+  in the docs menu.
 - Code: [routes](../../api/hailhq/api/routes/integrations.py),
   [catalog](../../core/hailhq/core/integrations/catalog.py).
-
-## Use your help desk (Zendesk)
-
-Connect your Zendesk once, then let each agent find the caller's tickets,
-open tickets and add notes, on calls, texts and email.
-
-```bash
-# Connect it (id "zendesk") as above, with a sign-in or an API token. Then:
-curl -X PATCH "$HAIL_API/v1/agents/<id>" -H "Authorization: Bearer $HAIL_KEY" \
-  -H "Content-Type: application/json" \
-  -d '{"integration_tools": ["zendesk_find_tickets", "zendesk_create_ticket", "zendesk_update_ticket"]}'
-```
-
-- `zendesk_find_tickets`: the person's newest tickets (number, subject, status).
-- `zendesk_create_ticket`: a new ticket with the person as requester. Hail
-  creates the Zendesk user when there is none.
-- `zendesk_update_ticket`: an internal note on one of the person's tickets.
-- The person is the caller (or who the agent called), the sender of the text,
-  or the sender of the email. Hail reads their number or address from the
-  conversation; the model never chooses whose tickets to read.
-- Anyone on your Contacts list with both a phone number and an email (a
-  saved contact or a team member) has their tickets from both found and
-  updated, on calls, texts and email. A caller's new ticket goes to their
-  email's Zendesk user, so replies reach their email inbox.
-- With the tools on, the agent already knows when to use them: it checks the
-  person's tickets before asking them to repeat a problem, adds to an open
-  ticket instead of opening another, asks only what the team still needs
-  before filing a new request (never how to reach them, since their number or
-  email is linked), and speaks of their request, not of tickets or your help
-  desk.
-  Write your own rules in the agent's instructions (for example which
-  requests need a ticket); they win when they differ.
-- Code: [`zendesk.py`](../../core/hailhq/core/agent_tools/zendesk.py).
-
-## Book appointments in your calendar (Google, Outlook)
-
-Connect your Google Calendar or Outlook Calendar once, then let an agent see
-when you are busy and book the time a caller agrees to, on calls, texts and
-email.
-
-```bash
-# Connect it (id "google_calendar" or "outlook_calendar") as above. Then turn
-# the tools on, and say when you take bookings in the instructions.
-curl -X PATCH "$HAIL_API/v1/agents/<id>" -H "Authorization: Bearer $HAIL_KEY" \
-  -H "Content-Type: application/json" \
-  -d '{"integration_tools": ["google_calendar_find_times", "google_calendar_book"],
-       "system_prompt": "You book appointments for Northgate Dental. Book Monday to Friday, 9:00 to 17:00, 30 minutes each."}'
-```
-
-- `<calendar>_find_times`: the busy times on your main calendar for one or
-  more days (up to 14), in your time zone. Every other time is free.
-- `<calendar>_book`: books a free time on your main calendar. The event has
-  what the appointment is for, the person's name when they gave it, and their
-  phone number or email address from the conversation. Nobody is invited, so
-  your calendar sends no email.
-- Your time zone is the one of your number in the conversation (for email,
-  the agent's first number). For a number with no single zone (a US
-  toll-free number) it is your Google calendar's own zone. The agent books
-  in that local time, so a day the clocks change books the hour it offered.
-  With no zone from either, the agent asks which time zone the caller means
-  and books with that offset.
-- Before it books, Hail checks the time is still free, one booking at a time
-  per calendar. A retried booking in the same call, text or email finds the
-  event it made and never books twice, and a text or email reply that is
-  retried knows what it already booked.
-- A booking needs the person's phone number or a verified email address, so
-  your team can reach them. Without one (a withheld caller ID), the agent
-  takes the request instead.
-- With the tools on, the agent checks the calendar before it offers a time,
-  offers only free times inside the hours your instructions give, and says a
-  time is booked only after the calendar confirms it. Write your booking
-  hours and the appointment length in the agent's instructions.
-- Code: [`calendar.py`](../../core/hailhq/core/agent_tools/calendar.py),
-  [calendar requests](../../core/hailhq/core/integrations/calendar.py).
 
 ## Answer from your documents (knowledge base)
 

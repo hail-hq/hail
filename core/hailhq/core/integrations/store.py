@@ -8,19 +8,22 @@ tickets.
 
 from __future__ import annotations
 
+import asyncio
+import logging
 from dataclasses import dataclass, replace
-from datetime import datetime
-from typing import Literal
+from datetime import datetime, timedelta, timezone
+from typing import Final, Literal
 from uuid import UUID
 
 import phonenumbers
 from hailhq.core.contacts import contacts_union_stmt
-from hailhq.core.integrations import nango
+from hailhq.core.integrations import catalog, nango
+from hailhq.core.integrations.accounts import HOOKS
 from hailhq.core.jsonb import merge_object
 from hailhq.core.models import Call, Email, IntegrationConnection, PhoneNumber, Sms
 from hailhq.core.plans import plan_allows
 from hailhq.core.pool import CALL_META_FROM_POOL
-from sqlalchemy import delete, func, select, update
+from sqlalchemy import Integer, Text, cast, delete, func, literal_column, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 __all__ = [
@@ -30,11 +33,20 @@ __all__ = [
     "conversation_person",
     "delete_connection",
     "delete_org_connections",
+    "earlier_booked_texts",
+    "has_coming_booking",
     "message_bookings",
+    "name_misses",
+    "needs_account",
     "note_booking",
+    "note_name_miss",
+    "note_saved",
+    "note_was_saved",
     "usable_connection",
     "workspace_connection",
 ]
+
+logger = logging.getLogger(__name__)
 
 
 def _valid_e164(value: str | None) -> str | None:
@@ -94,17 +106,27 @@ async def workspace_connection(
     ).scalar_one_or_none()
 
 
+def needs_account(row: IntegrationConnection) -> bool:
+    """The sign-in covers several of the tool's accounts and nobody picked
+    the one the agents work in."""
+    integration = catalog.get_integration(row.provider)
+    return (
+        integration is not None and integration.many_accounts and row.account_id is None
+    )
+
+
 async def usable_connection(
     db: AsyncSession, organization_id: UUID, provider: str
 ) -> IntegrationConnection | None:
     """The workspace's connection while its tools may run: Nango is set up,
     the plan includes integrations (always, with billing off), and the
-    workspace is connected."""
+    workspace is connected, to an account the agents work in."""
     if not nango.configured():
         return None
     if not await plan_allows(db, organization_id, "integrations"):
         return None
-    return await workspace_connection(db, organization_id, provider)
+    row = await workspace_connection(db, organization_id, provider)
+    return None if row is None or needs_account(row) else row
 
 
 async def conversation_person(
@@ -226,6 +248,69 @@ async def business_numbers(db: AsyncSession, where: Where) -> list[str]:
     )
 
 
+# Metadata key on an inbound call or text where the person gave a name that is
+# not the one on file: ``name_miss:<provider>``, its value how many times.
+_NAME_MISS_KEY = "name_miss"
+# How long a wrong name counts against a phone number, over all its calls and
+# texts: a caller ID or a text's sender can be faked, and every new call or
+# text starts a new run of the tools.
+NAME_MISS_WINDOW: Final = timedelta(hours=24)
+
+
+async def note_name_miss(db: AsyncSession, where: Where, provider: str) -> None:
+    """Count one wrong name on the inbound call or text being answered
+    (commits). Kept on the row, so a reply that runs again cannot start from
+    nothing. An outbound call is not counted: Hail dialled that number."""
+    if where.channel == "email":
+        return
+    model = Call if where.channel == "call" else Sms
+    key = f"{_NAME_MISS_KEY}:{provider}"
+    current = func.coalesce(
+        func.nullif(model.metadata_, literal_column("'null'::jsonb")),
+        literal_column("'{}'::jsonb"),
+    )
+    count = func.coalesce(cast(current.op("->>")(key), Integer), 0) + 1
+    await db.execute(
+        update(model)
+        .where(
+            model.id == where.id,
+            model.organization_id == where.organization_id,
+            model.direction == "inbound",
+        )
+        .values(metadata_=current.op("||")(func.jsonb_build_object(key, count)))
+    )
+    await db.commit()
+
+
+async def name_misses(
+    db: AsyncSession, organization_id: UUID, phone: str | None, provider: str
+) -> int:
+    """The wrong names given from ``phone`` in the workspace's inbound calls
+    and texts of the last ``NAME_MISS_WINDOW``."""
+    if not phone:
+        return 0
+    key = f"{_NAME_MISS_KEY}:{provider}"
+    since = datetime.now(timezone.utc) - NAME_MISS_WINDOW
+    total = 0
+    for model in (Call, Sms):
+        total += (
+            await db.execute(
+                select(
+                    func.coalesce(
+                        func.sum(cast(model.metadata_.op("->>")(key), Integer)), 0
+                    )
+                ).where(
+                    model.organization_id == organization_id,
+                    model.direction == "inbound",
+                    model.from_e164 == phone,
+                    model.requested_at >= since,
+                    model.metadata_.has_key(key),
+                )
+            )
+        ).scalar_one()
+    return int(total)
+
+
 # Metadata key on a text or email the agent booked a calendar time for:
 # ``calendar_booking:<provider>:<start, ISO 8601>``, its value the minutes.
 _BOOKING_KEY = "calendar_booking"
@@ -250,6 +335,45 @@ async def note_booking(
     await db.commit()
 
 
+# Metadata key on a text or email the agent saved a note for in the tool:
+# ``tool_note:<provider>``.
+_SAVED_NOTE_KEY = "tool_note"
+
+
+async def note_saved(db: AsyncSession, where: Where, provider: str) -> None:
+    """Keep, on the text or email being answered, that a note was saved for it
+    (commits). As ``note_booking``: a reply that runs again saves no second
+    one."""
+    if where.channel == "call":
+        return
+    model = Sms if where.channel == "sms" else Email
+    await db.execute(
+        update(model)
+        .where(model.id == where.id, model.organization_id == where.organization_id)
+        .values(
+            metadata_=merge_object(
+                model.metadata_, {f"{_SAVED_NOTE_KEY}:{provider}": "1"}
+            )
+        )
+    )
+    await db.commit()
+
+
+async def note_was_saved(db: AsyncSession, where: Where, provider: str) -> bool:
+    """Whether ``note_saved`` kept one for this text or email."""
+    if where.channel == "call":
+        return False
+    model = Sms if where.channel == "sms" else Email
+    found = await db.scalar(
+        select(model.id).where(
+            model.id == where.id,
+            model.organization_id == where.organization_id,
+            model.metadata_.has_key(f"{_SAVED_NOTE_KEY}:{provider}"),
+        )
+    )
+    return found is not None
+
+
 async def message_bookings(
     db: AsyncSession, where: Where, provider: str
 ) -> list[tuple[datetime, int]]:
@@ -267,17 +391,109 @@ async def message_bookings(
         )
     ).scalar_one_or_none()
     prefix = f"{_BOOKING_KEY}:{provider}:"
-    return sorted(
-        (datetime.fromisoformat(key.removeprefix(prefix)), int(value))
-        for key, value in (meta or {}).items()
-        if key.startswith(prefix)
+    kept = []
+    for key, value in (meta or {}).items():
+        if not key.startswith(prefix):
+            continue
+        try:
+            start = datetime.fromisoformat(key.removeprefix(prefix))
+            minutes = int(value)
+        except (TypeError, ValueError):
+            continue  # not a note this module wrote
+        if start.tzinfo is not None:
+            kept.append((start, minutes))
+    return sorted(kept)
+
+
+# How far back an earlier text of the thread can hold a booking still to come,
+# and the most messages read for one.
+_EARLIER_WINDOW: Final = timedelta(days=90)
+MAX_EARLIER: Final = 5
+
+
+def has_coming_booking(message: Sms | Email) -> bool:
+    """Whether ``note_booking`` kept a time still to come on the message. Only
+    a message the agent answers holds one: an outbound row carries the API
+    caller's own metadata, whose keys can look the same."""
+    if message.direction != "inbound":
+        return False
+    now = datetime.now(timezone.utc)
+    for key in message.metadata_ or {}:
+        if not key.startswith(f"{_BOOKING_KEY}:"):
+            continue
+        try:
+            if datetime.fromisoformat(key.split(":", 2)[2]) > now:
+                return True
+        except (IndexError, TypeError, ValueError):
+            continue  # not a note ``note_booking`` wrote
+    return False
+
+
+async def earlier_booked_texts(db: AsyncSession, sms: Sms) -> list[Sms]:
+    """The texts before ``sms``, between the same two numbers, that the agent
+    booked a coming time for; the newest ``MAX_EARLIER``, oldest first."""
+    rows = (
+        await db.execute(
+            select(Sms)
+            .where(
+                Sms.organization_id == sms.organization_id,
+                Sms.direction == "inbound",
+                Sms.from_e164 == sms.from_e164,
+                Sms.to_e164 == sms.to_e164,
+                Sms.id != sms.id,
+                Sms.requested_at <= sms.requested_at,
+                Sms.requested_at >= sms.requested_at - _EARLIER_WINDOW,
+                cast(Sms.metadata_, Text).contains(f'"{_BOOKING_KEY}:'),
+            )
+            .order_by(Sms.requested_at.desc())
+            .limit(4 * MAX_EARLIER)
+        )
+    ).scalars()
+    return [row for row in rows if has_coming_booking(row)][:MAX_EARLIER][::-1]
+
+
+# Seconds a disconnect waits for the tool to remove Hail's app.
+UNINSTALL_SECONDS: Final = 5.0
+
+
+async def _uninstall(db: AsyncSession, row: IntegrationConnection) -> None:
+    """Remove Hail's app from the tool's account, while the sign-in still
+    works. Best effort: a failure is logged and never stops the disconnect.
+    Skipped while another workspace is connected to the same account: the
+    app's removal would end its sign-in too."""
+    hooks = HOOKS.get(row.provider)
+    if hooks is None or hooks.uninstall is None or not row.account_id:
+        return
+    shared = await db.scalar(
+        select(IntegrationConnection.id)
+        .where(
+            IntegrationConnection.provider == row.provider,
+            IntegrationConnection.account_id == row.account_id,
+            IntegrationConnection.id != row.id,
+        )
+        .limit(1)
     )
+    if shared is not None:
+        return
+    try:
+        async with asyncio.timeout(UNINSTALL_SECONDS):
+            await hooks.uninstall(row)
+    except Exception as exc:
+        logger.warning(
+            "integrations: the app stays installed in %s's %s account (%s)",
+            row.organization_id,
+            row.provider,
+            type(exc).__name__,
+        )
 
 
 async def delete_connection(db: AsyncSession, row: IntegrationConnection) -> None:
-    """Delete the sign-in in Nango, then the row (not committed). A Nango
+    """Remove Hail's app from the tool's account where the tool has one,
+    delete the sign-in in Nango, then the row (not committed). A Nango
     failure, or Nango not set up, raises with the row kept, so the delete
     can run again: the row is the only pointer to the stored sign-in."""
+    if nango.configured():
+        await _uninstall(db, row)
     await nango.delete_connection(row.nango_connection_id, row.nango_integration)
     await db.execute(
         delete(IntegrationConnection).where(IntegrationConnection.id == row.id)
@@ -290,9 +506,6 @@ async def delete_org_connections(db: AsyncSession, organization_id: UUID) -> int
     row's own connection; the rows go last, so a failure keeps them and the
     closed-workspace sweep retries. Returns the rows deleted."""
     listed = await nango.list_org_connections(organization_id)
-    for connection_id, key in listed:
-        await nango.delete_connection(connection_id, key)
-    gone = set(listed)
     rows = (
         (
             await db.execute(
@@ -304,6 +517,13 @@ async def delete_org_connections(db: AsyncSession, organization_id: UUID) -> int
         .scalars()
         .all()
     )
+    gone = set(listed)
+    for row in rows:
+        # Before the sign-in it needs is deleted.
+        if (row.nango_connection_id, row.nango_integration) in gone:
+            await _uninstall(db, row)
+    for connection_id, key in listed:
+        await nango.delete_connection(connection_id, key)
     for row in rows:
         if (row.nango_connection_id, row.nango_integration) in gone:
             # Deleted in Nango just above: a second delete only logs that

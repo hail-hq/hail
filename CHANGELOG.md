@@ -4,6 +4,14 @@ All notable changes to Hail are documented here. The format is based on [Keep a 
 
 ## [Unreleased]
 
+### Added
+
+- Integrations: connect GoHighLevel, and your agent knows returning customers, saves new leads with what they need, and books appointments in your calendars.
+
+### Fixed
+
+- Texts and emails: after your agent books an appointment, its next replies remember it and stand by the time.
+
 ## [0.78.0] (2026-12-29)
 
 A number waiting for approval now says which registration it will be bought with.

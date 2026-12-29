@@ -16,6 +16,7 @@ from typing import Any, Literal
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 import phonenumbers
+from hailhq.core.integrations.catalog import INTEGRATIONS
 from phonenumbers import timezone as phone_timezones
 
 logger = logging.getLogger(__name__)
@@ -1249,13 +1250,13 @@ class ToolGuide:
 
 TOOL_GUIDES_HEADING = """# Connected tools
 
-Default steps for the business's connected tools (help desk, calendar). When \
+Default steps for the business's connected tools (help desk, CRM, calendar). When \
 the business's own instructions say otherwise, follow them instead."""
 
-# The calendar tools (agent_tools.calendar), for the guides below.
-_CALENDARS = ("google_calendar", "outlook_calendar")
-_FIND_TIMES = frozenset(f"{c}_find_times" for c in _CALENDARS)
-_BOOK = frozenset(f"{c}_book" for c in _CALENDARS)
+# The tools that find and book times, for the guides below.
+_BOOKS = tuple(i.id for i in INTEGRATIONS.values() if i.books)
+_FIND_TIMES = frozenset(f"{p}_find_times" for p in _BOOKS)
+_BOOK = frozenset(f"{p}_book" for p in _BOOKS)
 
 TOOL_GUIDES: tuple[ToolGuide, ...] = (
     ToolGuide(
@@ -1295,6 +1296,20 @@ TOOL_GUIDES: tuple[ToolGuide, ...] = (
         "conversation. Never promise when the team will solve it.",
         frozenset({"zendesk_create_ticket", "zendesk_update_ticket"}),
         any_of=True,
+    ),
+    ToolGuide(
+        "- When it helps to know if the person is a customer or what they have "
+        "booked, use highlevel_find_contact. If it needs their full name, ask "
+        "for it. Never name the tool or say you looked them up in a record.",
+        frozenset({"highlevel_find_contact"}),
+    ),
+    ToolGuide(
+        "- When the person is a new lead, or the team must follow up, ask for "
+        "their name if you do not have it and what they need, then use "
+        "highlevel_add_note once, near the end. Do not ask how to reach them, "
+        "and do not read the note back. Say the team has their request only "
+        "after the tool confirms it.",
+        frozenset({"highlevel_add_note"}),
     ),
     ToolGuide(
         "- Before you offer a time, check the calendar for that day. Offer only "

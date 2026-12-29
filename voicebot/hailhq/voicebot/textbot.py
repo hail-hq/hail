@@ -32,6 +32,7 @@ from hailhq.core.agent_tools.spec import ToolContext, ToolSpec
 from hailhq.core.agent_tools.thread_history import SPEC as THREAD_HISTORY
 from hailhq.core.config import settings
 from hailhq.core.db import dispose_engine, session_scope
+from hailhq.core.integrations.store import earlier_booked_texts
 from hailhq.core.telemetry import operation, telemetry_enabled
 from hailhq.core.telemetry_identity import (
     db_queue_poll,
@@ -203,12 +204,18 @@ async def _prepare(
     agent does not use the knowledge base."""
     async with session_scope() as db:
         history = await thread_history_for_reply(db, claimed.sms, claimed.agent)
+        booked = [
+            connected.Where(row.organization_id, "sms", row.id)
+            for row in await earlier_booked_texts(db, claimed.sms)
+        ]
     messages = build_chat_messages(
         claimed.agent,
         history,
         clock=reply_clock(claimed.sms),
         tool_names=[s.name for s in integration or []],
     )
+    if note := await connected.earlier_booked_note(booked):
+        messages[0]["content"] += f"\n\n{note}"
     body = claimed.sms.body or ""
     # A filler text ("thanks") gets no search tool: it would only add a
     # model round.

@@ -10152,6 +10152,8 @@ paths:
           description:
             The workspace's plan does not include it, or has no room for
             another connected tool.
+        "502":
+          description: The sign-in service did not answer.
         "503":
           description: Integrations are not set up on this server.
         "422":
@@ -10167,7 +10169,16 @@ paths:
       summary: Create Connection
       description: "Save the connection the sign-in window made. It replaces the
 
-        workspace's earlier connection to the same tool."
+        workspace's earlier connection to the same tool.
+
+
+        A sign-in that covers several accounts answers ``needs_account``: list
+
+        them with GET /integrations/connections/{id}/accounts and pick one with
+
+        PATCH /integrations/connections/{id}. With one account, that one is
+
+        used."
       operationId: createIntegrationConnection
       parameters:
         - name: provider
@@ -10225,7 +10236,11 @@ paths:
         "409":
           description: The connection is saved elsewhere.
         "422":
-          description: The connection is not this workspace's.
+          description:
+            The connection is not this workspace's, or its sign-in covers
+            no account.
+        "502":
+          description: The sign-in service did not answer.
   /v1/integrations/connections:
     get:
       tags:
@@ -10276,7 +10291,143 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/HTTPValidationError"
+  /v1/integrations/connections/{connection_id}/accounts:
+    get:
+      tags:
+        - integrations
+      summary: List Accounts
+      description:
+        "The accounts one sign-in covers, to pick the one your agents work
+        in.
+
+
+        Empty for a tool whose sign-in is always one account."
+      operationId: listIntegrationAccounts
+      parameters:
+        - name: connection_id
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+            title: Connection Id
+        - name: authorization
+          in: header
+          required: false
+          schema:
+            anyOf:
+              - type: string
+              - type: "null"
+            title: Authorization
+      responses:
+        "200":
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/IntegrationAccountListResponse"
+        "429":
+          description:
+            Rate limited. This caller exceeded the general request-rate
+            ceiling. Retry after the Retry-After header (seconds).
+          headers:
+            Retry-After:
+              description: Seconds to wait before retrying.
+              schema:
+                type: integer
+            RateLimit-Limit:
+              description: The request ceiling for the current window.
+              schema:
+                type: integer
+            RateLimit-Remaining:
+              description: Requests remaining in the current window.
+              schema:
+                type: integer
+            RateLimit-Reset:
+              description: Seconds until the current window resets.
+              schema:
+                type: integer
+        "404":
+          description: No such connection in this workspace.
+        "502":
+          description: The list of accounts did not load.
+        "503":
+          description: Integrations are not set up on this server.
+        "422":
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/HTTPValidationError"
   /v1/integrations/connections/{connection_id}:
+    patch:
+      tags:
+        - integrations
+      summary: Update Connection
+      description:
+        Pick the account your agents work in, for a sign-in that covers
+        several.
+      operationId: updateIntegrationConnection
+      parameters:
+        - name: connection_id
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+            title: Connection Id
+        - name: authorization
+          in: header
+          required: false
+          schema:
+            anyOf:
+              - type: string
+              - type: "null"
+            title: Authorization
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/IntegrationConnectionUpdate"
+      responses:
+        "200":
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/IntegrationConnectionResponse"
+        "429":
+          description:
+            Rate limited. This caller exceeded the general request-rate
+            ceiling. Retry after the Retry-After header (seconds).
+          headers:
+            Retry-After:
+              description: Seconds to wait before retrying.
+              schema:
+                type: integer
+            RateLimit-Limit:
+              description: The request ceiling for the current window.
+              schema:
+                type: integer
+            RateLimit-Remaining:
+              description: Requests remaining in the current window.
+              schema:
+                type: integer
+            RateLimit-Reset:
+              description: Seconds until the current window resets.
+              schema:
+                type: integer
+        "404":
+          description: No such connection in this workspace.
+        "409":
+          description: The connection changed meanwhile.
+        "422":
+          description: The account is not part of the sign-in.
+        "502":
+          description: The list of accounts did not load.
+        "503":
+          description: Integrations are not set up on this server.
     delete:
       tags:
         - integrations
@@ -10285,7 +10436,12 @@ paths:
         "Disconnect: the stored sign-in is deleted and agents stop using
         the
 
-        tool's tools."
+        tool's tools.
+
+
+        A tool that lists Hail as an installed app also removes it from the
+
+        account your agents worked in."
       operationId: deleteIntegrationConnection
       parameters:
         - name: connection_id
@@ -10329,6 +10485,8 @@ paths:
                 type: integer
         "404":
           description: No such connection in this workspace.
+        "502":
+          description: The sign-in service did not answer.
         "503":
           description: Integrations are not set up on this server.
         "422":
@@ -14685,6 +14843,40 @@ components:
         - timeout_seconds
         - wait_message
       title: HttpToolOut
+    IntegrationAccount:
+      properties:
+        id:
+          type: string
+          title: Id
+          description: The tool's own id for the account.
+        name:
+          type: string
+          title: Name
+          description: The account's name in the tool.
+        detail:
+          type: string
+          title: Detail
+          description:
+            What tells apart two accounts with one name, such as the address.
+            Empty when the tool has none.
+      type: object
+      required:
+        - id
+        - name
+        - detail
+      title: IntegrationAccount
+    IntegrationAccountListResponse:
+      properties:
+        items:
+          items:
+            $ref: "#/components/schemas/IntegrationAccount"
+          type: array
+          title: Items
+          description: Accounts the connection's sign-in covers, by name.
+      type: object
+      required:
+        - items
+      title: IntegrationAccountListResponse
     IntegrationCatalogItem:
       properties:
         id:
@@ -14813,6 +15005,21 @@ components:
           description:
             The account you signed in with, as the tool names it (a subdomain
             or an email address). Empty when the tool did not say.
+        account_id:
+          anyOf:
+            - type: string
+            - type: "null"
+          title: Account Id
+          description:
+            The tool's own id for that account, when one sign-in can cover
+            several. Null for other tools, and until you pick an account.
+        needs_account:
+          type: boolean
+          title: Needs Account
+          description:
+            "True when the sign-in covers several accounts and you have
+            not picked the one your agents work in. The tools stay off until you do:
+            PATCH /v1/integrations/connections/{id}."
         tools:
           items:
             type: string
@@ -14833,9 +15040,24 @@ components:
         - provider_name
         - auth_method
         - account
+        - account_id
+        - needs_account
         - tools
         - created_at
       title: IntegrationConnectionResponse
+    IntegrationConnectionUpdate:
+      properties:
+        account_id:
+          type: string
+          maxLength: 255
+          minLength: 1
+          title: Account Id
+          description: Id of the account your agents work in, from GET /v1/integrations/connections/{id}/accounts.
+      additionalProperties: false
+      type: object
+      required:
+        - account_id
+      title: IntegrationConnectionUpdate
     KeptDocumentAnswer:
       properties:
         option:

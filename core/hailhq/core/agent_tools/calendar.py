@@ -150,6 +150,28 @@ MAYBE_BOOKED = (
     "The calendar did not answer in time, so the booking may be saved. Do not "
     "book again. Tell the person the team will confirm the time."
 )
+# The same two, for a booking an earlier message of the conversation made: a
+# reply sees the texts or emails before it, never the tool results.
+EARLIER_BOOKED = (
+    "Earlier in this conversation you booked for this person: {when}. The "
+    "booking is saved. That time shows as taken because it is theirs. Never say "
+    "it was not booked. If they want to change or cancel it, do not book again: "
+    "unless your instructions say how, take the change and say the team will do "
+    "it. Book again only for one more appointment they ask for."
+)
+# Not every calendar says which: a moved event is looked for at its old time.
+EARLIER_GONE = (
+    "Earlier in this conversation you tried to book for this person: {when}. It "
+    "is not in the calendar at that time now: the team moved or cancelled it, or "
+    "it was never saved. If they ask about it, say the team will confirm it."
+)
+# Kept before the request is sent, so the calendar may also have refused it.
+EARLIER_MAYBE_BOOKED = (
+    "Earlier in this conversation you tried to book a time for this person. The "
+    "calendar does not answer now, so nobody can check if it is saved. Stand by "
+    "what you told them then, and do not book that time again. If they ask, say "
+    "the team will confirm it."
+)
 
 
 def find_tool(provider: str) -> str:
@@ -339,13 +361,22 @@ async def _already_booked(
     zone: tzinfo,
     current: IntegrationConnection | None = None,
     mine: Collection[str] = (),
+    told: str = ALREADY_BOOKED,
+    gone: set[datetime] | None = None,
+    coming: bool = False,
 ) -> Refusal | None:
     """What an earlier, failed run of this same reply booked, or None: on any
     of the workspace's calendars, since the new run may pick another one. The
     calendar decides: a noted booking it does not hold (never sent, or
     cancelled by the team) does not count. ``current`` is the connection the
-    caller already has, ``mine`` the bookings this run made itself."""
+    caller already has, ``mine`` the bookings this run made itself, ``told``
+    the words for what was found. ``gone`` gets the noted starts a calendar
+    was asked for and does not hold. ``coming``: leave out a booking that is
+    already over."""
+    now = datetime.now(timezone.utc)
     found = []
+    held: set[datetime] = set()
+    missing: set[datetime] = set()
     for provider in calendar.PROVIDERS:
         # Its own pool: a booking already holds a connection for its lock.
         async with independent_session_scope() as db:
@@ -366,9 +397,26 @@ async def _already_booked(
             key = calendar.booking_key(where.channel, where.id, start, minutes)
             end = start + timedelta(minutes=minutes)
             event = await calendar.booking(conn, key, start, end)
-            if event is not None and not event.cancelled:
-                found.append(f"{_when(start.astimezone(zone))}, {minutes} minutes")
-    return Refusal(ALREADY_BOOKED.format(when="; ".join(found))) if found else None
+            if event is None or event.cancelled:
+                missing.add(start)
+                continue
+            held.add(start)
+            if event.day and event.day != start.astimezone(zone).date():
+                if coming and event.day < now.astimezone(zone).date():
+                    continue
+                found.append(f"{event.day:%A} {event.day:%Y-%m-%d}, with no time set")
+                continue
+            if event.start and event.end:
+                # Where the team has it now, never the time first booked.
+                start = event.start
+                minutes = int((event.end - event.start).total_seconds() // 60)
+            if coming and start <= now:
+                continue
+            found.append(f"{_when(start.astimezone(zone))}, {minutes} minutes")
+    if gone is not None:
+        # A start refused at one length can be booked at another.
+        gone |= missing - held
+    return Refusal(told.format(when="; ".join(found))) if found else None
 
 
 async def _find(run: _Run, args: dict[str, Any]) -> str:
@@ -608,36 +656,66 @@ async def _number_zone(db: AsyncSession, where: Where) -> tzinfo | None:
     return number_zone(number, now)
 
 
-async def booked_note(where: Where) -> str | None:
+def earlier_gone(starts: Collection[datetime], zone: tzinfo) -> str | None:
+    """``EARLIER_GONE`` with the times still to come it is about, or None:
+    another booking of the conversation can still be there."""
+    now = datetime.now(timezone.utc)
+    coming = sorted(start for start in starts if start > now)
+    if not coming:
+        return None
+    when = "; ".join(_when(start.astimezone(zone)) for start in coming)
+    return EARLIER_GONE.format(when=when)
+
+
+async def booked_note(where: Where, *, earlier: bool = False) -> str | None:
     """What an earlier, failed run of this reply booked, for a new run that
     gets no calendar tools to learn it from (an email reply after a tool
     send). Its times are in the zone the failed run booked in: the number's,
     else the calendar's own. When the calendar cannot say, the note says the
     booking may be saved. Never raises: without the note the reply still
-    goes."""
+    goes. ``earlier``: ``where`` is an earlier message of the conversation,
+    already answered."""
     noted = False
     try:
         async with asyncio.timeout(RUN_SECONDS):
             conns: list[IntegrationConnection] = []
+            unread = False
             async with session_scope() as db:
                 for provider in calendar.PROVIDERS:
                     if not await message_bookings(db, where, provider):
                         continue
                     noted = True
                     conn = await usable_connection(db, where.organization_id, provider)
-                    if conn is not None:
+                    if conn is None:
+                        unread = True
+                    else:
                         conns.append(conn)
                 if not noted:
                     return None
                 zone = await _number_zone(db, where)
             for conn in conns:
                 zone = zone or await _calendar_zone(conn)
-            return await _already_booked(where, zone or timezone.utc)
+            if not earlier:
+                return await _already_booked(where, zone or timezone.utc)
+            gone: set[datetime] = set()
+            found = await _already_booked(
+                where,
+                zone or timezone.utc,
+                told=EARLIER_BOOKED,
+                gone=gone,
+                coming=True,
+            )
+            # Disconnected since: nobody looked, so it is not known to be gone.
+            unknown = EARLIER_MAYBE_BOOKED if unread and found is None else None
+            notes = (found, earlier_gone(gone, zone or timezone.utc), unknown)
+            return "\n".join(note for note in notes if note) or None
     except Exception:
         logger.warning(
             "%s %s: earlier bookings not read", where.channel, where.id, exc_info=True
         )
-        return MAYBE_BOOKED if noted else None
+        if not noted:
+            return None
+        return EARLIER_MAYBE_BOOKED if earlier else MAYBE_BOOKED
 
 
 async def _calendar_zone(conn: IntegrationConnection) -> tzinfo | None:

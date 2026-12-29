@@ -4,6 +4,8 @@ GET    /integrations/catalog?q=                   integrations matching a name
 POST   /integrations/{provider}/connect-session   token for the Nango Connect UI
 POST   /integrations/{provider}/connections       save the connection it made
 GET    /integrations/connections                  the workspace's connections
+GET    /integrations/connections/{id}/accounts    accounts one sign-in covers
+PATCH  /integrations/connections/{id}             pick the account agents work in
 DELETE /integrations/connections/{id}             disconnect
 
 Nango keeps the sign-in (hailhq.core.integrations.nango). A connection is
@@ -30,16 +32,25 @@ from hailhq.api.deps import Principal, get_current_principal
 from hailhq.api.ratelimit import GENERAL_RATE_LIMITED_RESPONSES
 from hailhq.core.agent_tools.registry import integration_tools
 from hailhq.core.db import get_session, key_lock
-from hailhq.core.integrations import calendar, catalog, nango
-from hailhq.core.integrations.store import delete_connection, workspace_connection
+from hailhq.core.integrations import catalog, nango
+from hailhq.core.integrations.accounts import HOOKS, ManyAccounts
+from hailhq.core.integrations.store import (
+    delete_connection,
+    needs_account,
+    workspace_connection,
+)
+from hailhq.core.integrations.tool_types import Account, ToolError
 from hailhq.core.models import IntegrationConnection
 from hailhq.core.plans import connected_tool_limit, plan_allows
 from hailhq.core.schemas import (
+    IntegrationAccount,
+    IntegrationAccountListResponse,
     IntegrationCatalogItem,
     IntegrationCatalogResponse,
     IntegrationConnectionCreate,
     IntegrationConnectionListResponse,
     IntegrationConnectionResponse,
+    IntegrationConnectionUpdate,
     IntegrationConnectSession,
 )
 from sqlalchemy import func, select
@@ -62,6 +73,15 @@ NOT_SET_UP: Final = "Integrations are not available on this server right now."
 UNREACHABLE: Final = "The sign-in service could not be reached. Try again."
 NOT_READY: Final = "This tool cannot be connected yet. Try again later."
 NOT_YOURS: Final = "This connection was not made from this workspace. Connect again."
+NO_ACCOUNT: Final = (
+    "The sign-in finished with no account picked. Connect again, and pick the "
+    "account your agents work in."
+)
+UNKNOWN_ACCOUNT: Final = (
+    "This account is not part of the sign-in. Pick an account from the list, "
+    "or connect again to add it."
+)
+ACCOUNTS_UNREACHABLE: Final = "The list of accounts did not load. Try again."
 UNKNOWN: Final = "Unknown integration."
 BUSY: Final = "Another save of this connection is running. Reload the page."
 NO_ROOM: Final = (
@@ -97,6 +117,8 @@ def _out(row: IntegrationConnection) -> IntegrationConnectionResponse:
         provider_name=integration.name,
         auth_method=row.auth_method,  # type: ignore[arg-type]
         account=row.account,
+        account_id=row.account_id,
+        needs_account=needs_account(row),
         tools=_tool_names(row.provider),
         created_at=row.created_at,
     )
@@ -151,27 +173,140 @@ async def _drop(connection_id: str, integration_key: str) -> None:
         logger.warning("integrations: unsaved sign-in not deleted (%s)", exc)
 
 
-# Seconds the save waits for the calendar's account name: it only labels the
+async def _drop_unsaved(
+    db: AsyncSession,
+    principal: Principal,
+    provider: str,
+    body: IntegrationConnectionCreate,
+) -> None:
+    """``_drop``, unless the workspace's connection already uses this sign-in:
+    a save sent twice must not delete the one the first save kept."""
+    row = await workspace_connection(db, principal.organization_id, provider)
+    kept = row is not None and (row.nango_connection_id, row.nango_integration) == (
+        body.connection_id,
+        body.integration_key,
+    )
+    # No database connection held while Nango answers.
+    await db.commit()
+    if not kept:
+        await _drop(body.connection_id, body.integration_key)
+
+
+# Seconds the save waits for the account's name: it only labels the
 # connection, so a slow answer leaves the label empty.
 ACCOUNT_SECONDS: Final = 3.0
 
 
-async def _calendar_account(provider: str, body: IntegrationConnectionCreate) -> str:
-    """The calendar account's email address, read through the new sign-in.
-    Best effort: empty when the calendar does not answer in time."""
+# Seconds the save waits for the sign-in service to write a new sign-in's
+# details, and between two looks.
+DETAILS_SECONDS: Final = 5.0
+DETAILS_POLL_SECONDS: Final = 0.5
+# Most looks at a sign-in's accounts, while the tool installs Hail's app on them,
+# and the seconds all of them may take together: the console waits on the save.
+ACCOUNT_LOOKS: Final = 5
+ACCOUNT_LOOKS_SECONDS: Final = 20.0
+
+
+async def _covered_accounts(
+    provider: str,
+    many: ManyAccounts,
+    found: nango.NangoConnection,
+    body: IntegrationConnectionCreate,
+) -> tuple[list[Account], bool]:
+    """The accounts the sign-in covers: its own one (no name yet), or each
+    one Hail's app was installed on, and whether the list is sure to be whole. Nango writes these details in the background after the
+    sign-in window closes, all in one write: with none of them yet, look
+    again. Raises ``NangoError`` when they never come."""
+    config = found.connection_config
+    try:
+        async with asyncio.timeout(DETAILS_SECONDS):
+            while not many.known(config):
+                await asyncio.sleep(DETAILS_POLL_SECONDS)
+                config = (
+                    await nango.get_connection(body.connection_id, body.integration_key)
+                ).connection_config
+    except TimeoutError as exc:
+        raise nango.NangoError(0, "the sign-in has no account details") from exc
+    if own := many.own(config):
+        return [Account(own, "", "")], True
     conn = IntegrationConnection(
         provider=provider,
         nango_integration=body.integration_key,
         nango_connection_id=body.connection_id,
     )
+    # The tool may still be installing the app on the accounts just ticked: a
+    # list counts once two looks agree. One account alone is saved with no
+    # question asked, so it takes every look: the first account installed is
+    # not taken for the only one.
+    seen: list[Account] | None = None
+    sure = False
+    try:
+        async with asyncio.timeout(ACCOUNT_LOOKS_SECONDS):
+            for look in range(ACCOUNT_LOOKS):
+                if look:
+                    await asyncio.sleep(DETAILS_POLL_SECONDS)
+                try:
+                    now = await _accounts(many, conn)
+                except nango.NangoError:
+                    # A later look failed: the last list read stands, as
+                    # when time runs out, and the customer picks.
+                    if seen is None:
+                        raise
+                    break
+                if len(now) > 1 and now == seen:
+                    sure = True
+                    break
+                seen = now
+            else:
+                sure = True
+    except TimeoutError as exc:
+        # Out of time during a later look: the last list read stands, but
+        # one account alone is not taken for the only one: the customer picks.
+        if seen is None:
+            raise nango.NangoError(0, "accounts not read in time") from exc
+    return seen or [], sure
+
+
+# Seconds for reading every account of a sign-in.
+ACCOUNTS_SECONDS: Final = 15.0
+
+
+async def _accounts(many: ManyAccounts, conn: IntegrationConnection) -> list[Account]:
+    """Every account the sign-in covers. Every failure is a
+    ``NangoError``."""
+    try:
+        async with asyncio.timeout(ACCOUNTS_SECONDS):
+            return await many.read(conn)
+    except (TimeoutError, ValueError, ToolError) as exc:
+        raise nango.NangoError(0, f"accounts not read ({exc})") from exc
+
+
+async def _account_name(
+    provider: str, body: IntegrationConnectionCreate, account_id: str | None
+) -> str:
+    """The account's name or email address, read through the new sign-in.
+    Best effort: empty when the tool gives none, or not in time."""
+    hooks = HOOKS.get(provider)
+    if hooks is None or hooks.account_name is None:
+        return ""
+    conn = IntegrationConnection(
+        provider=provider,
+        nango_integration=body.integration_key,
+        nango_connection_id=body.connection_id,
+        account_id=account_id,
+    )
     # ValueError: a success answer that is not JSON (``nango.proxy`` parses
     # it). The sign-in is saved either way, never left unsaved in Nango.
     try:
         async with asyncio.timeout(ACCOUNT_SECONDS):
-            name = await calendar.account_name(conn)
-    except (TimeoutError, ValueError, nango.NangoError, calendar.CalendarError) as exc:
+            name = await hooks.account_name(conn)
+    except (TimeoutError, ValueError, nango.NangoError, ToolError) as exc:
         logger.warning("integrations: %s account name not read (%s)", provider, exc)
         return ""
+    return _label(name)
+
+
+def _label(name: str) -> str:
     return " ".join(name.split())[:200]
 
 
@@ -242,6 +377,7 @@ async def search_integrations(
     operation_id="createIntegrationConnectSession",
     responses={
         403: {"description": NO_ROOM},
+        502: {"description": "The sign-in service did not answer."},
         503: {"description": "Integrations are not set up on this server."},
     },
 )
@@ -264,7 +400,9 @@ async def create_connect_session(
     _needs_nango()
     try:
         session = await nango.create_connect_session(
-            principal.organization_id, list(integration.nango_integrations)
+            principal.organization_id,
+            list(integration.nango_integrations),
+            integration.sign_in_params,
         )
     except nango.NangoError as exc:
         if nango.integration_missing(exc):
@@ -282,7 +420,13 @@ async def create_connect_session(
     responses={
         403: {"description": NO_ROOM},
         409: {"description": "The connection is saved elsewhere."},
-        422: {"description": "The connection is not this workspace's."},
+        422: {
+            "description": (
+                "The connection is not this workspace's, or its sign-in "
+                "covers no account."
+            )
+        },
+        502: {"description": "The sign-in service did not answer."},
     },
 )
 async def create_connection(
@@ -292,7 +436,12 @@ async def create_connection(
     db: Annotated[AsyncSession, Depends(get_session)],
 ) -> IntegrationConnectionResponse:
     """Save the connection the sign-in window made. It replaces the
-    workspace's earlier connection to the same tool."""
+    workspace's earlier connection to the same tool.
+
+    A sign-in that covers several accounts answers ``needs_account``: list
+    them with GET /integrations/connections/{id}/accounts and pick one with
+    PATCH /integrations/connections/{id}. With one account, that one is
+    used."""
     integration = _integration(provider)
     auth_method = catalog.auth_method_of(integration, body.integration_key)
     if auth_method is None:
@@ -313,16 +462,40 @@ async def create_connection(
         raise HTTPException(
             status_code=http_status.HTTP_403_FORBIDDEN, detail=NEEDS_PLAN
         )
+    choices: list[Account] = []
+    sure = True
+    hooks = HOOKS.get(provider)
+    if hooks is not None and hooks.many is not None:
+        # As in the search: no database connection held while Nango answers.
+        await db.commit()
+        try:
+            choices, sure = await _covered_accounts(provider, hooks.many, found, body)
+        except nango.NangoError as exc:
+            await _drop_unsaved(db, principal, provider, body)
+            raise HTTPException(status_code=502, detail=UNREACHABLE) from exc
+        if not choices:
+            # Its tools work in one account: this sign-in could run none.
+            await _drop_unsaved(db, principal, provider, body)
+            raise HTTPException(status_code=422, detail=NO_ACCOUNT)
+    picked = choices[0] if len(choices) == 1 and sure else None
     account = str(found.connection_config.get("subdomain") or "").strip()
-    if not account and provider in calendar.PROVIDERS:
-        # As in the search: no database connection held while the calendar
+    if picked is not None:
+        account = _label(picked.name)
+    if not account and (picked is not None or not integration.many_accounts):
+        # As in the search: no database connection held while the tool
         # answers.
         await db.commit()
-        account = await _calendar_account(provider, body)
+        account = await _account_name(provider, body, picked and picked.id)
     # One save at a time per workspace: a double connect event must not
     # insert twice.
     await key_lock(db, f"integrations:{principal.organization_id}")
     row = await workspace_connection(db, principal.organization_id, provider)
+    if row is not None and picked is None:
+        # A reconnect stays in the account the agents already work in.
+        picked = next((c for c in choices if c.id == row.account_id), None)
+        if picked is not None:
+            account = _label(picked.name)
+    account_id = picked.id if picked is not None else None
     replaced: tuple[str, str] | None = None
     if row is None:
         try:
@@ -340,6 +513,7 @@ async def create_connection(
             nango_integration=body.integration_key,
             nango_connection_id=body.connection_id,
             account=account,
+            account_id=account_id,
         )
         db.add(row)
     else:
@@ -350,6 +524,7 @@ async def create_connection(
         row.nango_integration = body.integration_key
         row.nango_connection_id = body.connection_id
         row.account = account
+        row.account_id = account_id
         row.updated_at = func.now()
     try:
         await db.commit()
@@ -406,12 +581,106 @@ async def list_connections(
     )
 
 
+async def _owned(
+    db: AsyncSession, principal: Principal, connection_id: UUID
+) -> IntegrationConnection:
+    row = await db.get(IntegrationConnection, connection_id, populate_existing=True)
+    if row is None or row.organization_id != principal.organization_id:
+        raise HTTPException(status_code=404, detail="Not Found")
+    return row
+
+
+async def _choices(db: AsyncSession, row: IntegrationConnection) -> list[Account]:
+    """The accounts the connection's sign-in covers. Gives the database
+    connection back before the tool answers."""
+    hooks = HOOKS.get(row.provider)
+    if hooks is None or hooks.many is None:
+        return []
+    _needs_nango()
+    db.expunge(row)
+    await db.commit()
+    try:
+        return await _accounts(hooks.many, row)
+    except nango.NangoError as exc:
+        logger.warning("integrations: accounts not read (%s)", exc)
+        raise HTTPException(status_code=502, detail=ACCOUNTS_UNREACHABLE) from exc
+
+
+@router.get(
+    "/connections/{connection_id}/accounts",
+    operation_id="listIntegrationAccounts",
+    responses={
+        404: {"description": "No such connection in this workspace."},
+        502: {"description": "The list of accounts did not load."},
+        503: {"description": "Integrations are not set up on this server."},
+    },
+)
+async def list_accounts(
+    connection_id: UUID,
+    principal: Annotated[Principal, Depends(get_current_principal)],
+    db: Annotated[AsyncSession, Depends(get_session)],
+) -> IntegrationAccountListResponse:
+    """The accounts one sign-in covers, to pick the one your agents work in.
+
+    Empty for a tool whose sign-in is always one account."""
+    row = await _owned(db, principal, connection_id)
+    return IntegrationAccountListResponse(
+        items=[
+            IntegrationAccount(id=a.id, name=a.name, detail=a.detail)
+            for a in await _choices(db, row)
+        ]
+    )
+
+
+@router.patch(
+    "/connections/{connection_id}",
+    operation_id="updateIntegrationConnection",
+    responses={
+        404: {"description": "No such connection in this workspace."},
+        409: {"description": "The connection changed meanwhile."},
+        422: {"description": "The account is not part of the sign-in."},
+        502: {"description": "The list of accounts did not load."},
+        503: {"description": "Integrations are not set up on this server."},
+    },
+)
+async def update_connection(
+    connection_id: UUID,
+    body: IntegrationConnectionUpdate,
+    principal: Annotated[Principal, Depends(get_current_principal)],
+    db: Annotated[AsyncSession, Depends(get_session)],
+) -> IntegrationConnectionResponse:
+    """Pick the account your agents work in, for a sign-in that covers several."""
+    seen = await _owned(db, principal, connection_id)
+    choices = await _choices(db, seen)
+    picked = next((a for a in choices if a.id == body.account_id), None)
+    if picked is None:
+        raise HTTPException(status_code=422, detail=UNKNOWN_ACCOUNT)
+    # Same lock as a save: the list above is for the sign-in it was read with.
+    await key_lock(db, f"integrations:{principal.organization_id}")
+    row = await _owned(db, principal, connection_id)
+    if row.nango_connection_id != seen.nango_connection_id:
+        raise HTTPException(status_code=409, detail=BUSY)
+    row.account_id = picked.id
+    row.account = _label(picked.name)
+    row.updated_at = func.now()
+    await db.commit()
+    await db.refresh(row)
+    await _audit(
+        principal,
+        "integration_connection.update",
+        row.id,
+        {"provider": row.provider, "account_id": picked.id},
+    )
+    return _out(row)
+
+
 @router.delete(
     "/connections/{connection_id}",
     status_code=204,
     operation_id="deleteIntegrationConnection",
     responses={
         404: {"description": "No such connection in this workspace."},
+        502: {"description": "The sign-in service did not answer."},
         503: {"description": "Integrations are not set up on this server."},
     },
 )
@@ -421,12 +690,13 @@ async def disconnect(
     db: Annotated[AsyncSession, Depends(get_session)],
 ) -> Response:
     """Disconnect: the stored sign-in is deleted and agents stop using the
-    tool's tools."""
+    tool's tools.
+
+    A tool that lists Hail as an installed app also removes it from the
+    account your agents worked in."""
     # Same lock as a save: a reconnect saved meanwhile is read here.
     await key_lock(db, f"integrations:{principal.organization_id}")
-    row = await db.get(IntegrationConnection, connection_id, populate_existing=True)
-    if row is None or row.organization_id != principal.organization_id:
-        raise HTTPException(status_code=404, detail="Not Found")
+    row = await _owned(db, principal, connection_id)
     try:
         await delete_connection(db, row)
     except nango.NangoNotConfigured as exc:

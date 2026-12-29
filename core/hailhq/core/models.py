@@ -1437,6 +1437,10 @@ class IntegrationConnection(Base):
     # The tool's account, as the customer knows it (a subdomain or an
     # email address).
     account: Mapped[str] = mapped_column(Text, nullable=False)
+    # The tool's own id for that account, for a tool whose sign-in can cover
+    # several (``catalog.Integration.many_accounts``). NULL there: none
+    # picked yet, so its tools do not run.
+    account_id: Mapped[str | None] = mapped_column(Text)
     created_at: Mapped[datetime] = mapped_column(
         TS, server_default=text("now()"), nullable=False
     )
@@ -1456,12 +1460,16 @@ class IntegrationConnection(Base):
             name="integration_connections_nango_uq",
         ),
         CheckConstraint(
-            "provider IN ('zendesk', 'google_calendar', 'outlook_calendar')",
+            "provider IN ('zendesk', 'google_calendar', 'outlook_calendar', "
+            "'highlevel')",
             name="integration_connections_provider_check",
         ),
         CheckConstraint(
             "auth_method IN ('oauth', 'api_token')",
             name="integration_connections_auth_method_check",
+        ),
+        CheckConstraint(
+            "account_id <> ''", name="integration_connections_account_id_check"
         ),
     )
 

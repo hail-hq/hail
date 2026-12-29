@@ -12,9 +12,19 @@ from unittest.mock import AsyncMock
 import pytest
 from hailhq.core import db as core_db
 from hailhq.core import text_agent
+from hailhq.core.agent_tools import calendar as cal_tools
 from hailhq.core.agent_tools import http_tool
 from hailhq.core.config import settings
-from hailhq.core.models import AccountCredit, Agent, AgentHttpTool, PhoneNumber, Sms
+from hailhq.core.integrations import nango
+from hailhq.core.integrations.store import Where, note_booking
+from hailhq.core.models import (
+    AccountCredit,
+    Agent,
+    AgentHttpTool,
+    IntegrationConnection,
+    PhoneNumber,
+    Sms,
+)
 from hailhq.core.secret_cipher import SecretCipher, generate_key
 from hailhq.core.sms_ingest import ingest_inbound_sms
 from hailhq.voicebot import textbot
@@ -322,7 +332,8 @@ async def test_tool_loop_reads_the_thread_then_answers(
     _use(monkeypatch, llm)
 
     text = await textbot.generate_reply(
-        _claimed(sms.organization_id, sms.agent_id), _MESSAGES  # type: ignore[arg-type]
+        _claimed(sms.organization_id, sms.agent_id),
+        _MESSAGES,  # type: ignore[arg-type]
     )
 
     assert text == "Your order is 4411."
@@ -373,7 +384,8 @@ async def test_text_agent_calls_an_http_tool(
     _use(monkeypatch, llm)
 
     text = await textbot.generate_reply(
-        _claimed(sms.organization_id, sms.agent_id), _MESSAGES  # type: ignore[arg-type]
+        _claimed(sms.organization_id, sms.agent_id),
+        _MESSAGES,  # type: ignore[arg-type]
     )
 
     assert text == "It has shipped."
@@ -414,7 +426,8 @@ async def test_tool_scope_comes_from_the_text_not_the_model(
     _use(monkeypatch, llm)
 
     await textbot.generate_reply(
-        _claimed(sms.organization_id, sms.agent_id), _MESSAGES  # type: ignore[arg-type]
+        _claimed(sms.organization_id, sms.agent_id),
+        _MESSAGES,  # type: ignore[arg-type]
     )
 
     output = llm.calls[1]["items"][-1].output
@@ -794,3 +807,49 @@ async def test_failed_reply_without_a_code_records_reply_failed(
     row = await async_session.get(Sms, sms_id)
     assert row.agent_reply_state == "failed"
     assert row.metadata_["skipped_reason"] == text_agent.REPLY_FAILED_SKIP
+
+
+@pytest.mark.parametrize(
+    ("status", "days", "told"),
+    [("confirmed", 1, True), ("cancelled", 1, False), ("confirmed", -1, False)],
+)
+async def test_a_later_text_knows_what_an_earlier_one_booked(
+    async_session, monkeypatch, status, days, told
+) -> None:
+    """The chat holds the texts, not the tool results: with no word of its
+    booking, the model reads the time as taken and takes the booking back."""
+    earlier = await async_session.get(Sms, await _seed(async_session))
+    org = earlier.organization_id
+    earlier.agent_reply_state = "done"
+    earlier.requested_at = datetime.now(timezone.utc) - timedelta(minutes=5)
+    await async_session.commit()
+    start = (datetime.now(timezone.utc) + timedelta(days=days)).replace(microsecond=0)
+    where = Where(org, "sms", earlier.id)
+    await note_booking(async_session, where, "google_calendar", start, 30)
+    await ingest_inbound_sms(
+        async_session,
+        from_e164=PERSON,
+        to_e164=ORG_NUMBER,
+        body="Can you also send me the price?",
+        provider_message_sid="SM2",
+        opt_out_type=None,
+        carrier="twilio",
+    )
+    await async_session.commit()
+
+    async def usable(_db, _org, provider):
+        return IntegrationConnection(
+            organization_id=org,
+            provider=provider,
+            nango_integration="google-calendar",
+            nango_connection_id="conn-1",
+        )
+
+    monkeypatch.setattr(cal_tools, "usable_connection", usable)
+    monkeypatch.setattr(nango, "proxy", AsyncMock(return_value={"status": status}))
+    claimed = await text_agent.claim_pending_reply(async_session)
+    messages, _ = await textbot._prepare(claimed)
+
+    assert claimed.sms.id != earlier.id
+    said = "Earlier in this conversation you booked" in messages[0]["content"]
+    assert said is told
