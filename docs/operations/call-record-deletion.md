@@ -136,7 +136,9 @@ SELECT count(*) = 1 AS found,
          NOT IN ('requested', 'starting', 'recording', 'processing')),
          false) AS recording_done
 FROM calls
-WHERE id = :'call' AND organization_id = :'org' AND transport = 'phone' \gset
+WHERE id = :'call' AND organization_id = :'org'
+  AND (transport = 'phone'
+       OR (transport = 'browser' AND NOT metadata ? 'browser_reserved_cents')) \gset
 SELECT count(*) FILTER (WHERE priced_at IS NULL) = 0 AS priced,
        count(*) FILTER (WHERE EXISTS (
          SELECT 1 FROM account_credits ac
@@ -153,7 +155,7 @@ WHERE ue.organization_id = :'org' AND ue.channel = 'voice'
   AND split_part(ue.ref, ':', 1) = (:'call')::uuid::text \gset
 \if :found
 \else
-  \echo 'No phone call with this id in this organization: nothing deleted. Check the ids.'
+  \echo 'No phone call or browser conversation with this id in this organization: nothing deleted. Check the ids.'
   ROLLBACK;
   \q
 \endif

@@ -305,6 +305,42 @@ async def test_stopped_between_join_and_answer(async_session, run, monkeypatch, 
     await _nothing_ran(async_session, call, ctx, session)
 
 
+async def test_leaving_before_the_agent_speaks_costs_nothing(
+    async_session, run, monkeypatch
+):
+    call = await _call(async_session)
+    ctx, session = run(call)
+    mark = agent_mod.mark_call_answered
+
+    async def mark_then_leave(call_id):
+        done = await mark(call_id)
+        for person in list(ctx.room.remote_participants.values()):
+            ctx.room.leave(person, rtc.DisconnectReason.CLIENT_INITIATED)
+        return done
+
+    monkeypatch.setattr(agent_mod, "mark_call_answered", mark_then_leave)
+    ctx.room.join(browser_identity(call.id))
+    await agent_mod.entrypoint(ctx)
+    await async_session.refresh(call)
+    assert call.status == "completed" and not session.started
+    assert await _usage(async_session) == []
+    sent = (await async_session.scalars(select(WebhookDelivery))).all()
+    assert {d.event_type for d in sent} == {"call.answered", "call.completed"}
+
+
+@pytest.mark.parametrize("step", ["_browser_talk_open", "_browser_talk_answered"])
+async def test_a_failed_read_ends_the_room(async_session, run, monkeypatch, step):
+    call = await _call(async_session)
+    ctx, session = run(call)
+    monkeypatch.setattr(agent_mod, step, AsyncMock(side_effect=OSError("gone")))
+    ctx.room.join(browser_identity(call.id))
+    await agent_mod.entrypoint(ctx)
+    await async_session.refresh(call)
+    assert call.status == "failed" and not session.started
+    assert ctx.delete_room_calls == 1 and ctx.shutdown_calls == ["call_failed"]
+    assert await _usage(async_session) == []
+
+
 async def test_a_stop_after_the_answer_leaves_a_billed_call(async_session, run):
     """The answer wins: the stop route closes nothing, the voicebot bills."""
     call = await _call(async_session)

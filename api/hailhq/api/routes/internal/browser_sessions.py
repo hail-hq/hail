@@ -175,11 +175,10 @@ async def start(
     opened = await ask()
     if opened is Refusal.ALREADY_RUNNING:
         # One whose room is gone has ended: only its close is still to come.
-        roomless = [
-            talk
-            for talk in await answered_talks(db, org)
-            if not await _room_open(lk, talk)
-        ]
+        # Commit first: the workspace's lock must not wait for LiveKit.
+        talks = await answered_talks(db, org)
+        await db.commit()
+        roomless = [talk for talk in talks if not await _room_open(lk, talk)]
         if roomless:
             opened = await ask(roomless=roomless)
     if isinstance(opened, Refusal):

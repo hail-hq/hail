@@ -56,6 +56,7 @@ from hailhq.core.agent_tools.send_dtmf import (
     key_count,
 )
 from hailhq.core.agent_tools.spec import BridgeOutcome, BridgeRoute
+from hailhq.core.browser_calls import SETUP_SECONDS
 from hailhq.core.call_allowance import SAFETY_SECONDS
 from hailhq.core.call_end_reasons import CallEndReason
 from hailhq.core.call_failures import DESTINATION_NOT_ALLOWED, call_failure_message
@@ -2699,8 +2700,9 @@ SIP_CALL_STATUS_ATTRIBUTE = "sip.callStatus"
 SIP_CALL_STATUS_ACTIVE = "active"
 
 
-# How long the person who pressed the button may take to join the room.
-BROWSER_JOIN_SECONDS = 30.0
+# How long the person who pressed the button may take to join the room: as
+# long as their way in is valid.
+BROWSER_JOIN_SECONDS = float(SETUP_SECONDS)
 
 
 async def _browser_person_joined(
@@ -2741,6 +2743,30 @@ async def _leave_closed_talk(ctx: JobContext, call_id: UUID) -> None:
     """The conversation was closed before the agent could answer: nobody
     talks. Its row is final, so only the room and the job are left to end."""
     logger.info("call_id=%s closed before the agent answered", call_id)
+    await _delete_talk_room(ctx, call_id)
+    ctx.shutdown(reason="call_closed")
+
+
+async def _fail_talk(ctx: JobContext, call_id: UUID) -> None:
+    """The conversation could not be read or answered in the database: end
+    it, so the person does not wait in a silent room. The stale-call sweep
+    closes the row when this cannot."""
+    logger.exception("call_id=%s conversation not answered", call_id)
+    await _delete_talk_room(ctx, call_id)
+    try:
+        await on_call_end(
+            call_id,
+            ctx.room.name,
+            status_override="failed",
+            end_reason_override=CallEndReason.AGENT_ERROR.value,
+            talked=False,
+        )
+    except Exception as exc:
+        logger.warning("call_id=%s row not closed (%s)", call_id, type(exc).__name__)
+    ctx.shutdown(reason="call_failed")
+
+
+async def _delete_talk_room(ctx: JobContext, call_id: UUID) -> None:
     try:
         await ctx.delete_room()
     except Exception as exc:
@@ -2749,7 +2775,6 @@ async def _leave_closed_talk(ctx: JobContext, call_id: UUID) -> None:
             call_id,
             type(exc).__name__,
         )
-    ctx.shutdown(reason="call_closed")
 
 
 def is_sip_answer_signal(participant: rtc.Participant) -> bool:
@@ -3850,6 +3875,7 @@ async def on_call_end(
     end_reason_override: str | None = None,
     *,
     failure_code: str | None = None,
+    talked: bool = True,
 ) -> None:
     """Finalize the ``Call`` row when the session ends.
 
@@ -3865,6 +3891,9 @@ async def on_call_end(
     ``end_reason_override`` carries the lowercased DisconnectReason name
     for operational triage. ``None`` for both keeps the existing happy-path
     behavior (``status="completed"``, ``end_reason`` unchanged).
+
+    ``talked=False``: no agent ever ran for the person (a conversation from
+    the browser that ended first), so nothing is billed.
 
     Idempotent against a row that is already terminal: the status UPDATE is
     guarded ``status NOT IN terminal``, so if the reconciler sweeper (or a
@@ -4040,7 +4069,8 @@ async def on_call_end(
         # browser on the free minutes (hailhq.core.browser_calls) are never
         # billed: no usage row, so the rater charges nothing.
         billable = (
-            (answered_at is not None or final_status == "completed")
+            talked
+            and (answered_at is not None or final_status == "completed")
             and not hail_pays(call_metadata)
             and not (call_metadata or {}).get(CALL_TRIAL_META)
             and not is_free_talk(transport, call_metadata)
@@ -4697,7 +4727,12 @@ async def _run_call(
     if metadata.get("transport") == BROWSER:
         # Connecting takes a moment, and the person may have ended it by now.
         browser_call = metadata["call_id"]
-        if not await _browser_talk_open(browser_call):
+        try:
+            is_open = await _browser_talk_open(browser_call)
+        except Exception:
+            await _fail_talk(ctx, browser_call)
+            return
+        if not is_open:
             await _leave_closed_talk(ctx, browser_call)
             return
 
@@ -4845,12 +4880,19 @@ async def _run_call(
         legs.seen(_participant)
         _maybe_mark_answered(_participant)
 
+    # The person left after the row was answered and before the agent ran.
+    left_unheard = False
     if browser_person is not None:
         caller_here = await _browser_person_joined(
             ctx.room, browser_person, browser_joined
         )
         if caller_here:
-            if not await _browser_talk_answered(call_id):
+            try:
+                talk_answered = await _browser_talk_answered(call_id)
+            except Exception:
+                await _fail_talk(ctx, call_id)
+                return
+            if not talk_answered:
                 await _leave_closed_talk(ctx, call_id)
                 return
             answered["done"] = True
@@ -4858,6 +4900,7 @@ async def _run_call(
         if bridge_state.get("ending"):
             # They joined and left again: the disconnect handler started the
             # hang-up, and no session will close the row.
+            left_unheard = caller_here
             caller_here = False
     else:
         caller_here = not inbound or any(
@@ -4873,10 +4916,14 @@ async def _run_call(
         await on_call_end(
             call_id,
             ctx.room.name,
-            status_override="canceled",
+            # `call.answered` went out, so an answered one completes.
+            status_override="completed" if left_unheard else "canceled",
             end_reason_override=CallEndReason.NORMAL_HANGUP.value,
+            talked=browser_person is None,
         )
         await record_call_legs(call_id, legs.records())
+        if browser_person is not None:
+            await _delete_talk_room(ctx, call_id)
         ctx.shutdown(reason="caller_left")
         return
 
