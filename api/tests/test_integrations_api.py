@@ -692,7 +692,8 @@ async def test_slow_account_reads_end_within_the_save_limit(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """The console waits on the save: the looks at the accounts stop at one
-    time limit, and the last list read stands."""
+    time limit. One account read before time ran out may not be the only
+    one, so the customer picks it."""
     org, _key, plain = org_and_key
     looks = 0
 
@@ -708,7 +709,7 @@ async def test_slow_account_reads_end_within_the_save_limit(
     agency.places = {"loc-1": "Harbor Cleaning"}
     made = await _sign_in_crm(client, plain, fake_nango, org)
     assert made.status_code == 201, made.text
-    assert made.json()["account_id"] == "loc-1"
+    assert (made.json()["account_id"], made.json()["needs_account"]) == (None, True)
 
 
 async def test_a_save_sent_twice_keeps_the_saved_sign_in(

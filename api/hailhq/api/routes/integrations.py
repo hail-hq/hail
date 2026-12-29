@@ -212,12 +212,12 @@ ACCOUNT_LOOKS_SECONDS: Final = 20.0
 
 async def _business_accounts(
     found: nango.NangoConnection, body: IntegrationConnectionCreate
-) -> list[highlevel.Account]:
+) -> tuple[list[highlevel.Account], bool]:
     """The business accounts the sign-in covers: its own one (no name yet),
-    or each one an agency installed the app on. Nango writes these details in
-    the background after the sign-in window closes, all in one write: with
-    none of them yet, look again. Raises ``NangoError`` when they never
-    come."""
+    or each one an agency installed the app on, and whether the list is sure
+    to be whole. Nango writes these details in the background after the
+    sign-in window closes, all in one write: with none of them yet, look
+    again. Raises ``NangoError`` when they never come."""
     config = found.connection_config
     try:
         async with asyncio.timeout(DETAILS_SECONDS):
@@ -229,7 +229,7 @@ async def _business_accounts(
     except TimeoutError as exc:
         raise nango.NangoError(0, "the sign-in has no account details") from exc
     if own := highlevel.location_id(config):
-        return [highlevel.Account(own, "", "")]
+        return [highlevel.Account(own, "", "")], True
     conn = IntegrationConnection(
         provider=highlevel.PROVIDER,
         nango_integration=body.integration_key,
@@ -240,6 +240,7 @@ async def _business_accounts(
     # question asked, so it takes every look: the first account installed is
     # not taken for the only one.
     seen: list[highlevel.Account] | None = None
+    sure = False
     try:
         async with asyncio.timeout(ACCOUNT_LOOKS_SECONDS):
             for look in range(ACCOUNT_LOOKS):
@@ -249,11 +250,13 @@ async def _business_accounts(
                 if len(now) > 1 and now == seen:
                     break
                 seen = now
+            sure = True
     except TimeoutError as exc:
-        # Out of time during a later look: the last list read stands.
+        # Out of time during a later look: the last list read stands, but
+        # one account alone is not taken for the only one: the customer picks.
         if seen is None:
             raise nango.NangoError(0, "accounts not read in time") from exc
-    return seen or []
+    return seen or [], sure
 
 
 # Seconds for reading every account of a sign-in.
@@ -455,11 +458,12 @@ async def create_connection(
             status_code=http_status.HTTP_403_FORBIDDEN, detail=NEEDS_PLAN
         )
     choices: list[highlevel.Account] = []
+    sure = True
     if integration.many_accounts:
         # As in the search: no database connection held while Nango answers.
         await db.commit()
         try:
-            choices = await _business_accounts(found, body)
+            choices, sure = await _business_accounts(found, body)
         except nango.NangoError as exc:
             await _drop_unsaved(db, principal, provider, body)
             raise HTTPException(status_code=502, detail=UNREACHABLE) from exc
@@ -467,11 +471,15 @@ async def create_connection(
             # Its tools work in one account: this sign-in could run none.
             await _drop_unsaved(db, principal, provider, body)
             raise HTTPException(status_code=422, detail=NO_ACCOUNT)
-    picked = choices[0] if len(choices) == 1 else None
+    picked = choices[0] if len(choices) == 1 and sure else None
     account = str(found.connection_config.get("subdomain") or "").strip()
     if picked is not None:
         account = _label(picked.name)
-    if not account and len(choices) < 2 and provider in _ACCOUNT_NAMES:
+    if (
+        not account
+        and provider in _ACCOUNT_NAMES
+        and (picked is not None or not integration.many_accounts)
+    ):
         # As in the search: no database connection held while the tool
         # answers.
         await db.commit()
