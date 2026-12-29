@@ -1515,6 +1515,135 @@ func (e OptionVerificationSubjectType) Valid() bool {
 	}
 }
 
+// Defines values for PendingCallFlowLanguage.
+const (
+	PendingCallFlowLanguageAr PendingCallFlowLanguage = "ar"
+	PendingCallFlowLanguageBg PendingCallFlowLanguage = "bg"
+	PendingCallFlowLanguageBn PendingCallFlowLanguage = "bn"
+	PendingCallFlowLanguageCs PendingCallFlowLanguage = "cs"
+	PendingCallFlowLanguageDa PendingCallFlowLanguage = "da"
+	PendingCallFlowLanguageDe PendingCallFlowLanguage = "de"
+	PendingCallFlowLanguageEl PendingCallFlowLanguage = "el"
+	PendingCallFlowLanguageEn PendingCallFlowLanguage = "en"
+	PendingCallFlowLanguageEs PendingCallFlowLanguage = "es"
+	PendingCallFlowLanguageFi PendingCallFlowLanguage = "fi"
+	PendingCallFlowLanguageFr PendingCallFlowLanguage = "fr"
+	PendingCallFlowLanguageGu PendingCallFlowLanguage = "gu"
+	PendingCallFlowLanguageHe PendingCallFlowLanguage = "he"
+	PendingCallFlowLanguageHi PendingCallFlowLanguage = "hi"
+	PendingCallFlowLanguageHr PendingCallFlowLanguage = "hr"
+	PendingCallFlowLanguageHu PendingCallFlowLanguage = "hu"
+	PendingCallFlowLanguageId PendingCallFlowLanguage = "id"
+	PendingCallFlowLanguageIt PendingCallFlowLanguage = "it"
+	PendingCallFlowLanguageJa PendingCallFlowLanguage = "ja"
+	PendingCallFlowLanguageKn PendingCallFlowLanguage = "kn"
+	PendingCallFlowLanguageKo PendingCallFlowLanguage = "ko"
+	PendingCallFlowLanguageMr PendingCallFlowLanguage = "mr"
+	PendingCallFlowLanguageMs PendingCallFlowLanguage = "ms"
+	PendingCallFlowLanguageNl PendingCallFlowLanguage = "nl"
+	PendingCallFlowLanguageNo PendingCallFlowLanguage = "no"
+	PendingCallFlowLanguagePl PendingCallFlowLanguage = "pl"
+	PendingCallFlowLanguagePt PendingCallFlowLanguage = "pt"
+	PendingCallFlowLanguageRo PendingCallFlowLanguage = "ro"
+	PendingCallFlowLanguageRu PendingCallFlowLanguage = "ru"
+	PendingCallFlowLanguageSk PendingCallFlowLanguage = "sk"
+	PendingCallFlowLanguageSv PendingCallFlowLanguage = "sv"
+	PendingCallFlowLanguageTa PendingCallFlowLanguage = "ta"
+	PendingCallFlowLanguageTe PendingCallFlowLanguage = "te"
+	PendingCallFlowLanguageTh PendingCallFlowLanguage = "th"
+	PendingCallFlowLanguageTl PendingCallFlowLanguage = "tl"
+	PendingCallFlowLanguageTr PendingCallFlowLanguage = "tr"
+	PendingCallFlowLanguageUk PendingCallFlowLanguage = "uk"
+	PendingCallFlowLanguageVi PendingCallFlowLanguage = "vi"
+	PendingCallFlowLanguageZh PendingCallFlowLanguage = "zh"
+)
+
+// Valid indicates whether the value is a known member of the PendingCallFlowLanguage enum.
+func (e PendingCallFlowLanguage) Valid() bool {
+	switch e {
+	case PendingCallFlowLanguageAr:
+		return true
+	case PendingCallFlowLanguageBg:
+		return true
+	case PendingCallFlowLanguageBn:
+		return true
+	case PendingCallFlowLanguageCs:
+		return true
+	case PendingCallFlowLanguageDa:
+		return true
+	case PendingCallFlowLanguageDe:
+		return true
+	case PendingCallFlowLanguageEl:
+		return true
+	case PendingCallFlowLanguageEn:
+		return true
+	case PendingCallFlowLanguageEs:
+		return true
+	case PendingCallFlowLanguageFi:
+		return true
+	case PendingCallFlowLanguageFr:
+		return true
+	case PendingCallFlowLanguageGu:
+		return true
+	case PendingCallFlowLanguageHe:
+		return true
+	case PendingCallFlowLanguageHi:
+		return true
+	case PendingCallFlowLanguageHr:
+		return true
+	case PendingCallFlowLanguageHu:
+		return true
+	case PendingCallFlowLanguageId:
+		return true
+	case PendingCallFlowLanguageIt:
+		return true
+	case PendingCallFlowLanguageJa:
+		return true
+	case PendingCallFlowLanguageKn:
+		return true
+	case PendingCallFlowLanguageKo:
+		return true
+	case PendingCallFlowLanguageMr:
+		return true
+	case PendingCallFlowLanguageMs:
+		return true
+	case PendingCallFlowLanguageNl:
+		return true
+	case PendingCallFlowLanguageNo:
+		return true
+	case PendingCallFlowLanguagePl:
+		return true
+	case PendingCallFlowLanguagePt:
+		return true
+	case PendingCallFlowLanguageRo:
+		return true
+	case PendingCallFlowLanguageRu:
+		return true
+	case PendingCallFlowLanguageSk:
+		return true
+	case PendingCallFlowLanguageSv:
+		return true
+	case PendingCallFlowLanguageTa:
+		return true
+	case PendingCallFlowLanguageTe:
+		return true
+	case PendingCallFlowLanguageTh:
+		return true
+	case PendingCallFlowLanguageTl:
+		return true
+	case PendingCallFlowLanguageTr:
+		return true
+	case PendingCallFlowLanguageUk:
+		return true
+	case PendingCallFlowLanguageVi:
+		return true
+	case PendingCallFlowLanguageZh:
+		return true
+	default:
+		return false
+	}
+}
+
 // Defines values for PendingPurchaseState.
 const (
 	PendingPurchaseStateBought  PendingPurchaseState = "bought"
@@ -2387,127 +2516,127 @@ func (e VerificationResponseStep) Valid() bool {
 
 // Defines values for VoiceConfigLanguage.
 const (
-	VoiceConfigLanguageAr VoiceConfigLanguage = "ar"
-	VoiceConfigLanguageBg VoiceConfigLanguage = "bg"
-	VoiceConfigLanguageBn VoiceConfigLanguage = "bn"
-	VoiceConfigLanguageCs VoiceConfigLanguage = "cs"
-	VoiceConfigLanguageDa VoiceConfigLanguage = "da"
-	VoiceConfigLanguageDe VoiceConfigLanguage = "de"
-	VoiceConfigLanguageEl VoiceConfigLanguage = "el"
-	VoiceConfigLanguageEn VoiceConfigLanguage = "en"
-	VoiceConfigLanguageEs VoiceConfigLanguage = "es"
-	VoiceConfigLanguageFi VoiceConfigLanguage = "fi"
-	VoiceConfigLanguageFr VoiceConfigLanguage = "fr"
-	VoiceConfigLanguageGu VoiceConfigLanguage = "gu"
-	VoiceConfigLanguageHe VoiceConfigLanguage = "he"
-	VoiceConfigLanguageHi VoiceConfigLanguage = "hi"
-	VoiceConfigLanguageHr VoiceConfigLanguage = "hr"
-	VoiceConfigLanguageHu VoiceConfigLanguage = "hu"
-	VoiceConfigLanguageId VoiceConfigLanguage = "id"
-	VoiceConfigLanguageIt VoiceConfigLanguage = "it"
-	VoiceConfigLanguageJa VoiceConfigLanguage = "ja"
-	VoiceConfigLanguageKn VoiceConfigLanguage = "kn"
-	VoiceConfigLanguageKo VoiceConfigLanguage = "ko"
-	VoiceConfigLanguageMr VoiceConfigLanguage = "mr"
-	VoiceConfigLanguageMs VoiceConfigLanguage = "ms"
-	VoiceConfigLanguageNl VoiceConfigLanguage = "nl"
-	VoiceConfigLanguageNo VoiceConfigLanguage = "no"
-	VoiceConfigLanguagePl VoiceConfigLanguage = "pl"
-	VoiceConfigLanguagePt VoiceConfigLanguage = "pt"
-	VoiceConfigLanguageRo VoiceConfigLanguage = "ro"
-	VoiceConfigLanguageRu VoiceConfigLanguage = "ru"
-	VoiceConfigLanguageSk VoiceConfigLanguage = "sk"
-	VoiceConfigLanguageSv VoiceConfigLanguage = "sv"
-	VoiceConfigLanguageTa VoiceConfigLanguage = "ta"
-	VoiceConfigLanguageTe VoiceConfigLanguage = "te"
-	VoiceConfigLanguageTh VoiceConfigLanguage = "th"
-	VoiceConfigLanguageTl VoiceConfigLanguage = "tl"
-	VoiceConfigLanguageTr VoiceConfigLanguage = "tr"
-	VoiceConfigLanguageUk VoiceConfigLanguage = "uk"
-	VoiceConfigLanguageVi VoiceConfigLanguage = "vi"
-	VoiceConfigLanguageZh VoiceConfigLanguage = "zh"
+	Ar VoiceConfigLanguage = "ar"
+	Bg VoiceConfigLanguage = "bg"
+	Bn VoiceConfigLanguage = "bn"
+	Cs VoiceConfigLanguage = "cs"
+	Da VoiceConfigLanguage = "da"
+	De VoiceConfigLanguage = "de"
+	El VoiceConfigLanguage = "el"
+	En VoiceConfigLanguage = "en"
+	Es VoiceConfigLanguage = "es"
+	Fi VoiceConfigLanguage = "fi"
+	Fr VoiceConfigLanguage = "fr"
+	Gu VoiceConfigLanguage = "gu"
+	He VoiceConfigLanguage = "he"
+	Hi VoiceConfigLanguage = "hi"
+	Hr VoiceConfigLanguage = "hr"
+	Hu VoiceConfigLanguage = "hu"
+	Id VoiceConfigLanguage = "id"
+	It VoiceConfigLanguage = "it"
+	Ja VoiceConfigLanguage = "ja"
+	Kn VoiceConfigLanguage = "kn"
+	Ko VoiceConfigLanguage = "ko"
+	Mr VoiceConfigLanguage = "mr"
+	Ms VoiceConfigLanguage = "ms"
+	Nl VoiceConfigLanguage = "nl"
+	No VoiceConfigLanguage = "no"
+	Pl VoiceConfigLanguage = "pl"
+	Pt VoiceConfigLanguage = "pt"
+	Ro VoiceConfigLanguage = "ro"
+	Ru VoiceConfigLanguage = "ru"
+	Sk VoiceConfigLanguage = "sk"
+	Sv VoiceConfigLanguage = "sv"
+	Ta VoiceConfigLanguage = "ta"
+	Te VoiceConfigLanguage = "te"
+	Th VoiceConfigLanguage = "th"
+	Tl VoiceConfigLanguage = "tl"
+	Tr VoiceConfigLanguage = "tr"
+	Uk VoiceConfigLanguage = "uk"
+	Vi VoiceConfigLanguage = "vi"
+	Zh VoiceConfigLanguage = "zh"
 )
 
 // Valid indicates whether the value is a known member of the VoiceConfigLanguage enum.
 func (e VoiceConfigLanguage) Valid() bool {
 	switch e {
-	case VoiceConfigLanguageAr:
+	case Ar:
 		return true
-	case VoiceConfigLanguageBg:
+	case Bg:
 		return true
-	case VoiceConfigLanguageBn:
+	case Bn:
 		return true
-	case VoiceConfigLanguageCs:
+	case Cs:
 		return true
-	case VoiceConfigLanguageDa:
+	case Da:
 		return true
-	case VoiceConfigLanguageDe:
+	case De:
 		return true
-	case VoiceConfigLanguageEl:
+	case El:
 		return true
-	case VoiceConfigLanguageEn:
+	case En:
 		return true
-	case VoiceConfigLanguageEs:
+	case Es:
 		return true
-	case VoiceConfigLanguageFi:
+	case Fi:
 		return true
-	case VoiceConfigLanguageFr:
+	case Fr:
 		return true
-	case VoiceConfigLanguageGu:
+	case Gu:
 		return true
-	case VoiceConfigLanguageHe:
+	case He:
 		return true
-	case VoiceConfigLanguageHi:
+	case Hi:
 		return true
-	case VoiceConfigLanguageHr:
+	case Hr:
 		return true
-	case VoiceConfigLanguageHu:
+	case Hu:
 		return true
-	case VoiceConfigLanguageId:
+	case Id:
 		return true
-	case VoiceConfigLanguageIt:
+	case It:
 		return true
-	case VoiceConfigLanguageJa:
+	case Ja:
 		return true
-	case VoiceConfigLanguageKn:
+	case Kn:
 		return true
-	case VoiceConfigLanguageKo:
+	case Ko:
 		return true
-	case VoiceConfigLanguageMr:
+	case Mr:
 		return true
-	case VoiceConfigLanguageMs:
+	case Ms:
 		return true
-	case VoiceConfigLanguageNl:
+	case Nl:
 		return true
-	case VoiceConfigLanguageNo:
+	case No:
 		return true
-	case VoiceConfigLanguagePl:
+	case Pl:
 		return true
-	case VoiceConfigLanguagePt:
+	case Pt:
 		return true
-	case VoiceConfigLanguageRo:
+	case Ro:
 		return true
-	case VoiceConfigLanguageRu:
+	case Ru:
 		return true
-	case VoiceConfigLanguageSk:
+	case Sk:
 		return true
-	case VoiceConfigLanguageSv:
+	case Sv:
 		return true
-	case VoiceConfigLanguageTa:
+	case Ta:
 		return true
-	case VoiceConfigLanguageTe:
+	case Te:
 		return true
-	case VoiceConfigLanguageTh:
+	case Th:
 		return true
-	case VoiceConfigLanguageTl:
+	case Tl:
 		return true
-	case VoiceConfigLanguageTr:
+	case Tr:
 		return true
-	case VoiceConfigLanguageUk:
+	case Uk:
 		return true
-	case VoiceConfigLanguageVi:
+	case Vi:
 		return true
-	case VoiceConfigLanguageZh:
+	case Zh:
 		return true
 	default:
 		return false
@@ -5289,6 +5418,34 @@ type PaperworkItem struct {
 	Label string `json:"label"`
 }
 
+// PendingCallFlow The call flow saved for a number Hail buys later. It can be sent back
+// as `call_flow`, or to PUT /numbers/{number_id}/call-flow.
+type PendingCallFlow struct {
+	// Edges The arrows between steps.
+	Edges []FlowEdgeIn `json:"edges"`
+
+	// Language The language of the lines the flow speaks itself, such as the answer check.
+	Language *PendingCallFlowLanguage `json:"language,omitempty"`
+
+	// Layout Where the console draws each step. Hail does not read it.
+	Layout *map[string]interface{} `json:"layout,omitempty"`
+
+	// Nodes The steps of the flow.
+	Nodes []FlowNodeOut `json:"nodes"`
+
+	// RecordingEnabled Record the whole call, whatever each agent's own recording choice. The caller and each person who picks up hear a notice first.
+	RecordingEnabled *bool `json:"recording_enabled,omitempty"`
+
+	// ShowCallerNumber Show the caller's number on the phones that ring, not the Hail number. When the caller's number cannot be shown (a hidden caller, or the number's carrier does not pass it on), the phones show the Hail number.
+	ShowCallerNumber *bool `json:"show_caller_number,omitempty"`
+
+	// Version Always null: the flow gets a version once it is on the number.
+	Version *int `json:"version,omitempty"`
+}
+
+// PendingCallFlowLanguage The language of the lines the flow speaks itself, such as the answer check.
+type PendingCallFlowLanguage string
+
 // PendingPurchase A number Hail buys once its verification is approved.
 type PendingPurchase struct {
 	// AgreedCents Setup and first month as quoted: the most Hail pays. What credits pay is less when your plan includes a number.
@@ -5297,7 +5454,10 @@ type PendingPurchase struct {
 	// BuysAfter When no documents were sent for this number, Hail waits 24 hours for them: the earliest time `verification_id` buys it, once approved. A 'draft' one waits for a plan or credit first. It can take longer when another number uses that verification first. Null when there is no such wait, or it is over.
 	BuysAfter *time.Time `json:"buys_after,omitempty"`
 
-	// ConnectAgentId The agent Hail connects to the number once it is bought. Null when none was named, when that agent was deleted, and once Hail is done with both calls and texts: the agent answers them, the number was routed or released first, or calls were still not set up a week after the purchase. The number shows the agents it has.
+	// CallFlow The call flow Hail puts on the number once it is bought, in the shape PUT /numbers/{number_id}/call-flow takes. An agent that was deleted or a person who left the workspace is left out, and no longer rings or answers. Null when none was saved, when nobody in it is left, and once Hail is done with calls: the flow is on the number, calls were routed or the number released first, or they were still not set up a week after the purchase. GET /numbers/{number_id}/call-flow shows the flow the number has.
+	CallFlow *PendingCallFlow `json:"call_flow,omitempty"`
+
+	// ConnectAgentId The agent Hail connects to the number once it is bought: to its calls and texts, or to its texts only with a `call_flow`. Null when none was named, when that agent was deleted, and once Hail is done with what it answers: the agent answers it, the number was routed or released first, or calls were still not set up a week after the purchase. The number shows the agents it has.
 	ConnectAgentId *openapi_types.UUID `json:"connect_agent_id,omitempty"`
 
 	// CountryCode ISO 3166-1 alpha-2 country of the number.
@@ -5330,7 +5490,7 @@ type PendingPurchase struct {
 	// State 'waiting' for approval (or for credits), 'bought' (see `number_id`), or 'stopped' (see `stopped_reason`).
 	State PendingPurchaseState `json:"state"`
 
-	// StoppedReason Why Hail stopped: 'unavailable' (no number of that kind at that price), 'credits' (credits stayed short), 'expired' (no verification can buy it any more: none was filed, or one was refused and not sent again), 'owned' (the workspace got the number another way; a purchase that names an agent is 'bought' then), 'failed' (the carrier did not complete the order).
+	// StoppedReason Why Hail stopped: 'unavailable' (no number of that kind at that price), 'credits' (credits stayed short), 'expired' (no verification can buy it any more: none was filed, or one was refused and not sent again), 'owned' (the workspace got the number another way; a purchase with `connect_agent_id` or `call_flow` is 'bought' then), 'failed' (the carrier did not complete the order).
 	StoppedReason *PendingPurchaseStoppedReason `json:"stopped_reason,omitempty"`
 
 	// SubjectType Whose approved verification buys it: 'person' or 'business'.
@@ -5346,7 +5506,7 @@ type PendingPurchase struct {
 // PendingPurchaseState 'waiting' for approval (or for credits), 'bought' (see `number_id`), or 'stopped' (see `stopped_reason`).
 type PendingPurchaseState string
 
-// PendingPurchaseStoppedReason Why Hail stopped: 'unavailable' (no number of that kind at that price), 'credits' (credits stayed short), 'expired' (no verification can buy it any more: none was filed, or one was refused and not sent again), 'owned' (the workspace got the number another way; a purchase that names an agent is 'bought' then), 'failed' (the carrier did not complete the order).
+// PendingPurchaseStoppedReason Why Hail stopped: 'unavailable' (no number of that kind at that price), 'credits' (credits stayed short), 'expired' (no verification can buy it any more: none was filed, or one was refused and not sent again), 'owned' (the workspace got the number another way; a purchase with `connect_agent_id` or `call_flow` is 'bought' then), 'failed' (the carrier did not complete the order).
 type PendingPurchaseStoppedReason string
 
 // PendingPurchaseSubjectType Whose approved verification buys it: 'person' or 'business'.
@@ -5354,7 +5514,10 @@ type PendingPurchaseSubjectType string
 
 // PendingPurchaseCreate defines model for PendingPurchaseCreate.
 type PendingPurchaseCreate struct {
-	// ConnectAgentId The agent that answers the number once Hail buys it: its calls and its texts, whichever the number has. Both turn on for the agent. Asking again for the same waiting number with another agent changes it, null removes it, and leaving it out keeps the saved one. A stopped purchase you ask for again starts with no agent unless you name one. The setup saved at signup never goes on this number. If you buy the number yourself first, the purchase ends as bought and the agent goes on that number.
+	// CallFlow What happens when someone calls the number once Hail buys it, as in PUT /numbers/{number_id}/call-flow: an agent answers, a person's phone rings, or both. Its `version` is not used. Without `connect_agent_id`, the number's texts get no agent. Asking again with another flow changes it, null removes it, and leaving it out keeps the saved one. As with `connect_agent_id`, a stopped purchase you ask for again starts with none, the setup saved at signup never goes on this number, and the flow goes on the number if you buy it yourself first.
+	CallFlow *FlowIn `json:"call_flow,omitempty"`
+
+	// ConnectAgentId The agent that answers the number once Hail buys it: its calls and its texts, whichever the number has. With `call_flow`, that takes the calls and this agent answers the texts. What the agent answers turns on for it. Asking again for the same waiting number with another agent changes it, null removes it, and leaving it out keeps the saved one. A stopped purchase you ask for again starts with no agent unless you name one. The setup saved at signup never goes on this number. If you buy the number yourself first, the purchase ends as bought and the agent goes on that number.
 	ConnectAgentId *openapi_types.UUID `json:"connect_agent_id,omitempty"`
 
 	// ExpectedTotalCents The setup plus first month you agreed to. When it differs from the quoted price, the request is a 409 and sets up nothing. A purchase of this number that waits already is checked at its own price, and keeps waiting.
@@ -5374,6 +5537,16 @@ type PendingPurchaseCreateSubjectType string
 type PendingPurchaseList struct {
 	// Items The waiting purchases first, then the bought and stopped ones, each newest first.
 	Items []PendingPurchase `json:"items"`
+}
+
+// PendingPurchaseUpdate Who answers a number Hail buys once its verification is approved. Only
+// the fields you send change.
+type PendingPurchaseUpdate struct {
+	// CallFlow What happens when someone calls the number, as in PUT /numbers/{number_id}/call-flow. Its `version` is not used. Null removes it, and leaving it out keeps the saved one.
+	CallFlow *FlowIn `json:"call_flow,omitempty"`
+
+	// ConnectAgentId The agent that answers the number's calls and texts, or its texts only while a `call_flow` is saved. Null removes it, and leaving it out keeps the saved one.
+	ConnectAgentId *openapi_types.UUID `json:"connect_agent_id,omitempty"`
 }
 
 // PhoneCheckConfirm defines model for PhoneCheckConfirm.
@@ -7213,6 +7386,11 @@ type CancelPendingPurchaseV1NumbersPendingPurchasesPurchaseIdDeleteParams struct
 	Authorization *string `json:"authorization,omitempty"`
 }
 
+// UpdatePendingPurchaseV1NumbersPendingPurchasesPurchaseIdPatchParams defines parameters for UpdatePendingPurchaseV1NumbersPendingPurchasesPurchaseIdPatch.
+type UpdatePendingPurchaseV1NumbersPendingPurchasesPurchaseIdPatchParams struct {
+	Authorization *string `json:"authorization,omitempty"`
+}
+
 // FindNumberPlacesV1NumbersPlacesGetParams defines parameters for FindNumberPlacesV1NumbersPlacesGet.
 type FindNumberPlacesV1NumbersPlacesGetParams struct {
 	// CountryCode ISO alpha-2 country code, such as US. Case-insensitive.
@@ -7701,6 +7879,9 @@ type AcquireNumberV1NumbersPostJSONRequestBody = NumberAcquireRequest
 
 // CreatePendingPurchaseV1NumbersPendingPurchasesPostJSONRequestBody defines body for CreatePendingPurchaseV1NumbersPendingPurchasesPost for application/json ContentType.
 type CreatePendingPurchaseV1NumbersPendingPurchasesPostJSONRequestBody = PendingPurchaseCreate
+
+// UpdatePendingPurchaseV1NumbersPendingPurchasesPurchaseIdPatchJSONRequestBody defines body for UpdatePendingPurchaseV1NumbersPendingPurchasesPurchaseIdPatch for application/json ContentType.
+type UpdatePendingPurchaseV1NumbersPendingPurchasesPurchaseIdPatchJSONRequestBody = PendingPurchaseUpdate
 
 // QuoteNumbersV1NumbersQuotesPostJSONRequestBody defines body for QuoteNumbersV1NumbersQuotesPost for application/json ContentType.
 type QuoteNumbersV1NumbersQuotesPostJSONRequestBody = NumberQuoteRequest
@@ -8397,6 +8578,11 @@ type ClientInterface interface {
 
 	// CancelPendingPurchaseV1NumbersPendingPurchasesPurchaseIdDelete request
 	CancelPendingPurchaseV1NumbersPendingPurchasesPurchaseIdDelete(ctx context.Context, purchaseId openapi_types.UUID, params *CancelPendingPurchaseV1NumbersPendingPurchasesPurchaseIdDeleteParams, reqEditors ...RequestEditorFn) (*http.Response, error)
+
+	// UpdatePendingPurchaseV1NumbersPendingPurchasesPurchaseIdPatchWithBody request with any body
+	UpdatePendingPurchaseV1NumbersPendingPurchasesPurchaseIdPatchWithBody(ctx context.Context, purchaseId openapi_types.UUID, params *UpdatePendingPurchaseV1NumbersPendingPurchasesPurchaseIdPatchParams, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error)
+
+	UpdatePendingPurchaseV1NumbersPendingPurchasesPurchaseIdPatch(ctx context.Context, purchaseId openapi_types.UUID, params *UpdatePendingPurchaseV1NumbersPendingPurchasesPurchaseIdPatchParams, body UpdatePendingPurchaseV1NumbersPendingPurchasesPurchaseIdPatchJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error)
 
 	// FindNumberPlacesV1NumbersPlacesGet request
 	FindNumberPlacesV1NumbersPlacesGet(ctx context.Context, params *FindNumberPlacesV1NumbersPlacesGetParams, reqEditors ...RequestEditorFn) (*http.Response, error)
@@ -9750,6 +9936,30 @@ func (c *Client) CreatePendingPurchaseV1NumbersPendingPurchasesPost(ctx context.
 
 func (c *Client) CancelPendingPurchaseV1NumbersPendingPurchasesPurchaseIdDelete(ctx context.Context, purchaseId openapi_types.UUID, params *CancelPendingPurchaseV1NumbersPendingPurchasesPurchaseIdDeleteParams, reqEditors ...RequestEditorFn) (*http.Response, error) {
 	req, err := NewCancelPendingPurchaseV1NumbersPendingPurchasesPurchaseIdDeleteRequest(c.Server, purchaseId, params)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
+func (c *Client) UpdatePendingPurchaseV1NumbersPendingPurchasesPurchaseIdPatchWithBody(ctx context.Context, purchaseId openapi_types.UUID, params *UpdatePendingPurchaseV1NumbersPendingPurchasesPurchaseIdPatchParams, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewUpdatePendingPurchaseV1NumbersPendingPurchasesPurchaseIdPatchRequestWithBody(c.Server, purchaseId, params, contentType, body)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
+func (c *Client) UpdatePendingPurchaseV1NumbersPendingPurchasesPurchaseIdPatch(ctx context.Context, purchaseId openapi_types.UUID, params *UpdatePendingPurchaseV1NumbersPendingPurchasesPurchaseIdPatchParams, body UpdatePendingPurchaseV1NumbersPendingPurchasesPurchaseIdPatchJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewUpdatePendingPurchaseV1NumbersPendingPurchasesPurchaseIdPatchRequest(c.Server, purchaseId, params, body)
 	if err != nil {
 		return nil, err
 	}
@@ -15094,6 +15304,68 @@ func NewCancelPendingPurchaseV1NumbersPendingPurchasesPurchaseIdDeleteRequest(se
 	return req, nil
 }
 
+// NewUpdatePendingPurchaseV1NumbersPendingPurchasesPurchaseIdPatchRequest calls the generic UpdatePendingPurchaseV1NumbersPendingPurchasesPurchaseIdPatch builder with application/json body
+func NewUpdatePendingPurchaseV1NumbersPendingPurchasesPurchaseIdPatchRequest(server string, purchaseId openapi_types.UUID, params *UpdatePendingPurchaseV1NumbersPendingPurchasesPurchaseIdPatchParams, body UpdatePendingPurchaseV1NumbersPendingPurchasesPurchaseIdPatchJSONRequestBody) (*http.Request, error) {
+	var bodyReader io.Reader
+	buf, err := json.Marshal(body)
+	if err != nil {
+		return nil, err
+	}
+	bodyReader = bytes.NewReader(buf)
+	return NewUpdatePendingPurchaseV1NumbersPendingPurchasesPurchaseIdPatchRequestWithBody(server, purchaseId, params, "application/json", bodyReader)
+}
+
+// NewUpdatePendingPurchaseV1NumbersPendingPurchasesPurchaseIdPatchRequestWithBody generates requests for UpdatePendingPurchaseV1NumbersPendingPurchasesPurchaseIdPatch with any type of body
+func NewUpdatePendingPurchaseV1NumbersPendingPurchasesPurchaseIdPatchRequestWithBody(server string, purchaseId openapi_types.UUID, params *UpdatePendingPurchaseV1NumbersPendingPurchasesPurchaseIdPatchParams, contentType string, body io.Reader) (*http.Request, error) {
+	var err error
+
+	var pathParam0 string
+
+	pathParam0, err = runtime.StyleParamWithOptions("simple", false, "purchase_id", purchaseId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationPath, Type: "string", Format: "uuid"})
+	if err != nil {
+		return nil, err
+	}
+
+	serverURL, err := url.Parse(server)
+	if err != nil {
+		return nil, err
+	}
+
+	operationPath := fmt.Sprintf("/v1/numbers/pending-purchases/%s", pathParam0)
+	if operationPath[0] == '/' {
+		operationPath = "." + operationPath
+	}
+
+	queryURL, err := serverURL.Parse(operationPath)
+	if err != nil {
+		return nil, err
+	}
+
+	req, err := http.NewRequest("PATCH", queryURL.String(), body)
+	if err != nil {
+		return nil, err
+	}
+
+	req.Header.Add("Content-Type", contentType)
+
+	if params != nil {
+
+		if params.Authorization != nil {
+			var headerParam0 string
+
+			headerParam0, err = runtime.StyleParamWithOptions("simple", false, "authorization", *params.Authorization, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return nil, err
+			}
+
+			req.Header.Set("authorization", headerParam0)
+		}
+
+	}
+
+	return req, nil
+}
+
 // NewFindNumberPlacesV1NumbersPlacesGetRequest generates requests for FindNumberPlacesV1NumbersPlacesGet
 func NewFindNumberPlacesV1NumbersPlacesGetRequest(server string, params *FindNumberPlacesV1NumbersPlacesGetParams) (*http.Request, error) {
 	var err error
@@ -19568,6 +19840,11 @@ type ClientWithResponsesInterface interface {
 	// CancelPendingPurchaseV1NumbersPendingPurchasesPurchaseIdDeleteWithResponse request
 	CancelPendingPurchaseV1NumbersPendingPurchasesPurchaseIdDeleteWithResponse(ctx context.Context, purchaseId openapi_types.UUID, params *CancelPendingPurchaseV1NumbersPendingPurchasesPurchaseIdDeleteParams, reqEditors ...RequestEditorFn) (*CancelPendingPurchaseV1NumbersPendingPurchasesPurchaseIdDeleteResponse, error)
 
+	// UpdatePendingPurchaseV1NumbersPendingPurchasesPurchaseIdPatchWithBodyWithResponse request with any body
+	UpdatePendingPurchaseV1NumbersPendingPurchasesPurchaseIdPatchWithBodyWithResponse(ctx context.Context, purchaseId openapi_types.UUID, params *UpdatePendingPurchaseV1NumbersPendingPurchasesPurchaseIdPatchParams, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*UpdatePendingPurchaseV1NumbersPendingPurchasesPurchaseIdPatchResponse, error)
+
+	UpdatePendingPurchaseV1NumbersPendingPurchasesPurchaseIdPatchWithResponse(ctx context.Context, purchaseId openapi_types.UUID, params *UpdatePendingPurchaseV1NumbersPendingPurchasesPurchaseIdPatchParams, body UpdatePendingPurchaseV1NumbersPendingPurchasesPurchaseIdPatchJSONRequestBody, reqEditors ...RequestEditorFn) (*UpdatePendingPurchaseV1NumbersPendingPurchasesPurchaseIdPatchResponse, error)
+
 	// FindNumberPlacesV1NumbersPlacesGetWithResponse request
 	FindNumberPlacesV1NumbersPlacesGetWithResponse(ctx context.Context, params *FindNumberPlacesV1NumbersPlacesGetParams, reqEditors ...RequestEditorFn) (*FindNumberPlacesV1NumbersPlacesGetResponse, error)
 
@@ -21423,6 +21700,28 @@ func (r CancelPendingPurchaseV1NumbersPendingPurchasesPurchaseIdDeleteResponse) 
 
 // StatusCode returns HTTPResponse.StatusCode
 func (r CancelPendingPurchaseV1NumbersPendingPurchasesPurchaseIdDeleteResponse) StatusCode() int {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.StatusCode
+	}
+	return 0
+}
+
+type UpdatePendingPurchaseV1NumbersPendingPurchasesPurchaseIdPatchResponse struct {
+	Body         []byte
+	HTTPResponse *http.Response
+	JSON200      *PendingPurchase
+}
+
+// Status returns HTTPResponse.Status
+func (r UpdatePendingPurchaseV1NumbersPendingPurchasesPurchaseIdPatchResponse) Status() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Status
+	}
+	return http.StatusText(0)
+}
+
+// StatusCode returns HTTPResponse.StatusCode
+func (r UpdatePendingPurchaseV1NumbersPendingPurchasesPurchaseIdPatchResponse) StatusCode() int {
 	if r.HTTPResponse != nil {
 		return r.HTTPResponse.StatusCode
 	}
@@ -23878,6 +24177,23 @@ func (c *ClientWithResponses) CancelPendingPurchaseV1NumbersPendingPurchasesPurc
 		return nil, err
 	}
 	return ParseCancelPendingPurchaseV1NumbersPendingPurchasesPurchaseIdDeleteResponse(rsp)
+}
+
+// UpdatePendingPurchaseV1NumbersPendingPurchasesPurchaseIdPatchWithBodyWithResponse request with arbitrary body returning *UpdatePendingPurchaseV1NumbersPendingPurchasesPurchaseIdPatchResponse
+func (c *ClientWithResponses) UpdatePendingPurchaseV1NumbersPendingPurchasesPurchaseIdPatchWithBodyWithResponse(ctx context.Context, purchaseId openapi_types.UUID, params *UpdatePendingPurchaseV1NumbersPendingPurchasesPurchaseIdPatchParams, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*UpdatePendingPurchaseV1NumbersPendingPurchasesPurchaseIdPatchResponse, error) {
+	rsp, err := c.UpdatePendingPurchaseV1NumbersPendingPurchasesPurchaseIdPatchWithBody(ctx, purchaseId, params, contentType, body, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParseUpdatePendingPurchaseV1NumbersPendingPurchasesPurchaseIdPatchResponse(rsp)
+}
+
+func (c *ClientWithResponses) UpdatePendingPurchaseV1NumbersPendingPurchasesPurchaseIdPatchWithResponse(ctx context.Context, purchaseId openapi_types.UUID, params *UpdatePendingPurchaseV1NumbersPendingPurchasesPurchaseIdPatchParams, body UpdatePendingPurchaseV1NumbersPendingPurchasesPurchaseIdPatchJSONRequestBody, reqEditors ...RequestEditorFn) (*UpdatePendingPurchaseV1NumbersPendingPurchasesPurchaseIdPatchResponse, error) {
+	rsp, err := c.UpdatePendingPurchaseV1NumbersPendingPurchasesPurchaseIdPatch(ctx, purchaseId, params, body, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParseUpdatePendingPurchaseV1NumbersPendingPurchasesPurchaseIdPatchResponse(rsp)
 }
 
 // FindNumberPlacesV1NumbersPlacesGetWithResponse request returning *FindNumberPlacesV1NumbersPlacesGetResponse
@@ -26908,6 +27224,32 @@ func ParseCancelPendingPurchaseV1NumbersPendingPurchasesPurchaseIdDeleteResponse
 			return nil, err
 		}
 		response.JSON422 = &dest
+
+	}
+
+	return response, nil
+}
+
+// ParseUpdatePendingPurchaseV1NumbersPendingPurchasesPurchaseIdPatchResponse parses an HTTP response from a UpdatePendingPurchaseV1NumbersPendingPurchasesPurchaseIdPatchWithResponse call
+func ParseUpdatePendingPurchaseV1NumbersPendingPurchasesPurchaseIdPatchResponse(rsp *http.Response) (*UpdatePendingPurchaseV1NumbersPendingPurchasesPurchaseIdPatchResponse, error) {
+	bodyBytes, err := io.ReadAll(rsp.Body)
+	defer func() { _ = rsp.Body.Close() }()
+	if err != nil {
+		return nil, err
+	}
+
+	response := &UpdatePendingPurchaseV1NumbersPendingPurchasesPurchaseIdPatchResponse{
+		Body:         bodyBytes,
+		HTTPResponse: rsp,
+	}
+
+	switch {
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 200:
+		var dest PendingPurchase
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON200 = &dest
 
 	}
 

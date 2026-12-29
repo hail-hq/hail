@@ -299,7 +299,7 @@ async def finish_order(
             logger.exception("setup anchor for number %s failed", number_id)
             await db.refresh(number)
     if not failed and not await org_is_closed(db, number.organization_id):
-        # The agent named for this number goes on it, else the setup chosen
+        # The agent or call flow named for this number goes on it, else the setup chosen
         # at onboarding when this is the workspace's first new number, before
         # the email says the number is ready. Neither fails the order; the
         # background pass retries them. Read first: a rollback expires the row.
@@ -1472,7 +1472,7 @@ async def purge_expired_quotes() -> int:
                     & NumberOffer.number_id.is_(None)
                 ),
                 # A bought one stays while its order is pending, while its
-                # agent is not on the number yet, or while the workspace's
+                # agent or call flow is not on the number yet, or while the workspace's
                 # onboarding setup waits: the setup finds that number
                 # through it (hailhq.api.number_setup).
                 ~(
@@ -1481,6 +1481,7 @@ async def purge_expired_quotes() -> int:
                     & NumberOffer.number_id.is_not(None)
                     & (
                         NumberOffer.buy_connect_agent_id.is_not(None)
+                        | NumberOffer.buy_call_flow.is_not(None)
                         | exists().where(
                             PhoneNumber.id == NumberOffer.number_id,
                             PhoneNumber.provisioning_state == "pending",

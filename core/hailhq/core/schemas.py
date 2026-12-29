@@ -1107,86 +1107,6 @@ class PhoneCheckListResponse(BaseModel):
     )
 
 
-class PendingPurchaseCreate(BaseModel):
-    model_config = ConfigDict(extra="forbid")
-    quote_id: UUID = Field(
-        description="The quote of the number to buy, from POST /numbers/quotes. It may have expired."
-    )
-    subject_type: Literal["person", "business"] = Field(
-        description="Who registers the number: 'person' (you) or 'business' (your company). Hail buys it once a verification of this subject is approved; with none sent for this number, an approval you already have buys it after 24 hours."
-    )
-    expected_total_cents: int | None = Field(
-        default=None,
-        ge=0,
-        description="The setup plus first month you agreed to. When it differs from the quoted price, the request is a 409 and sets up nothing. A purchase of this number that waits already is checked at its own price, and keeps waiting.",
-    )
-    connect_agent_id: UUID | None = Field(
-        default=None,
-        description="The agent that answers the number once Hail buys it: its calls and its texts, whichever the number has. Both turn on for the agent. Asking again for the same waiting number with another agent changes it, null removes it, and leaving it out keeps the saved one. A stopped purchase you ask for again starts with no agent unless you name one. The setup saved at signup never goes on this number. If you buy the number yourself first, the purchase ends as bought and the agent goes on that number.",
-    )
-
-
-class PendingPurchase(BaseModel):
-    """A number Hail buys once its verification is approved."""
-
-    model_config = ConfigDict(from_attributes=True)
-    id: UUID = Field(description="The purchase's id: the quote_id it was made from.")
-    e164: str | None = Field(
-        description="The number picked. When it is gone by approval, Hail buys the closest one of the same type at no more than `agreed_cents`."
-    )
-    country_code: str = Field(description="ISO 3166-1 alpha-2 country of the number.")
-    number_type: str = Field(
-        description="The number type: local, mobile, toll_free or national."
-    )
-    locality: str | None = Field(default=None, description="The number's place.")
-    region: str | None = Field(default=None, description="The number's region.")
-    subject_type: Literal["person", "business"] = Field(
-        description="Whose approved verification buys it: 'person' or 'business'."
-    )
-    agreed_cents: int = Field(
-        description="Setup and first month as quoted: the most Hail pays. What credits pay is less when your plan includes a number."
-    )
-    state: Literal["waiting", "bought", "stopped"] = Field(
-        description="'waiting' for approval (or for credits), 'bought' (see `number_id`), or 'stopped' (see `stopped_reason`)."
-    )
-    stopped_reason: (
-        Literal["unavailable", "credits", "expired", "owned", "failed"] | None
-    ) = Field(
-        default=None,
-        description="Why Hail stopped: 'unavailable' (no number of that kind at that price), 'credits' (credits stayed short), 'expired' (no verification can buy it any more: none was filed, or one was refused and not sent again), 'owned' (the workspace got the number another way; a purchase that names an agent is 'bought' then), 'failed' (the carrier did not complete the order).",
-    )
-    number_id: UUID | None = Field(
-        default=None, description="The number bought, once bought."
-    )
-    set_aside_cents: int = Field(
-        default=0,
-        description="Credits already set aside for it while its verification is checked. They pay for it on approval.",
-    )
-    verification_id: UUID | None = Field(
-        default=None,
-        description="The verification Hail buys it with, while it waits: see it with GET /verifications/{id}. It can be one sent for another number of yours: Hail then buys that number first, and this one after it. When none can buy it and one sent for this number was rejected and can be sent again, that one. It needs documents when this is null or `verification_state` is 'rejected'. Also null once it is bought or stopped.",
-    )
-    verification_state: str | None = Field(
-        default=None,
-        description="The state of `verification_id`: 'draft' (saved on hold until your plan or credit covers it), 'awaiting_review', 'submitting', 'submitted', 'approved' or 'rejected'. Null when `verification_id` is.",
-    )
-    buys_after: datetime | None = Field(
-        default=None,
-        description="When no documents were sent for this number, Hail waits 24 hours for them: the earliest time `verification_id` buys it, once approved. A 'draft' one waits for a plan or credit first. It can take longer when another number uses that verification first. Null when there is no such wait, or it is over.",
-    )
-    connect_agent_id: UUID | None = Field(
-        default=None,
-        description="The agent Hail connects to the number once it is bought. Null when none was named, when that agent was deleted, and once Hail is done with both calls and texts: the agent answers them, the number was routed or released first, or calls were still not set up a week after the purchase. The number shows the agents it has.",
-    )
-    created_at: datetime = Field(description="When the purchase was asked for.")
-
-
-class PendingPurchaseList(BaseModel):
-    items: list[PendingPurchase] = Field(
-        description="The waiting purchases first, then the bought and stopped ones, each newest first."
-    )
-
-
 class NumberAcquireRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
     quote_id: UUID = Field(
@@ -6090,6 +6010,120 @@ class FlowOut(FlowIn):
     nodes: list[FlowNodeOut] = Field(description="The steps of the flow.")
     version: int = Field(
         description="The flow's version. Send it back with your next save."
+    )
+
+
+class PendingPurchaseCreate(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    quote_id: UUID = Field(
+        description="The quote of the number to buy, from POST /numbers/quotes. It may have expired."
+    )
+    subject_type: Literal["person", "business"] = Field(
+        description="Who registers the number: 'person' (you) or 'business' (your company). Hail buys it once a verification of this subject is approved; with none sent for this number, an approval you already have buys it after 24 hours."
+    )
+    expected_total_cents: int | None = Field(
+        default=None,
+        ge=0,
+        description="The setup plus first month you agreed to. When it differs from the quoted price, the request is a 409 and sets up nothing. A purchase of this number that waits already is checked at its own price, and keeps waiting.",
+    )
+    connect_agent_id: UUID | None = Field(
+        default=None,
+        description="The agent that answers the number once Hail buys it: its calls and its texts, whichever the number has. With `call_flow`, that takes the calls and this agent answers the texts. What the agent answers turns on for it. Asking again for the same waiting number with another agent changes it, null removes it, and leaving it out keeps the saved one. A stopped purchase you ask for again starts with no agent unless you name one. The setup saved at signup never goes on this number. If you buy the number yourself first, the purchase ends as bought and the agent goes on that number.",
+    )
+    call_flow: FlowIn | None = Field(
+        default=None,
+        description="What happens when someone calls the number once Hail buys it, as in PUT /numbers/{number_id}/call-flow: an agent answers, a person's phone rings, or both. Its `version` is not used. Without `connect_agent_id`, the number's texts get no agent. Asking again with another flow changes it, null removes it, and leaving it out keeps the saved one. As with `connect_agent_id`, a stopped purchase you ask for again starts with none, the setup saved at signup never goes on this number, and the flow goes on the number if you buy it yourself first.",
+    )
+
+
+class PendingPurchaseUpdate(BaseModel):
+    """Who answers a number Hail buys once its verification is approved. Only
+    the fields you send change."""
+
+    model_config = ConfigDict(extra="forbid")
+    connect_agent_id: UUID | None = Field(
+        default=None,
+        description="The agent that answers the number's calls and texts, or its texts only while a `call_flow` is saved. Null removes it, and leaving it out keeps the saved one.",
+    )
+    call_flow: FlowIn | None = Field(
+        default=None,
+        description="What happens when someone calls the number, as in PUT /numbers/{number_id}/call-flow. Its `version` is not used. Null removes it, and leaving it out keeps the saved one.",
+    )
+
+
+class PendingCallFlow(FlowIn):
+    """The call flow saved for a number Hail buys later. It can be sent back
+    as `call_flow`, or to PUT /numbers/{number_id}/call-flow."""
+
+    nodes: list[FlowNodeOut] = Field(description="The steps of the flow.")
+    version: int | None = Field(
+        default=None,
+        description="Always null: the flow gets a version once it is on the number.",
+    )
+
+
+class PendingPurchase(BaseModel):
+    """A number Hail buys once its verification is approved."""
+
+    model_config = ConfigDict(from_attributes=True)
+    id: UUID = Field(description="The purchase's id: the quote_id it was made from.")
+    e164: str | None = Field(
+        description="The number picked. When it is gone by approval, Hail buys the closest one of the same type at no more than `agreed_cents`."
+    )
+    country_code: str = Field(description="ISO 3166-1 alpha-2 country of the number.")
+    number_type: str = Field(
+        description="The number type: local, mobile, toll_free or national."
+    )
+    locality: str | None = Field(default=None, description="The number's place.")
+    region: str | None = Field(default=None, description="The number's region.")
+    subject_type: Literal["person", "business"] = Field(
+        description="Whose approved verification buys it: 'person' or 'business'."
+    )
+    agreed_cents: int = Field(
+        description="Setup and first month as quoted: the most Hail pays. What credits pay is less when your plan includes a number."
+    )
+    state: Literal["waiting", "bought", "stopped"] = Field(
+        description="'waiting' for approval (or for credits), 'bought' (see `number_id`), or 'stopped' (see `stopped_reason`)."
+    )
+    stopped_reason: (
+        Literal["unavailable", "credits", "expired", "owned", "failed"] | None
+    ) = Field(
+        default=None,
+        description="Why Hail stopped: 'unavailable' (no number of that kind at that price), 'credits' (credits stayed short), 'expired' (no verification can buy it any more: none was filed, or one was refused and not sent again), 'owned' (the workspace got the number another way; a purchase with `connect_agent_id` or `call_flow` is 'bought' then), 'failed' (the carrier did not complete the order).",
+    )
+    number_id: UUID | None = Field(
+        default=None, description="The number bought, once bought."
+    )
+    set_aside_cents: int = Field(
+        default=0,
+        description="Credits already set aside for it while its verification is checked. They pay for it on approval.",
+    )
+    verification_id: UUID | None = Field(
+        default=None,
+        description="The verification Hail buys it with, while it waits: see it with GET /verifications/{id}. It can be one sent for another number of yours: Hail then buys that number first, and this one after it. When none can buy it and one sent for this number was rejected and can be sent again, that one. It needs documents when this is null or `verification_state` is 'rejected'. Also null once it is bought or stopped.",
+    )
+    verification_state: str | None = Field(
+        default=None,
+        description="The state of `verification_id`: 'draft' (saved on hold until your plan or credit covers it), 'awaiting_review', 'submitting', 'submitted', 'approved' or 'rejected'. Null when `verification_id` is.",
+    )
+    buys_after: datetime | None = Field(
+        default=None,
+        description="When no documents were sent for this number, Hail waits 24 hours for them: the earliest time `verification_id` buys it, once approved. A 'draft' one waits for a plan or credit first. It can take longer when another number uses that verification first. Null when there is no such wait, or it is over.",
+    )
+    connect_agent_id: UUID | None = Field(
+        default=None,
+        description="The agent Hail connects to the number once it is bought: to its calls and texts, or to its texts only with a `call_flow`. Null when none was named, when that agent was deleted, and once Hail is done with what it answers: the agent answers it, the number was routed or released first, or calls were still not set up a week after the purchase. The number shows the agents it has.",
+    )
+    call_flow: PendingCallFlow | None = Field(
+        default=None,
+        description="The call flow Hail puts on the number once it is bought, in the shape PUT /numbers/{number_id}/call-flow takes. An agent that was deleted or a person who left the workspace is left out, and no longer rings or answers. Null when none was saved, when nobody in it is left, and once Hail is done with calls: the flow is on the number, calls were routed or the number released first, or they were still not set up a week after the purchase. GET /numbers/{number_id}/call-flow shows the flow the number has.",
+    )
+    created_at: datetime = Field(description="When the purchase was asked for.")
+
+
+class PendingPurchaseList(BaseModel):
+    items: list[PendingPurchase] = Field(
+        description="The waiting purchases first, then the bought and stopped ones, each newest first."
     )
 
 

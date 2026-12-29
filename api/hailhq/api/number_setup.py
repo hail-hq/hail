@@ -18,20 +18,24 @@ no ``applied_number_id``) and never goes to a later number:
 
 Each step is checked as ``PUT /numbers/{id}/call-flow`` and
 ``PATCH /numbers/{id}`` check it, and like them it turns calls and texts on
-for the agents it connects. A call flow that no longer fits (its agent or a
-person is gone) is logged and dropped, and the rest of the setup goes on, so
-it never blocks the number or runs again. A number that cannot be registered
+for the agents it connects. A call flow loses the agents and people that left
+the workspace since it was saved (``fitting_flows``). One with nobody left, or
+that no longer fits, is logged and dropped, and the rest of the setup goes on,
+so it never blocks the number or runs again. A number that cannot be registered
 for inbound calls (a LiveKit or carrier error) leaves the setup waiting, up
 to a week after the purchase. A number that can take no part of it (an
 SMS-only number for a call flow) leaves it for the next one. Nothing here
 raises: a purchase never fails because of its setup.
 
-A purchase on approval can name an agent (``number_offers.buy_connect_agent_id``).
-Its number owes that agent each channel in ``buy_agent_owes`` until the agent
-has it, or the workspace routed that channel itself (``end_named_agent``).
-``connect_named_agent`` connects what is still owed and has no agent, on the
-same two paths: texts at once, calls again for up to a week when the
-registration fails. Such a purchase and its number are outside the setup
+A purchase on approval can name an agent (``number_offers.buy_connect_agent_id``),
+a call flow (``buy_call_flow``), or both: the flow then takes the calls and the
+agent the texts (``name_answer``). Its number owes each channel in
+``buy_agent_owes`` until the agent or the flow has it, or the workspace routed
+that channel itself (``end_named_agent``). ``connect_named_agent`` connects
+what is still owed and has nobody, on the same two paths: texts at once, calls
+again for up to a week when the registration fails. When nobody in the flow is
+left, the calls stay with nobody: the agent of the texts was not picked for
+them. Such a purchase and its number are outside the setup
 above, before and after it is bought: the setup never goes on that number, is
 never retired by it, and keeps waiting for its own. The same holds when the
 workspace buys the picked number itself: that ends the purchase as bought.
@@ -53,6 +57,7 @@ from hailhq.core.call_flows import (
     InboundNotConfigured,
     agent_flow,
     check_graph,
+    fitting_flows,
     refresh_registration,
     replace_flow,
     undo_registration_on_error,
@@ -76,7 +81,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 logger = logging.getLogger(__name__)
 
-# What the agent a purchase names can answer on its number.
+# What the agent or call flow a purchase names can answer on its number.
 CHANNELS = ("voice", "sms")
 
 
@@ -448,7 +453,7 @@ def _candidates(setup: OnboardingSetup, since: datetime | None = None):
     bought (not connected from a phone system, not a pool number), not
     released or failed, bought after onboarding began, able to take a part
     of it (``_serves``), and not the number of a purchase that names an
-    agent. The setup goes to the first one only."""
+    agent or a call flow. The setup goes to the first one only."""
     return (
         select(PhoneNumber)
         .where(
@@ -483,7 +488,8 @@ async def _first(db: AsyncSession, setup: OnboardingSetup) -> PhoneNumber | None
     is the first such number once bought (None until then: the setup waits
     for it while a verification may buy it, at most until it stops).
     Otherwise, or when that number cannot take the setup, the first of
-    ``_candidates``. A purchase that names an agent never counts."""
+    ``_candidates``. A purchase that names an agent or a call flow never
+    counts."""
     purchases = (
         await db.scalars(
             select(NumberOffer).where(
@@ -527,7 +533,8 @@ async def note_purchase_ended(db: AsyncSession, row: NumberOffer, at: datetime) 
     a setup that waited for it (asked since the setup began, ordered or with
     a verification that may buy it, and its number can take a part of the
     setup, as ``_first`` picks) counts numbers from then on. Another purchase
-    ending, also one that names an agent, moves no setup. The caller commits."""
+    ending, also one that names an agent or a call flow, moves no setup. The
+    caller commits."""
     if row.buy_when_approved_at is None or row.buy_agent_owes is not None:
         return
     if row.number_id is None and not await _may_be_bought(db, row):
@@ -587,36 +594,52 @@ def _active_since(number: PhoneNumber) -> datetime:
     return number.acquired_at or number.created_at
 
 
+def parse_flow(saved: dict) -> FlowIn | None:
+    """A call flow saved before its number was bought. None (logged) when it
+    is no flow any more."""
+    try:
+        return FlowIn.model_validate(saved)
+    except ValidationError as exc:
+        # The fields only: a value can name a person of the workspace.
+        fields = [".".join(map(str, e["loc"])) for e in exc.errors()]
+        logger.warning("saved call flow does not parse: %s", ", ".join(fields))
+        return None
+
+
 async def _flow_for(
-    db: AsyncSession, setup: OnboardingSetup, number: PhoneNumber
+    db: AsyncSession, saved: dict | None, number: PhoneNumber
 ) -> FlowIn | None:
-    """The setup's call flow when it can be saved on this number. None
-    (logged) when it cannot: the rest of the setup (the texts agent) goes on
-    without it."""
-    if setup.number_flow is None or "voice" not in number.capabilities:
+    """The call flow ``saved`` for this number before it was bought, without
+    the agents and people that left the workspace since. None (logged) when it
+    cannot be saved on the number: the texts agent goes on without it."""
+    if saved is None or "voice" not in number.capabilities:
         return None
     # Imported here: hailhq.api.routes.call_flows imports the numbers
     # routes, which import hailhq.api.number_orders, which imports this
     # module.
     from hailhq.api.routes.call_flows import flow_save_errors
 
-    try:
-        flow = FlowIn.model_validate(setup.number_flow)
-    except ValidationError:
+    flow = parse_flow(saved)
+    if flow is None:
+        return None
+    [flow] = await fitting_flows(db, number.organization_id, [flow])
+    if flow is None:
         logger.warning(
-            "onboarding setup of %s: its call flow does not parse",
-            setup.organization_id,
+            "saved call flow of %s: its agents and people are gone", number.id
         )
         return None
-    errors = check_graph(flow) + await flow_save_errors(db, number, flow)
+    # A person's phone that changed since is no reason to drop the flow: each
+    # ring checks it before it dials, as on a flow saved before the change.
+    errors = check_graph(flow) + [
+        e for e in await flow_save_errors(db, number, flow) if e.field != "targets"
+    ]
     if not errors:
         return flow
     # The kind of step only: a message can name a person of the workspace.
     kinds = {n.key: n.kind for n in flow.nodes}
     reasons = ", ".join(f"{kinds.get(e.key, 'flow')} step" for e in errors)
     logger.warning(
-        "onboarding setup of %s: call flow not saved on %s: %s",
-        setup.organization_id,
+        "saved call flow not put on %s: %s",
         number.id,
         reasons,
     )
@@ -725,7 +748,7 @@ async def _apply(
         # rows (finish_order goes on with the number).
         await db.commit()
         return False
-    flow = await _flow_for(db, setup, number) if with_flow else None
+    flow = await _flow_for(db, setup.number_flow, number) if with_flow else None
     texts_agent = await _texts_agent(db, setup, number)
     was_registered = number.inbound_registered_at is not None
     if flow is not None:
@@ -779,8 +802,28 @@ async def _apply(
     return True
 
 
+def name_answer(row: NumberOffer, fields: Mapping[str, object]) -> None:
+    """Save who answers the number of the waiting purchase on ``row``: the
+    ``connect_agent_id`` and the ``call_flow`` in ``fields``, None to remove
+    it. One not in ``fields`` stays. The caller holds the org lock and
+    commits."""
+    changed = set(fields)
+    if row.buy_call_flow is None and fields.get("call_flow") is None:
+        # No flow to remove. A purchase whose agent was deleted stays outside
+        # the onboarding setup.
+        changed.discard("call_flow")
+    if not changed:
+        return
+    agent_id = fields.get("connect_agent_id", row.buy_connect_agent_id)
+    flow = fields.get("call_flow", row.buy_call_flow)
+    owes = CHANNELS if agent_id else ("voice",) if flow else ()
+    row.buy_connect_agent_id = agent_id
+    row.buy_call_flow = flow
+    row.buy_agent_owes = list(owes) or None
+
+
 async def _named_purchase(db: AsyncSession, number: PhoneNumber) -> NumberOffer | None:
-    """The purchase on approval that named an agent for this number. One
+    """The purchase on approval that named who answers this number. One
     that still waits for the number ends here as bought when the workspace
     got it itself and it is active. The caller holds the org lock and
     commits."""
@@ -807,24 +850,27 @@ async def _named_purchase(db: AsyncSession, number: PhoneNumber) -> NumberOffer 
 
 
 def _settle(purchase: NumberOffer, number: PhoneNumber, *channels: str) -> None:
-    """The number owes the named agent these channels no more, nor one it
-    does not have. Nothing left: the agent's id goes."""
+    """The number owes the named agent or call flow these channels no more,
+    nor one it does not have. The flow goes with the calls, and the agent once
+    nothing is left for it."""
     left = [
         c
         for c in purchase.buy_agent_owes or []
         if c in number.capabilities and c not in channels
     ]
     purchase.buy_agent_owes = left
-    if not left:
+    if "sms" not in left and (not left or purchase.buy_call_flow is not None):
         purchase.buy_connect_agent_id = None
+    if "voice" not in left:
+        purchase.buy_call_flow = None
 
 
 async def end_named_agent(
     db: AsyncSession, number: PhoneNumber, *channels: str
 ) -> None:
     """The workspace routed these channels of the number itself, or gave the
-    number up: the agent its purchase named does not get them any more. The
-    caller holds the org lock and commits."""
+    number up: the agent or call flow its purchase named does not get them any
+    more. The caller holds the org lock and commits."""
     purchase = await _named_purchase(db, number)
     if purchase is not None:
         _settle(purchase, number, *channels)
@@ -843,10 +889,10 @@ def owes_texts():
 async def connect_named_agent(
     db: AsyncSession, number_id: UUID, lk: LiveKitClient | None = None
 ) -> None:
-    """Put the agent the number's purchase named on each channel the number
-    still owes it. Texts first, on their own: they need no registration.
-    Never raises; commits or rolls back its own work. After a failure the
-    session's rows are expired: refresh before reading them."""
+    """Put the agent and the call flow the number's purchase named on each
+    channel the number still owes them. Texts first, on their own: they need
+    no registration. Never raises; commits or rolls back its own work. After
+    a failure the session's rows are expired: refresh before reading them."""
     for channel in ("sms", "voice"):
         try:
             await _connect_channel(db, number_id, channel, lk)
@@ -876,7 +922,8 @@ async def _connect_channel(
     await db.refresh(number)
     purchase = await _named_purchase(db, number)
     agent_id = purchase.buy_connect_agent_id if purchase is not None else None
-    if agent_id is None or number.provisioning_state == "pending":
+    saved = purchase.buy_call_flow if purchase is not None else None
+    if (agent_id is None and saved is None) or number.provisioning_state == "pending":
         await db.commit()
         return
     if closed or number.provisioning_state != "active":
@@ -887,6 +934,8 @@ async def _connect_channel(
     _settle(purchase, number, channel)
     if channel == "sms":
         free = number.sms_agent_id is None
+        # Its agent was deleted, and the call flow is still owed.
+        owed = owed and agent_id is not None
     else:
         free = number.voice_agent_id is None and not await db.scalar(
             select(exists().where(CallFlow.phone_number_id == number.id))
@@ -895,9 +944,17 @@ async def _connect_channel(
         await db.commit()
         return
     was_registered = number.inbound_registered_at is not None
+    agents = [agent_id]
     if channel == "voice":
-        # As PATCH /numbers/{id} does for this agent.
-        await replace_flow(db, number, agent_flow(agent_id))
+        # Without a flow, as PATCH /numbers/{id} does for this agent.
+        flow = agent_flow(agent_id) if saved is None else None
+        if saved is not None:
+            flow = await _flow_for(db, saved, number)
+        if flow is None:
+            await db.commit()
+            return
+        await replace_flow(db, number, flow)
+        agents = [n.agent_id for n in flow.nodes if n.agent_id]
         lk = lk or await get_livekit_optional()
         await refresh_registration(db, lk, number)
     async with undo_registration_on_error(
@@ -909,7 +966,7 @@ async def _connect_channel(
             number.sms_agent_id = agent_id
         number.updated_at = datetime.now(timezone.utc)
         field = "voice_enabled" if channel == "voice" else "sms_enabled"
-        turned_on = await turn_on_channels(db, org, {field: [agent_id]})
+        turned_on = await turn_on_channels(db, org, {field: agents})
         await db.commit()
     await audit_turned_on_by_hail(org, turned_on)
     logger.info("named agent connected to %s (%s)", number_id, channel)
@@ -942,8 +999,8 @@ async def apply_waiting_setups(lk: LiveKitClient | None) -> None:
     """Background pass: each waiting setup goes to its workspace's first
     number (``_candidates``) once that number is active, or retires when
     that number was routed by hand. Then each number that still owes the
-    agent its purchase named gets it. Fresh session per workspace or number,
-    so one failure never stalls the others."""
+    agent or call flow its purchase named gets it. Fresh session per
+    workspace or number, so one failure never stalls the others."""
     async with session_scope() as db:
         setups = list(
             (
@@ -985,7 +1042,8 @@ async def apply_waiting_setups(lk: LiveKitClient | None) -> None:
                 select(PhoneNumber.id)
                 .join(NumberOffer, NumberOffer.number_id == PhoneNumber.id)
                 .where(
-                    NumberOffer.buy_connect_agent_id.is_not(None),
+                    NumberOffer.buy_connect_agent_id.is_not(None)
+                    | NumberOffer.buy_call_flow.is_not(None),
                     NumberOffer.buy_stopped_at.is_(None),
                     PhoneNumber.provisioning_state != "pending",
                 )

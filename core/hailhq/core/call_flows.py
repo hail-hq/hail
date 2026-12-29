@@ -7,7 +7,7 @@ commits.
 
 import logging
 from collections import Counter, defaultdict
-from collections.abc import AsyncIterator, Iterable
+from collections.abc import AsyncIterator, Iterable, Sequence
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from datetime import UTC, datetime
@@ -37,6 +37,7 @@ from hailhq.core.schemas import (
     FlowNodeIn,
     FlowNodeOut,
     FlowOut,
+    PendingCallFlow,
 )
 from sqlalchemy import ColumnElement, delete, select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -426,6 +427,67 @@ def check_graph(flow: FlowIn) -> list[FlowError]:
     return errs
 
 
+def flow_without_missing(
+    flow: FlowIn, agents: set[UUID], people: set[str]
+) -> FlowIn | None:
+    """The flow without the agents not in ``agents`` and the people not in
+    ``people`` (wire ids): for a flow saved before its number exists, which
+    they can leave meanwhile. A ring step keeps its other people. One with
+    nobody left goes, and the step after it on no answer takes its place. An
+    agent step goes with its agent, and a call that gets there ends, as on a
+    number's own flow. None when nothing that answers is left."""
+    nodes: dict[str, FlowNodeIn] = {}
+    gone: set[str] = set()
+    for node in flow.nodes:
+        if node.kind == "agent" and node.agent_id not in agents:
+            gone.add(node.key)
+        elif node.kind == "ring":
+            left = [t for t in node.targets if _wire_or_none(t) in people]
+            if left:
+                nodes[node.key] = node.model_copy(update={"targets": left})
+            else:
+                gone.add(node.key)
+        else:
+            nodes[node.key] = node
+    if not gone:
+        return flow.model_copy(update={"nodes": list(nodes.values())})
+    after = {e.from_key: e.to_key for e in flow.edges if e.kind == "no_answer"}
+
+    def lands(key: str) -> str | None:
+        seen: set[str] = set()
+        while key in gone and key not in seen:
+            seen.add(key)
+            key = after.get(key, "")
+        return key if key in nodes else None
+
+    edges = [
+        e.model_copy(update={"to_key": to})
+        for e in flow.edges
+        if e.from_key in nodes and (to := lands(e.to_key)) is not None
+    ]
+    # What nothing leads to any more goes too.
+    reached: set[str] = set()
+    todo = [n.key for n in flow.nodes if n.kind == "start"]
+    while todo:
+        key = todo.pop()
+        if key not in reached:
+            reached.add(key)
+            todo.extend(e.to_key for e in edges if e.from_key == key)
+    kept = [n for k, n in nodes.items() if k in reached]
+    if not any(n.kind in ("agent", "ring") for n in kept):
+        return None
+    return flow.model_copy(
+        update={"nodes": kept, "edges": [e for e in edges if e.from_key in reached]}
+    )
+
+
+def _wire_or_none(wire: str) -> str | None:
+    try:
+        return contact_wire_id(*parse_contact_id(wire))
+    except ValueError:
+        return None
+
+
 # ---------------------------------------------------------------------------
 # Storage and inbound registration.
 # ---------------------------------------------------------------------------
@@ -507,15 +569,27 @@ def _parse_target(key: str, wire: str) -> tuple[Literal["contact", "member"], UU
         raise FlowSaveError(key, BAD_TARGET_ID, "targets") from exc
 
 
+async def check_flow_ids(db: AsyncSession, org_id: UUID, flow: FlowIn) -> None:
+    """What :func:`replace_flow` checks before it writes, for a flow whose
+    number does not exist yet. Raises :class:`FlowSaveError`."""
+    await _check_flow_ids(db, org_id, flow, _parsed_targets(flow))
+
+
+def _parsed_targets(
+    flow: FlowIn,
+) -> dict[str, list[tuple[Literal["contact", "member"], UUID]]]:
+    return {n.key: [_parse_target(n.key, w) for w in n.targets] for n in flow.nodes}
+
+
 async def _check_flow_ids(
     db: AsyncSession,
-    number: PhoneNumber,
+    org_id: UUID | None,
     flow: FlowIn,
     targets: dict[str, list[tuple[Literal["contact", "member"], UUID]]],
 ) -> None:
     """Refuse duplicate step names, a person listed twice on one ring step,
-    edges to missing steps, and agents or people outside the number's
-    workspace. Writes nothing."""
+    edges to missing steps, and agents or people outside the workspace.
+    Writes nothing."""
     counts = Counter(n.key for n in flow.nodes)
     for key, count in counts.items():
         if count > 1:
@@ -529,19 +603,8 @@ async def _check_flow_ids(
             raise FlowSaveError(
                 e.from_key if e.from_key in counts else None, MISSING_STEP
             )
-    org_id = number.organization_id
     agent_ids = {n.agent_id for n in flow.nodes if n.agent_id is not None}
-    owned: set[UUID] = set()
-    if agent_ids and org_id is not None:
-        owned = set(
-            (
-                await db.execute(
-                    select(Agent.id).where(
-                        Agent.id.in_(agent_ids), Agent.organization_id == org_id
-                    )
-                )
-            ).scalars()
-        )
+    owned = await _owned_agents(db, org_id, agent_ids) if org_id is not None else set()
     for node in flow.nodes:
         if node.agent_id is not None and node.agent_id not in owned:
             raise FlowSaveError(node.key, FOREIGN_AGENT, "agent_id")
@@ -560,6 +623,79 @@ async def _check_flow_ids(
             raise FlowSaveError(node.key, FOREIGN_TARGET, "targets")
 
 
+async def _owned_agents(
+    db: AsyncSession, org_id: UUID, agent_ids: set[UUID]
+) -> set[UUID]:
+    if not agent_ids:
+        return set()
+    return set(
+        await db.scalars(
+            select(Agent.id).where(
+                Agent.id.in_(agent_ids), Agent.organization_id == org_id
+            )
+        )
+    )
+
+
+async def fitting_flows(
+    db: AsyncSession, org_id: UUID, flows: Sequence[FlowIn]
+) -> list[FlowIn | None]:
+    """Each flow saved before its number exists, without the agents and
+    people that left the workspace since (:func:`flow_without_missing`)."""
+    nodes = [n for flow in flows for n in flow.nodes]
+    agents = await _owned_agents(
+        db, org_id, {n.agent_id for n in nodes if n.agent_id is not None}
+    )
+    wires = [t for n in nodes for t in n.targets]
+    people = set(await resolve_people(db, org_id, wires)) if wires else set()
+    return [flow_without_missing(flow, agents, people) for flow in flows]
+
+
+async def pending_flows(
+    db: AsyncSession, org_id: UUID, flows: Sequence[FlowIn]
+) -> list[PendingCallFlow | None]:
+    """Each flow saved for a number Hail buys later, as :func:`load_flow`
+    shows a number's own: who is skipped until their phone is confirmed, and
+    which agent is paused."""
+    fitting = await fitting_flows(db, org_id, flows)
+    nodes = [n for flow in fitting if flow is not None for n in flow.nodes]
+    wires = [t for n in nodes for t in n.targets]
+    dialable = (
+        set(await dialable_targets(db, org_id, wires, extensions=False))
+        if wires
+        else set()
+    )
+    paused = await _paused_agents(
+        db, {n.agent_id for n in nodes if n.agent_id is not None}
+    )
+    return [
+        flow
+        and PendingCallFlow(
+            nodes=[
+                FlowNodeOut(
+                    **n.model_dump(),
+                    needs_targets=n.kind == "ring" and dialable.isdisjoint(n.targets),
+                    skipped_targets=[t for t in n.targets if t not in dialable],
+                    agent_paused=n.agent_id in paused,
+                )
+                for n in flow.nodes
+            ],
+            **flow.model_dump(exclude={"nodes"}),
+        )
+        for flow in fitting
+    ]
+
+
+async def _paused_agents(db: AsyncSession, agent_ids: set[UUID]) -> set[UUID]:
+    if not agent_ids:
+        return set()
+    return set(
+        await db.scalars(
+            select(Agent.id).where(Agent.id.in_(agent_ids), Agent.status == "paused")
+        )
+    )
+
+
 async def replace_flow(db: AsyncSession, number: PhoneNumber, flow: FlowIn) -> CallFlow:
     """Write ``flow`` as the number's whole flow: version 1 on create, +1 on
     each save. Also writes ``number.voice_agent_id``.
@@ -569,8 +705,8 @@ async def replace_flow(db: AsyncSession, number: PhoneNumber, flow: FlowIn) -> C
     :class:`FlowSaveError` on a duplicate step name, an edge to a missing
     step, a malformed target id, or an agent, contact or member outside the
     number's workspace."""
-    targets = {n.key: [_parse_target(n.key, w) for w in n.targets] for n in flow.nodes}
-    await _check_flow_ids(db, number, flow, targets)
+    targets = _parsed_targets(flow)
+    await _check_flow_ids(db, number.organization_id, flow, targets)
 
     row = (
         await db.execute(
@@ -717,19 +853,8 @@ async def load_flow(db: AsyncSession, number_id: UUID) -> FlowOut | None:
         .all()
     )
     keys = {n.id: n.key for n in nodes}
-    agent_ids = {n.agent_id for n in nodes if n.agent_id is not None}
-    paused = (
-        set(
-            (
-                await db.execute(
-                    select(Agent.id).where(
-                        Agent.id.in_(agent_ids), Agent.status == "paused"
-                    )
-                )
-            ).scalars()
-        )
-        if agent_ids
-        else set()
+    paused = await _paused_agents(
+        db, {n.agent_id for n in nodes if n.agent_id is not None}
     )
     edges = (
         (await db.execute(select(CallFlowEdge).where(CallFlowEdge.flow_id == row.id)))

@@ -1115,6 +1115,7 @@ async def create_pending_purchase(
     subject_type: str,
     confirm_total_cents: int,
     connect_agent_id: str | None = None,
+    call_flow: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     quote_id_ = _as_uuid(quote_id)
     if quote_id_ is None:
@@ -1130,6 +1131,7 @@ async def create_pending_purchase(
             subject_type=subject_type,
             expected_total_cents=confirm_total_cents,
             connect_agent_id=agent_id_,
+            call_flow=call_flow,
         )
     except ValidationError as exc:
         return {"error": _validation_error_message(exc)}
@@ -4036,7 +4038,18 @@ def register_tools(
             _d(
                 "Agent ID, from ``list_agents``: the agent that answers the "
                 "number's calls and texts once Hail buys it. Both turn on for "
-                "that agent. Asking again with another agent changes it."
+                "that agent. Asking again with another agent changes it. With "
+                "``call_flow``, this agent answers the texts only."
+            ),
+        ] = None,
+        call_flow: Annotated[
+            dict | None,
+            _d(
+                "What happens when someone calls the number once Hail buys it, "
+                "for a person's phone that rings first or alone: an object with "
+                "the ``nodes`` and ``edges`` of ``set_call_flow``, and its "
+                "``show_caller_number``, ``recording_enabled`` and ``language`` "
+                "if wanted. Asking again with another flow changes it."
             ),
         ] = None,
     ) -> dict[str, Any]:
@@ -4065,6 +4078,7 @@ def register_tools(
                     subject_type=subject_type,
                     confirm_total_cents=confirm_total_cents,
                     connect_agent_id=connect_agent_id,
+                    call_flow=call_flow,
                 )
         except RuntimeError as exc:
             return {"error": str(exc)}

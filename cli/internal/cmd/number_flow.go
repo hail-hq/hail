@@ -134,7 +134,7 @@ Other starting flows:
 		Args:    argsOrHelp(1, "<id>"),
 		PreRunE: requireMarkedFlags,
 		RunE: func(cmd *cobra.Command, args []string) error {
-			body, err := readFlowFile(cmd, f.file)
+			body, err := readFlowFile(cmd, "--file", f.file)
 			if err != nil {
 				return err
 			}
@@ -204,10 +204,10 @@ func runNumberFlowDelete(ctx context.Context, opts *Options, apiClient *client.C
 	return nil
 }
 
-// readFlowFile reads --file and checks it holds one JSON object. The bytes go
+// readFlowFile reads the file of flag and checks it holds one JSON object. The bytes go
 // to the API as they are: the API checks every field and names any unknown
 // one, and it drops the read-only fields a `flow get --json` file carries.
-func readFlowFile(cmd *cobra.Command, path string) ([]byte, error) {
+func readFlowFile(cmd *cobra.Command, flag, path string) ([]byte, error) {
 	var data []byte
 	var err error
 	if path == "-" {
@@ -216,11 +216,11 @@ func readFlowFile(cmd *cobra.Command, path string) ([]byte, error) {
 		data, err = os.ReadFile(path)
 	}
 	if err != nil {
-		return nil, fmt.Errorf("read --file: %w", err)
+		return nil, fmt.Errorf("read %s: %w", flag, err)
 	}
 	var obj map[string]any
 	if err := json.Unmarshal(data, &obj); err != nil || obj == nil {
-		return nil, fmt.Errorf("--file must hold one JSON object with nodes and edges")
+		return nil, fmt.Errorf("%s must hold one JSON object with nodes and edges", flag)
 	}
 	return data, nil
 }
@@ -275,6 +275,16 @@ func unusedFlowFile() string {
 // step key (and its field) for a flow rule, the field path for a shape error. apiError
 // prints only the messages, and a flow can break several rules at once.
 func flowRulesError(body []byte) error {
+	lines := errorLines(body)
+	if len(lines) == 0 {
+		return nil
+	}
+	return fmt.Errorf("flow not saved:\n%s", strings.Join(lines, "\n"))
+}
+
+// errorLines is one line per error of a 422, with where it is. A flow inside
+// another body ("call_flow") reads the same.
+func errorLines(body []byte) []string {
 	var v struct {
 		Detail []struct {
 			Loc []any  `json:"loc"`
@@ -288,6 +298,9 @@ func flowRulesError(body []byte) error {
 	for _, d := range v.Detail {
 		loc := d.Loc
 		if len(loc) > 0 && loc[0] == "body" {
+			loc = loc[1:]
+		}
+		if len(loc) > 1 && loc[0] == "call_flow" {
 			loc = loc[1:]
 		}
 		var where string
@@ -315,7 +328,7 @@ func flowRulesError(body []byte) error {
 			lines = append(lines, "  "+where+": "+d.Msg)
 		}
 	}
-	return fmt.Errorf("flow not saved:\n%s", strings.Join(lines, "\n"))
+	return lines
 }
 
 // apiDetail returns the API's {"detail": "..."} text, or "" when the body

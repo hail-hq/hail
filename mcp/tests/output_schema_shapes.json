@@ -1227,6 +1227,184 @@
        }
       ]
      },
+     "call_flow": {
+      "anyOf": [
+       {
+        "properties": {
+         "edges": {
+          "items": {
+           "properties": {
+            "from_key": {
+             "maxLength": 64,
+             "type": "string"
+            },
+            "kind": {
+             "enum": [
+              "next",
+              "handover",
+              "no_answer",
+              "failed"
+             ],
+             "type": "string"
+            },
+            "to_key": {
+             "maxLength": 64,
+             "type": "string"
+            }
+           },
+           "type": "object"
+          },
+          "maxItems": 256,
+          "type": "array"
+         },
+         "language": {
+          "enum": [
+           "ar",
+           "bg",
+           "bn",
+           "cs",
+           "da",
+           "de",
+           "el",
+           "en",
+           "es",
+           "fi",
+           "fr",
+           "gu",
+           "he",
+           "hi",
+           "hr",
+           "hu",
+           "id",
+           "it",
+           "ja",
+           "kn",
+           "ko",
+           "mr",
+           "ms",
+           "nl",
+           "no",
+           "pl",
+           "pt",
+           "ro",
+           "ru",
+           "sk",
+           "sv",
+           "ta",
+           "te",
+           "th",
+           "tl",
+           "tr",
+           "uk",
+           "vi",
+           "zh"
+          ],
+          "type": "string"
+         },
+         "layout": {
+          "additionalProperties": true,
+          "type": "object"
+         },
+         "nodes": {
+          "items": {
+           "properties": {
+            "agent_id": {
+             "anyOf": [
+              {
+               "format": "uuid",
+               "type": "string"
+              },
+              {
+               "type": "null"
+              }
+             ]
+            },
+            "agent_paused": {
+             "type": "boolean"
+            },
+            "answer_check": {
+             "anyOf": [
+              {
+               "enum": [
+                "press_1",
+                "detect"
+               ],
+               "type": "string"
+              },
+              {
+               "type": "null"
+              }
+             ]
+            },
+            "key": {
+             "maxLength": 64,
+             "minLength": 1,
+             "type": "string"
+            },
+            "kind": {
+             "enum": [
+              "start",
+              "agent",
+              "ring",
+              "end"
+             ],
+             "type": "string"
+            },
+            "needs_targets": {
+             "type": "boolean"
+            },
+            "ring_seconds": {
+             "anyOf": [
+              {
+               "type": "integer"
+              },
+              {
+               "type": "null"
+              }
+             ]
+            },
+            "skipped_targets": {
+             "items": {
+              "type": "string"
+             },
+             "type": "array"
+            },
+            "targets": {
+             "items": {
+              "type": "string"
+             },
+             "maxItems": 32,
+             "type": "array"
+            }
+           },
+           "type": "object"
+          },
+          "type": "array"
+         },
+         "recording_enabled": {
+          "type": "boolean"
+         },
+         "show_caller_number": {
+          "type": "boolean"
+         },
+         "version": {
+          "anyOf": [
+           {
+            "type": "integer"
+           },
+           {
+            "type": "null"
+           }
+          ]
+         }
+        },
+        "type": "object"
+       },
+       {
+        "type": "null"
+       }
+      ]
+     },
      "connect_agent_id": {
       "anyOf": [
        {
@@ -5078,6 +5256,184 @@
           {
            "format": "date-time",
            "type": "string"
+          },
+          {
+           "type": "null"
+          }
+         ]
+        },
+        "call_flow": {
+         "anyOf": [
+          {
+           "properties": {
+            "edges": {
+             "items": {
+              "properties": {
+               "from_key": {
+                "maxLength": 64,
+                "type": "string"
+               },
+               "kind": {
+                "enum": [
+                 "next",
+                 "handover",
+                 "no_answer",
+                 "failed"
+                ],
+                "type": "string"
+               },
+               "to_key": {
+                "maxLength": 64,
+                "type": "string"
+               }
+              },
+              "type": "object"
+             },
+             "maxItems": 256,
+             "type": "array"
+            },
+            "language": {
+             "enum": [
+              "ar",
+              "bg",
+              "bn",
+              "cs",
+              "da",
+              "de",
+              "el",
+              "en",
+              "es",
+              "fi",
+              "fr",
+              "gu",
+              "he",
+              "hi",
+              "hr",
+              "hu",
+              "id",
+              "it",
+              "ja",
+              "kn",
+              "ko",
+              "mr",
+              "ms",
+              "nl",
+              "no",
+              "pl",
+              "pt",
+              "ro",
+              "ru",
+              "sk",
+              "sv",
+              "ta",
+              "te",
+              "th",
+              "tl",
+              "tr",
+              "uk",
+              "vi",
+              "zh"
+             ],
+             "type": "string"
+            },
+            "layout": {
+             "additionalProperties": true,
+             "type": "object"
+            },
+            "nodes": {
+             "items": {
+              "properties": {
+               "agent_id": {
+                "anyOf": [
+                 {
+                  "format": "uuid",
+                  "type": "string"
+                 },
+                 {
+                  "type": "null"
+                 }
+                ]
+               },
+               "agent_paused": {
+                "type": "boolean"
+               },
+               "answer_check": {
+                "anyOf": [
+                 {
+                  "enum": [
+                   "press_1",
+                   "detect"
+                  ],
+                  "type": "string"
+                 },
+                 {
+                  "type": "null"
+                 }
+                ]
+               },
+               "key": {
+                "maxLength": 64,
+                "minLength": 1,
+                "type": "string"
+               },
+               "kind": {
+                "enum": [
+                 "start",
+                 "agent",
+                 "ring",
+                 "end"
+                ],
+                "type": "string"
+               },
+               "needs_targets": {
+                "type": "boolean"
+               },
+               "ring_seconds": {
+                "anyOf": [
+                 {
+                  "type": "integer"
+                 },
+                 {
+                  "type": "null"
+                 }
+                ]
+               },
+               "skipped_targets": {
+                "items": {
+                 "type": "string"
+                },
+                "type": "array"
+               },
+               "targets": {
+                "items": {
+                 "type": "string"
+                },
+                "maxItems": 32,
+                "type": "array"
+               }
+              },
+              "type": "object"
+             },
+             "type": "array"
+            },
+            "recording_enabled": {
+             "type": "boolean"
+            },
+            "show_caller_number": {
+             "type": "boolean"
+            },
+            "version": {
+             "anyOf": [
+              {
+               "type": "integer"
+              },
+              {
+               "type": "null"
+              }
+             ]
+            }
+           },
+           "type": "object"
           },
           {
            "type": "null"

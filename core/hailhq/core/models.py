@@ -3448,10 +3448,20 @@ class NumberOffer(Base):
             " AND buy_agent_owes <@ ARRAY['voice','sms']::text[]))",
             name="number_offers_buy_connect_agent_check",
         ),
+        CheckConstraint(
+            "buy_call_flow IS NULL OR (jsonb_typeof(buy_call_flow) = 'object'"
+            " AND COALESCE('voice' = ANY (buy_agent_owes), FALSE))",
+            name="number_offers_buy_call_flow_check",
+        ),
         Index(
             "ix_number_offers_buy_connect_agent",
             "buy_connect_agent_id",
             postgresql_where=text("buy_connect_agent_id IS NOT NULL"),
+        ),
+        Index(
+            "ix_number_offers_buy_call_flow",
+            "number_id",
+            postgresql_where=text("buy_call_flow IS NOT NULL"),
         ),
     )
     id: Mapped[uuid.UUID] = mapped_column(
@@ -3479,16 +3489,23 @@ class NumberOffer(Base):
     buy_agreed_cents: Mapped[int | None] = mapped_column(Integer, nullable=True)
     buy_stopped_at: Mapped[datetime | None] = mapped_column(TS, nullable=True)
     buy_stopped_reason: Mapped[str | None] = mapped_column(Text, nullable=True)
-    # NULL: the purchase named no agent. Else what its number still owes that
-    # agent ("voice", "sms"), empty once done (hailhq.api.number_setup). Stays
-    # after the agent is connected or deleted: the onboarding setup never goes
-    # on that number.
+    # NULL: the purchase named nobody to answer its number. Else the channels
+    # ("voice", "sms") that number still owes the agent or the call flow
+    # below, empty once done (hailhq.api.number_setup). Stays after that, and
+    # after the agent is deleted: the onboarding setup never goes on that
+    # number.
     buy_agent_owes: Mapped[list[str] | None] = mapped_column(ARRAY(Text), nullable=True)
-    # That agent, until nothing is owed.
+    # The agent, until it is owed nothing. With a call flow it is owed texts
+    # only.
     buy_connect_agent_id: Mapped[uuid.UUID | None] = mapped_column(
         UUID(as_uuid=True),
         ForeignKey("agents.id", ondelete="SET NULL"),
         nullable=True,
+    )
+    # The call flow (a :class:`~hailhq.core.schemas.FlowIn` body, no version)
+    # that takes the calls, while they are owed.
+    buy_call_flow: Mapped[dict | None] = mapped_column(
+        JSONB(none_as_null=True), nullable=True
     )
 
 

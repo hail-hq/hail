@@ -369,48 +369,6 @@ class NumberQuotesResponse(BaseModel):
     expires_at: datetime
 
 
-class PendingPurchase(BaseModel):
-    """A number Hail buys once its verification is approved."""
-
-    # The quote_id it was made from.
-    id: UUID
-    # The number picked. When it is gone by approval, Hail buys the closest
-    # one of the same type at no more than ``agreed_cents``.
-    e164: str | None = None
-    country_code: str
-    number_type: str
-    locality: str | None = None
-    region: str | None = None
-    subject_type: Literal["person", "business"]
-    # Setup and first month as quoted: the most Hail pays.
-    agreed_cents: int
-    # Plain strings: a newer server may add a value.
-    state: str
-    stopped_reason: str | None = None
-    # Credit a filed verification already set aside for it.
-    set_aside_cents: int = 0
-    # The verification that buys it while it waits, also one another waiting
-    # number uses first, or the rejected one sent for it that can be sent
-    # again. A waiting one needs documents when this is None or the state
-    # is "rejected".
-    verification_id: UUID | None = None
-    # "draft" is saved on hold until a plan or credit covers it.
-    verification_state: str | None = None
-    # Set while Hail still waits for documents of its own: the earliest time
-    # that verification buys it, once approved (a draft waits for a plan or
-    # credit first).
-    buys_after: datetime | None = None
-    # The number, once bought.
-    number_id: UUID | None = None
-    # The agent that answers it once bought. None: none named, or done.
-    connect_agent_id: UUID | None = None
-    created_at: datetime
-
-
-class PendingPurchaseList(BaseModel):
-    items: list[PendingPurchase]
-
-
 class PhoneNumberResponse(BaseModel):
     """Shape returned by the ``/numbers`` endpoints.
 
@@ -546,6 +504,66 @@ class FlowOut(BaseModel):
     recording_enabled: bool = False
     language: str = "en"
     version: int
+
+
+class PendingCallFlow(BaseModel):
+    """The call flow saved for a number Hail buys later. Send it back as
+    ``call_flow``."""
+
+    nodes: list[FlowNodeOut]
+    edges: list[FlowEdgeOut]
+    layout: dict[str, Any] | None = None
+    show_caller_number: bool = True
+    recording_enabled: bool = False
+    language: str = "en"
+    # None: the flow gets a version once it is on the number.
+    version: int | None = None
+
+
+class PendingPurchase(BaseModel):
+    """A number Hail buys once its verification is approved."""
+
+    # The quote_id it was made from.
+    id: UUID
+    # The number picked. When it is gone by approval, Hail buys the closest
+    # one of the same type at no more than ``agreed_cents``.
+    e164: str | None = None
+    country_code: str
+    number_type: str
+    locality: str | None = None
+    region: str | None = None
+    subject_type: Literal["person", "business"]
+    # Setup and first month as quoted: the most Hail pays.
+    agreed_cents: int
+    # Plain strings: a newer server may add a value.
+    state: str
+    stopped_reason: str | None = None
+    # Credit a filed verification already set aside for it.
+    set_aside_cents: int = 0
+    # The verification that buys it while it waits, also one another waiting
+    # number uses first, or the rejected one sent for it that can be sent
+    # again. A waiting one needs documents when this is None or the state
+    # is "rejected".
+    verification_id: UUID | None = None
+    # "draft" is saved on hold until a plan or credit covers it.
+    verification_state: str | None = None
+    # Set while Hail still waits for documents of its own: the earliest time
+    # that verification buys it, once approved (a draft waits for a plan or
+    # credit first).
+    buys_after: datetime | None = None
+    # The number, once bought.
+    number_id: UUID | None = None
+    # The agent that answers it once bought: its texts only, with a
+    # ``call_flow``. None: none named, or done.
+    connect_agent_id: UUID | None = None
+    # What happens when someone calls it once bought. None: none saved, nobody
+    # in it is left, or done.
+    call_flow: PendingCallFlow | None = None
+    created_at: datetime
+
+
+class PendingPurchaseList(BaseModel):
+    items: list[PendingPurchase]
 
 
 PhoneCheckMethod = Literal["sms", "call"]
