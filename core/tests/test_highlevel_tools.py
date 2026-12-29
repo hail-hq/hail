@@ -13,7 +13,6 @@ import pytest
 from hailhq.core.agent_tools import connected
 from hailhq.core.agent_tools import highlevel as tools
 from hailhq.core.agent_tools.spec import Refusal
-from hailhq.core.config import settings
 from hailhq.core.integrations import highlevel, nango
 from hailhq.core.integrations.store import (
     Person,
@@ -804,7 +803,7 @@ async def test_a_failed_swap_never_reads_as_a_sent_request(
 
 
 async def test_every_page_of_accounts_is_read(crm, agency, monkeypatch) -> None:
-    monkeypatch.setattr(settings, "highlevel_app_id", "app-1")
+    monkeypatch.setattr(highlevel, "APP_ID", "app-1")
     found = await highlevel.accounts(crm.conn)
     assert [(a.id, a.name) for a in found] == [("loc-1", "A b"), ("loc-2", "Zed")]
     assert "pageToken" not in agency.pages[0]

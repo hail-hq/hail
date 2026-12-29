@@ -27,6 +27,7 @@ from urllib.parse import urlsplit
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from hailhq.core.integrations import nango
+from hailhq.core.integrations.tool_types import ToolError
 from hailhq.core.models import IntegrationConnection
 
 __all__ = [
@@ -58,7 +59,7 @@ GRAPH_HOST: Final = "graph.microsoft.com"
 FREE_SHOW_AS: Final = frozenset({"free", "workingElsewhere"})
 
 
-class CalendarError(RuntimeError):
+class CalendarError(ToolError):
     """The calendar answered, but not with what Hail asked for."""
 
 

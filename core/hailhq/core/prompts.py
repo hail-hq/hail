@@ -16,6 +16,7 @@ from typing import Any, Literal
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 import phonenumbers
+from hailhq.core.integrations.catalog import INTEGRATIONS
 from phonenumbers import timezone as phone_timezones
 
 logger = logging.getLogger(__name__)
@@ -1253,9 +1254,9 @@ Default steps for the business's connected tools (help desk, CRM, calendar). Whe
 the business's own instructions say otherwise, follow them instead."""
 
 # The tools that find and book times, for the guides below.
-_CALENDARS = ("google_calendar", "outlook_calendar", "highlevel")
-_FIND_TIMES = frozenset(f"{c}_find_times" for c in _CALENDARS)
-_BOOK = frozenset(f"{c}_book" for c in _CALENDARS)
+_BOOKS = tuple(i.id for i in INTEGRATIONS.values() if i.books)
+_FIND_TIMES = frozenset(f"{p}_find_times" for p in _BOOKS)
+_BOOK = frozenset(f"{p}_book" for p in _BOOKS)
 
 TOOL_GUIDES: tuple[ToolGuide, ...] = (
     ToolGuide(

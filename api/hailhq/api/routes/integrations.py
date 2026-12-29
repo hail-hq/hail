@@ -32,12 +32,14 @@ from hailhq.api.deps import Principal, get_current_principal
 from hailhq.api.ratelimit import GENERAL_RATE_LIMITED_RESPONSES
 from hailhq.core.agent_tools.registry import integration_tools
 from hailhq.core.db import get_session, key_lock
-from hailhq.core.integrations import calendar, catalog, highlevel, nango
+from hailhq.core.integrations import catalog, nango
+from hailhq.core.integrations.accounts import HOOKS, ManyAccounts
 from hailhq.core.integrations.store import (
     delete_connection,
     needs_account,
     workspace_connection,
 )
+from hailhq.core.integrations.tool_types import Account, ToolError
 from hailhq.core.models import IntegrationConnection
 from hailhq.core.plans import connected_tool_limit, plan_allows
 from hailhq.core.schemas import (
@@ -190,11 +192,6 @@ async def _drop_unsaved(
         await _drop(body.connection_id, body.integration_key)
 
 
-# How each tool without a subdomain gives its account's name.
-_ACCOUNT_NAMES: Final = {
-    **dict.fromkeys(calendar.PROVIDERS, calendar.account_name),
-    highlevel.PROVIDER: highlevel.account_name,
-}
 # Seconds the save waits for the account's name: it only labels the
 # connection, so a slow answer leaves the label empty.
 ACCOUNT_SECONDS: Final = 3.0
@@ -204,42 +201,44 @@ ACCOUNT_SECONDS: Final = 3.0
 # details, and between two looks.
 DETAILS_SECONDS: Final = 5.0
 DETAILS_POLL_SECONDS: Final = 0.5
-# Most looks at an agency's accounts, while the CRM installs the app on them,
+# Most looks at a sign-in's accounts, while the tool installs Hail's app on them,
 # and the seconds all of them may take together: the console waits on the save.
 ACCOUNT_LOOKS: Final = 5
 ACCOUNT_LOOKS_SECONDS: Final = 20.0
 
 
-async def _business_accounts(
-    found: nango.NangoConnection, body: IntegrationConnectionCreate
-) -> tuple[list[highlevel.Account], bool]:
-    """The business accounts the sign-in covers: its own one (no name yet),
-    or each one an agency installed the app on, and whether the list is sure
-    to be whole. Nango writes these details in the background after the
+async def _covered_accounts(
+    provider: str,
+    many: ManyAccounts,
+    found: nango.NangoConnection,
+    body: IntegrationConnectionCreate,
+) -> tuple[list[Account], bool]:
+    """The accounts the sign-in covers: its own one (no name yet), or each
+    one Hail's app was installed on, and whether the list is sure to be whole. Nango writes these details in the background after the
     sign-in window closes, all in one write: with none of them yet, look
     again. Raises ``NangoError`` when they never come."""
     config = found.connection_config
     try:
         async with asyncio.timeout(DETAILS_SECONDS):
-            while not (config.get("companyId") or highlevel.location_id(config)):
+            while not many.known(config):
                 await asyncio.sleep(DETAILS_POLL_SECONDS)
                 config = (
                     await nango.get_connection(body.connection_id, body.integration_key)
                 ).connection_config
     except TimeoutError as exc:
         raise nango.NangoError(0, "the sign-in has no account details") from exc
-    if own := highlevel.location_id(config):
-        return [highlevel.Account(own, "", "")], True
+    if own := many.own(config):
+        return [Account(own, "", "")], True
     conn = IntegrationConnection(
-        provider=highlevel.PROVIDER,
+        provider=provider,
         nango_integration=body.integration_key,
         nango_connection_id=body.connection_id,
     )
-    # The CRM may still be installing the app on the accounts just ticked: a
+    # The tool may still be installing the app on the accounts just ticked: a
     # list counts once two looks agree. One account alone is saved with no
     # question asked, so it takes every look: the first account installed is
     # not taken for the only one.
-    seen: list[highlevel.Account] | None = None
+    seen: list[Account] | None = None
     sure = False
     try:
         async with asyncio.timeout(ACCOUNT_LOOKS_SECONDS):
@@ -247,7 +246,7 @@ async def _business_accounts(
                 if look:
                     await asyncio.sleep(DETAILS_POLL_SECONDS)
                 try:
-                    now = await _accounts(conn)
+                    now = await _accounts(many, conn)
                 except nango.NangoError:
                     # A later look failed: the last list read stands, as
                     # when time runs out, and the customer picks.
@@ -272,13 +271,13 @@ async def _business_accounts(
 ACCOUNTS_SECONDS: Final = 15.0
 
 
-async def _accounts(conn: IntegrationConnection) -> list[highlevel.Account]:
-    """The accounts of an agency's sign-in. Every failure is a
+async def _accounts(many: ManyAccounts, conn: IntegrationConnection) -> list[Account]:
+    """Every account the sign-in covers. Every failure is a
     ``NangoError``."""
     try:
         async with asyncio.timeout(ACCOUNTS_SECONDS):
-            return await highlevel.accounts(conn)
-    except (TimeoutError, ValueError, highlevel.CrmError) as exc:
+            return await many.read(conn)
+    except (TimeoutError, ValueError, ToolError) as exc:
         raise nango.NangoError(0, f"accounts not read ({exc})") from exc
 
 
@@ -286,7 +285,10 @@ async def _account_name(
     provider: str, body: IntegrationConnectionCreate, account_id: str | None
 ) -> str:
     """The account's name or email address, read through the new sign-in.
-    Best effort: empty when the tool does not answer in time."""
+    Best effort: empty when the tool gives none, or not in time."""
+    hooks = HOOKS.get(provider)
+    if hooks is None or hooks.account_name is None:
+        return ""
     conn = IntegrationConnection(
         provider=provider,
         nango_integration=body.integration_key,
@@ -297,14 +299,8 @@ async def _account_name(
     # it). The sign-in is saved either way, never left unsaved in Nango.
     try:
         async with asyncio.timeout(ACCOUNT_SECONDS):
-            name = await _ACCOUNT_NAMES[provider](conn)
-    except (
-        TimeoutError,
-        ValueError,
-        nango.NangoError,
-        calendar.CalendarError,
-        highlevel.CrmError,
-    ) as exc:
+            name = await hooks.account_name(conn)
+    except (TimeoutError, ValueError, nango.NangoError, ToolError) as exc:
         logger.warning("integrations: %s account name not read (%s)", provider, exc)
         return ""
     return _label(name)
@@ -466,13 +462,14 @@ async def create_connection(
         raise HTTPException(
             status_code=http_status.HTTP_403_FORBIDDEN, detail=NEEDS_PLAN
         )
-    choices: list[highlevel.Account] = []
+    choices: list[Account] = []
     sure = True
-    if integration.many_accounts:
+    hooks = HOOKS.get(provider)
+    if hooks is not None and hooks.many is not None:
         # As in the search: no database connection held while Nango answers.
         await db.commit()
         try:
-            choices, sure = await _business_accounts(found, body)
+            choices, sure = await _covered_accounts(provider, hooks.many, found, body)
         except nango.NangoError as exc:
             await _drop_unsaved(db, principal, provider, body)
             raise HTTPException(status_code=502, detail=UNREACHABLE) from exc
@@ -484,11 +481,7 @@ async def create_connection(
     account = str(found.connection_config.get("subdomain") or "").strip()
     if picked is not None:
         account = _label(picked.name)
-    if (
-        not account
-        and provider in _ACCOUNT_NAMES
-        and (picked is not None or not integration.many_accounts)
-    ):
+    if not account and (picked is not None or not integration.many_accounts):
         # As in the search: no database connection held while the tool
         # answers.
         await db.commit()
@@ -597,19 +590,17 @@ async def _owned(
     return row
 
 
-async def _choices(
-    db: AsyncSession, row: IntegrationConnection
-) -> list[highlevel.Account]:
+async def _choices(db: AsyncSession, row: IntegrationConnection) -> list[Account]:
     """The accounts the connection's sign-in covers. Gives the database
     connection back before the tool answers."""
-    integration = catalog.get_integration(row.provider)
-    if integration is None or not integration.many_accounts:
+    hooks = HOOKS.get(row.provider)
+    if hooks is None or hooks.many is None:
         return []
     _needs_nango()
     db.expunge(row)
     await db.commit()
     try:
-        return await _accounts(row)
+        return await _accounts(hooks.many, row)
     except nango.NangoError as exc:
         logger.warning("integrations: accounts not read (%s)", exc)
         raise HTTPException(status_code=502, detail=ACCOUNTS_UNREACHABLE) from exc
@@ -635,7 +626,7 @@ async def list_accounts(
     row = await _owned(db, principal, connection_id)
     return IntegrationAccountListResponse(
         items=[
-            IntegrationAccount(id=a.id, name=a.name, detail=a.address)
+            IntegrationAccount(id=a.id, name=a.name, detail=a.detail)
             for a in await _choices(db, row)
         ]
     )

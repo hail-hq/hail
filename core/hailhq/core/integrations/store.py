@@ -17,7 +17,8 @@ from uuid import UUID
 
 import phonenumbers
 from hailhq.core.contacts import contacts_union_stmt
-from hailhq.core.integrations import catalog, highlevel, nango
+from hailhq.core.integrations import catalog, nango
+from hailhq.core.integrations.accounts import HOOKS
 from hailhq.core.jsonb import merge_object
 from hailhq.core.models import Call, Email, IntegrationConnection, PhoneNumber, Sms
 from hailhq.core.plans import plan_allows
@@ -419,7 +420,8 @@ async def _uninstall(db: AsyncSession, row: IntegrationConnection) -> None:
     works. Best effort: a failure is logged and never stops the disconnect.
     Skipped while another workspace is connected to the same account: the
     app's removal would end its sign-in too."""
-    if row.provider != highlevel.PROVIDER or not row.account_id:
+    hooks = HOOKS.get(row.provider)
+    if hooks is None or hooks.uninstall is None or not row.account_id:
         return
     shared = await db.scalar(
         select(IntegrationConnection.id)
@@ -434,7 +436,7 @@ async def _uninstall(db: AsyncSession, row: IntegrationConnection) -> None:
         return
     try:
         async with asyncio.timeout(UNINSTALL_SECONDS):
-            await highlevel.uninstall(row)
+            await hooks.uninstall(row)
     except Exception as exc:
         logger.warning(
             "integrations: the app stays installed in %s's %s account (%s)",

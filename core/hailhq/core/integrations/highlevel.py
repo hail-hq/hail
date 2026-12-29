@@ -23,8 +23,8 @@ from html import escape
 from typing import TYPE_CHECKING, Any, Final
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
-from hailhq.core.config import settings
 from hailhq.core.integrations import nango
+from hailhq.core.integrations.tool_types import Account, ToolError
 from hailhq.core.models import IntegrationConnection
 
 if TYPE_CHECKING:
@@ -32,6 +32,7 @@ if TYPE_CHECKING:
     from hailhq.core.integrations.store import Person
 
 __all__ = [
+    "APP_ID",
     "PROVIDER",
     "Account",
     "Appointment",
@@ -49,27 +50,24 @@ __all__ = [
     "find_contact",
     "free_slots",
     "location_id",
+    "sign_in_known",
     "uninstall",
 ]
 
 PROVIDER: Final = "highlevel"
+# The id of Hail's app there: its client id in Nango, up to the dash. Lists
+# the accounts an agency's sign-in covers, and uninstalls the app from one.
+# Not a secret: every sign-in address shows it. Nango gives a client id only
+# to a key that may read secrets, which Hail's does not need.
+APP_ID: Final = "6b321f1b66a740dbdfc4225d"
 # Every request names the API version it was written for.
 API_VERSION: Final = "v4"
 # Where the CRM shows a contact came from.
 SOURCE: Final = "Hail AI agent"
 
 
-class CrmError(RuntimeError):
+class CrmError(ToolError):
     """The CRM answered, but not with what Hail asked for."""
-
-
-@dataclass(frozen=True)
-class Account:
-    """A business account an agency installed Hail's app on."""
-
-    id: str
-    name: str
-    address: str
 
 
 @dataclass(frozen=True)
@@ -101,6 +99,11 @@ def _dict(value: object) -> dict[str, Any]:
 def location_id(connection_config: dict[str, Any]) -> str:
     """The business account a sign-in covers, or "" for an agency-wide one."""
     return str(connection_config.get("locationId") or "").strip()
+
+
+def sign_in_known(connection_config: dict[str, Any]) -> bool:
+    """Whether Nango has written what the sign-in covers."""
+    return bool(connection_config.get("companyId") or location_id(connection_config))
 
 
 @dataclass(frozen=True)
@@ -243,7 +246,7 @@ async def accounts(conn: IntegrationConnection) -> list[Account]:
         return [Account(sign_in.location, await account_name(conn), "")]
     params = {
         "companyId": sign_in.company,
-        "appId": settings.highlevel_app_id,
+        "appId": APP_ID,
         "isInstalled": "true",
         # Only accounts this person can open in the CRM themselves.
         "restrictToUserLocations": "true",
@@ -264,7 +267,7 @@ async def accounts(conn: IntegrationConnection) -> list[Account]:
         if not page.get("hasNextPage") or not page.get("nextPageToken"):
             break
         params = {**params, "pageToken": str(page["nextPageToken"])}
-    return sorted(found.values(), key=lambda a: (a.name.casefold(), a.address, a.id))
+    return sorted(found.values(), key=lambda a: (a.name.casefold(), a.detail, a.id))
 
 
 async def uninstall(conn: IntegrationConnection) -> None:
@@ -274,7 +277,7 @@ async def uninstall(conn: IntegrationConnection) -> None:
     await _send(
         conn,
         "DELETE",
-        f"/marketplace/app/{settings.highlevel_app_id}/installations",
+        f"/marketplace/app/{APP_ID}/installations",
         json={"locationId": location, "reason": "Disconnected in Hail"},
     )
     _tokens.pop((conn.nango_connection_id, location), None)

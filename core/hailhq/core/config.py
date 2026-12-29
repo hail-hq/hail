@@ -238,11 +238,6 @@ class Settings(BaseSettings):
     # Cloud; set NANGO_BASE_URL only for a self-hosted Nango.
     nango_secret_key: str = ""
     nango_base_url: str = "https://api.nango.dev"
-    # The id of Hail's app in the CRM (its client id, up to the dash). Lists
-    # the accounts an agency's sign-in covers, and uninstalls the app from
-    # one. Public (every sign-in address shows it), so Hail's own is the
-    # default; set HIGHLEVEL_APP_ID only for your own app.
-    highlevel_app_id: str = "6b321f1b66a740dbdfc4225d"
 
     # Media
     livekit_url: str = ""

@@ -40,11 +40,14 @@ class Integration:
     keywords: tuple[str, ...]
     # The Nango integration ids (unique keys) a customer may connect with,
     # each with how it signs in. Set up once in Nango with exactly these ids
-    # (docs/operations/integrations.md).
+    # (docs/operations/integrations/).
     nango_integrations: dict[str, AuthMethod]
     # One sign-in can cover several of the tool's accounts: the connection
     # names the one the agents work in (``IntegrationConnection.account_id``).
     many_accounts: bool = False
+    # Its agent tools find free times and book them (``<id>_find_times``,
+    # ``<id>_book``).
+    books: bool = False
     # Query parameters added to the tool's sign-in page address.
     sign_in_params: dict[str, str] = field(default_factory=dict)
 
@@ -71,6 +74,7 @@ INTEGRATIONS: Final[dict[str, Integration]] = {
         ),
         keywords=("google", "gcal", "calendar", "google workspace calendar"),
         nango_integrations={"google-calendar": "oauth"},
+        books=True,
     ),
     "outlook_calendar": Integration(
         id="outlook_calendar",
@@ -92,6 +96,7 @@ INTEGRATIONS: Final[dict[str, Integration]] = {
             "calendar",
         ),
         nango_integrations={"outlook": "oauth"},
+        books=True,
     ),
     "highlevel": Integration(
         id="highlevel",
@@ -105,6 +110,7 @@ INTEGRATIONS: Final[dict[str, Integration]] = {
         keywords=("highlevel", "high level", "go high level", "ghl", "crm"),
         nango_integrations={"highlevel": "oauth"},
         many_accounts=True,
+        books=True,
         # The login opens in the sign-in window itself, not in a second one
         # that a browser may block.
         sign_in_params={"loginWindowOpenMode": "self"},

@@ -94,7 +94,7 @@ class FakeNango:
 def fake_nango(monkeypatch: pytest.MonkeyPatch) -> FakeNango:
     fake = FakeNango()
     monkeypatch.setattr(settings, "nango_secret_key", "sk-test")
-    monkeypatch.setattr(settings, "highlevel_app_id", "app-1")
+    monkeypatch.setattr(highlevel, "APP_ID", "app-1")
     monkeypatch.setattr(highlevel, "_sign_ins", {})
     monkeypatch.setattr(highlevel, "_tokens", {})
     monkeypatch.setattr(nango, "_ready", {})
