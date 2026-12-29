@@ -183,11 +183,8 @@ async def is_suppressed(
 async def check_national_dnc(e164: str) -> bool:
     """Check the US National Do Not Call registry (donotcall.gov).
 
-    STUB: there is no live vendor integration for the national DNC
-    registry: a real check requires a paid subscription. Always returns ``False`` (not on the registry). Gated behind
-    ``settings.hail_national_dnc_enabled`` (default ``False``) by the
-    caller; flip that on and replace this body once a vendor contract +
-    credentials land.
+    The hook for a registry vendor. A real check needs a paid subscription:
+    put the vendor call here, then set ``settings.hail_national_dnc_enabled``.
     """
     return False
 
