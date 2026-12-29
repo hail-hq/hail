@@ -16,6 +16,7 @@ from hailhq.api.number_orders import (
     finish_order,
     remind_short_of_funds,
 )
+from hailhq.api.routes import pending_purchases as purchase_routes
 from hailhq.api.routes import verifications as routes
 from hailhq.core import verification_hold
 from hailhq.core.models import CarrierVerification, NumberOffer, PhoneNumber
@@ -924,3 +925,364 @@ async def test_waiting_purchases_come_first_in_the_list(client, async_session) -
     await async_session.commit()
     listed = (await client.get("/numbers/pending-purchases", headers=_auth(key))).json()
     assert [p["id"] for p in listed["items"]] == [str(waits), str(ended)]
+
+
+# What Hail keeps of a refused verification so it can be sent again.
+KEPT = {"provider_refs": {"application": {"answers": {}}}}
+
+
+async def _shown(client, key) -> dict[str, tuple]:
+    """Each purchase of the list: its verification and that one's state."""
+    listed = (await client.get("/numbers/pending-purchases", headers=_auth(key))).json()
+    return {
+        p["id"]: (p["verification_id"], p["verification_state"])
+        for p in listed["items"]
+    }
+
+
+async def test_two_purchases_of_a_kind_each_show_their_own_verification(
+    client, async_session
+) -> None:
+    org_id, key, first = await _purchase(client, async_session)
+    second = await _quote(async_session, org_id, _offer(OTHER), expired=True)
+    await _waiting(client, key, second)
+    one = await _approved(async_session, org_id, "person", "BU_a", "Sam Lee")
+    two = await _approved(
+        async_session, org_id, "person", "BU_b", "Grace Hopper", state="rejected"
+    )
+    await _file_for(async_session, one, quote_id=first, e164=PICKED)
+    await _file_for(async_session, two, quote_id=second, e164=OTHER)
+    await _set_check(async_session, two, **KEPT)
+    assert await _shown(client, key) == {
+        str(first): (str(one), "approved"),
+        str(second): (str(two), "rejected"),
+    }
+    # Another workspace sees none of it.
+    _, other_key, other = await _purchase(client, async_session)
+    assert await _shown(client, other_key) == {str(other): (None, None)}
+
+
+async def test_a_verification_at_another_carrier_is_not_shown(
+    client, async_session
+) -> None:
+    org_id, key, quote_id = await _purchase(client, async_session)
+    elsewhere = await _approved(async_session, org_id, "person", "BU_a", "Sam Lee")
+    await _set_check(async_session, elsewhere, provider="telnyx")
+    assert await _shown(client, key) == {str(quote_id): (None, None)}
+    own = await _approved(
+        async_session, org_id, "person", "BU_b", "Sam Lee", state="submitted"
+    )
+    assert await _shown(client, key) == {str(quote_id): (str(own), "submitted")}
+
+
+@pytest.mark.parametrize("name, buys", [("sam lee", True), ("Grace Hopper", False)])
+async def test_a_newer_refusal_shows_the_older_approval_only_for_the_same_name(
+    client, async_session, name, buys
+) -> None:
+    org_id, key, quote_id = await _purchase(client, async_session)
+    older = await _approved(async_session, org_id, "person", "BU_a", name)
+    newer = await _approved(
+        async_session, org_id, "person", "BU_b", "Sam Lee", state="rejected"
+    )
+    await _file_for(async_session, newer, quote_id=quote_id, e164=PICKED)
+    await _set_check(async_session, newer, **KEPT)
+    want = (str(older), "approved") if buys else (str(newer), "rejected")
+    assert await _shown(client, key) == {str(quote_id): want}
+
+
+@pytest.mark.parametrize(
+    "state, reason, shown",
+    [
+        ("draft", None, True),
+        ("submitted", None, True),
+        ("rejected", "The photo is blurry.", True),
+        ("cancelled", None, False),
+        # Refused, then dismissed: it needs new documents.
+        ("cancelled", "The photo is blurry.", False),
+    ],
+)
+async def test_the_only_verification_sent_for_a_purchase(
+    client, async_session, state, reason, shown
+) -> None:
+    org_id, key, quote_id = await _purchase(client, async_session)
+    vid = await _approved(
+        async_session, org_id, "person", "BU_a", "Sam Lee", state=state
+    )
+    await _file_for(async_session, vid, quote_id=quote_id, e164=PICKED)
+    await _set_check(async_session, vid, rejection_reason=reason, **KEPT)
+    want = (str(vid), state) if shown else (None, None)
+    assert await _shown(client, key) == {str(quote_id): want}
+
+
+async def _items(client, key) -> dict[str, dict]:
+    listed = (await client.get("/numbers/pending-purchases", headers=_auth(key))).json()
+    return {p["id"]: p for p in listed["items"]}
+
+
+async def test_an_older_approval_says_from_when_it_buys(
+    client, async_session, monkeypatch, quiet
+) -> None:
+    monkeypatch.setattr(number_setup, "PAPERS_COME_WITHIN", timedelta(hours=24))
+    org_id, _, key = await insert_org_and_key(async_session)
+    # The credit it holds is not counted for the purchase yet.
+    older, _ = await _approved_with_hold(async_session, org_id, 250)
+    quote_id = await _quote(async_session, org_id, _offer(PICKED), expired=True)
+    made = await _waiting(client, key, quote_id)
+    row = await _row(async_session, quote_id)
+    for item in (made, (await _items(client, key))[str(quote_id)]):
+        assert item["verification_id"] == str(older)
+        assert item["verification_state"] == "approved"
+        assert datetime.fromisoformat(item["buys_after"]) == (
+            row.buy_when_approved_at + timedelta(hours=24)
+        )
+        assert item["set_aside_cents"] == 0
+    assert await _usable(async_session, quote_id) == []
+    row.buy_when_approved_at = _ago(minutes=1) - number_setup.PAPERS_COME_WITHIN
+    await async_session.commit()
+    item = (await _items(client, key))[str(quote_id)]
+    assert (item["verification_id"], item["buys_after"]) == (str(older), None)
+    assert item["set_aside_cents"] == 250
+    assert await _usable(async_session, quote_id) == [older]
+
+
+async def test_a_purchase_that_buys_later_takes_no_credit_of_another(
+    client, async_session, monkeypatch
+) -> None:
+    """The approval's credit counts for the one it may buy now only."""
+    monkeypatch.setattr(number_setup, "PAPERS_COME_WITHIN", timedelta(hours=24))
+    org_id, _, key = await insert_org_and_key(async_session)
+    await _approved_with_hold(async_session, org_id, 250)
+    now = await _quote(async_session, org_id, _offer(PICKED), expired=True)
+    later = await _quote(async_session, org_id, _offer(OTHER), expired=True)
+    await _waiting(client, key, later)
+    await _waiting(client, key, now)
+    (await _row(async_session, now)).buy_when_approved_at = _ago(hours=25)
+    await async_session.commit()
+    items = await _items(client, key)
+    assert items[str(now)]["set_aside_cents"] == 250
+    assert items[str(now)]["buys_after"] is None
+    assert items[str(later)]["set_aside_cents"] == 0
+    assert items[str(later)]["buys_after"] is not None
+
+
+async def test_a_verification_another_number_uses_first_shows_on_both(
+    client, async_session, quiet
+) -> None:
+    """The approval sent for the first number buys the second one once the
+    first is bought or stopped: nothing to send for it."""
+    org_id, key, first = await _purchase(client, async_session)
+    second = await _quote(async_session, org_id, _offer(OTHER), expired=True)
+    await _waiting(client, key, second)
+    approved, _ = await _approved_with_hold(async_session, org_id, 250)
+    await _file_for(async_session, approved, quote_id=first, e164=PICKED)
+    items = await _items(client, key)
+    for quote_id, cents in ((first, 250), (second, 0)):
+        item = items[str(quote_id)]
+        assert item["verification_id"] == str(approved)
+        assert item["verification_state"] == "approved"
+        assert item["set_aside_cents"] == cents
+        assert item["buys_after"] is None
+    assert await _usable(async_session, second) == []
+    row = await _row(async_session, first)
+    row.buy_stopped_at, row.buy_stopped_reason = _ago(minutes=1), "unavailable"
+    await async_session.commit()
+    assert await _usable(async_session, second) == [approved]
+
+
+# Each verification: made for "this" purchase, for the "other" one or for
+# "none"; its state; its name. Newest last. ``dismissed``: refused, then
+# cancelled.
+SAM, GRACE = "Sam Lee", "Grace Hopper"
+
+
+@pytest.mark.parametrize("hours", [0, 24])
+@pytest.mark.parametrize(
+    "sent, shown",
+    [
+        ([], None),
+        ([("none", "approved", SAM)], 0),
+        ([("none", "draft", SAM)], 0),
+        ([("none", "rejected", SAM)], None),
+        ([("none", "cancelled", SAM)], None),
+        ([("other", "approved", SAM)], 0),
+        ([("other", "submitted", SAM)], 0),
+        ([("other", "rejected", SAM)], None),
+        ([("none", "approved", SAM), ("other", "submitted", GRACE)], 0),
+        ([("none", "submitted", SAM), ("other", "approved", GRACE)], 0),
+        ([("none", "draft", SAM), ("other", "approved", GRACE)], 0),
+        ([("this", "submitted", SAM)], 0),
+        ([("this", "cancelled", SAM)], None),
+        ([("this", "dismissed", SAM)], None),
+        ([("this", "rejected", SAM)], 0),
+        ([("none", "approved", SAM), ("this", "rejected", SAM)], 0),
+        ([("none", "approved", SAM), ("this", "rejected", GRACE)], 1),
+        ([("none", "approved", SAM), ("this", "dismissed", SAM)], 0),
+        ([("none", "approved", SAM), ("this", "dismissed", GRACE)], None),
+        ([("other", "approved", SAM), ("this", "rejected", SAM)], 0),
+        ([("other", "approved", SAM), ("this", "rejected", GRACE)], 1),
+        ([("other", "approved", SAM), ("this", "dismissed", SAM)], 0),
+        ([("this", "rejected", SAM), ("this", "dismissed", SAM)], 0),
+        ([("this", "rejected", SAM), ("this", "cancelled", SAM)], 0),
+    ],
+)
+async def test_no_verification_shows_only_when_none_can_ever_buy(
+    client, async_session, monkeypatch, sent, shown, hours
+) -> None:
+    """Against the rule that stops a purchase nothing can buy any more
+    (``_can_still_buy``), within and after the 24 hours."""
+    monkeypatch.setattr(number_setup, "PAPERS_COME_WITHIN", timedelta(hours=hours))
+    org_id, key, this = await _purchase(client, async_session)
+    other = await _quote(async_session, org_id, _offer(OTHER), expired=True)
+    await _waiting(client, key, other)
+    ids = []
+    for i, (purchase, state, name) in enumerate(sent):
+        dismissed = state == "dismissed"
+        vid = await _approved(
+            async_session,
+            org_id,
+            "person",
+            f"BU_{i}",
+            name,
+            state="cancelled" if dismissed else state,
+        )
+        if purchase != "none":
+            quote_id, e164 = (this, PICKED) if purchase == "this" else (other, OTHER)
+            await _file_for(async_session, vid, quote_id=quote_id, e164=e164)
+        refs = {"bundle_sid": f"BU_{i}", "application": {"answers": {}}}
+        await _set_check(
+            async_session,
+            vid,
+            provider_refs=refs,
+            submitted_at=_ago(hours=1),
+            rejection_reason="Blurry." if dismissed or state == "rejected" else None,
+        )
+        ids.append(vid)
+    item = (await _items(client, key))[str(this)]
+    want = None if shown is None else str(ids[shown])
+    assert item["verification_id"] == want
+    row = await _row(async_session, this)
+    assert await pending_purchases._can_still_buy(async_session, row) == bool(want)
+    made = any(purchase == "this" for purchase, _, _ in sent)
+    assert (item["buys_after"] is not None) == bool(hours and want and not made)
+    await _the_wait_ends(async_session, monkeypatch, org_id, this, want)
+
+
+async def _the_wait_ends(session, monkeypatch, org_id, quote_id, shown) -> None:
+    """The 24 hours pass and nothing else changes: the verification shown
+    before is the one Hail then tries first, if any may buy."""
+    monkeypatch.setattr(number_setup, "PAPERS_COME_WITHIN", timedelta(0))
+    state = await number_setup.waiting_state(session, org_id)
+    pick = next(p for p in state.picks if p.quote_id == quote_id)
+    order = state.order(pick)
+    assert not order or str(order[0].id) == shown
+
+
+@pytest.mark.parametrize(
+    "free, others", [("approved", "submitted"), ("submitted", "approved")]
+)
+async def test_the_free_verification_shows_before_one_left_to_another_number(
+    client, async_session, monkeypatch, free, others
+) -> None:
+    """Hail buys this number with the free one, for its person, also while the
+    one sent for the other number is newer or approved first."""
+    monkeypatch.setattr(number_setup, "PAPERS_COME_WITHIN", timedelta(hours=24))
+    org_id, key, this = await _purchase(client, async_session)
+    other = await _quote(async_session, org_id, _offer(OTHER), expired=True)
+    await _waiting(client, key, other)
+    mine = await _approved(async_session, org_id, "person", "BU_a", SAM, state=free)
+    newer = await _approved(
+        async_session, org_id, "person", "BU_b", GRACE, state=others
+    )
+    await _file_for(async_session, newer, quote_id=other, e164=OTHER)
+    items = await _items(client, key)
+    assert items[str(other)]["verification_id"] == str(newer)
+    item = items[str(this)]
+    assert (item["verification_id"], item["verification_state"]) == (str(mine), free)
+    assert item["buys_after"] is not None
+    await _the_wait_ends(async_session, monkeypatch, org_id, this, str(mine))
+
+
+async def test_asking_for_a_purchase_answers_with_the_papers_sent_before(
+    client, async_session
+) -> None:
+    org_id, _, key = await insert_org_and_key(async_session)
+    papers = await _approved(
+        async_session, org_id, "person", "BU_a", "Sam Lee", state="submitted"
+    )
+    await _file_for(async_session, papers, quote_id=uuid.uuid4(), e164=PICKED)
+    quote_id = await _quote(async_session, org_id, _offer(PICKED), expired=True)
+    want = (str(papers), "submitted")
+    made = await _waiting(client, key, quote_id)
+    assert (made["verification_id"], made["verification_state"]) == want
+    # Asked for again, from a new quote of the same number.
+    again = await _waiting(
+        client, key, await _quote(async_session, org_id, _offer(PICKED))
+    )
+    assert again["id"] == made["id"]
+    assert (again["verification_id"], again["verification_state"]) == want
+
+
+async def test_a_purchase_that_ended_shows_no_verification(
+    client, async_session
+) -> None:
+    org_id, key, quote_id = await _purchase(client, async_session)
+    vid = await _approved(async_session, org_id, "person", "BU_a", "Sam Lee")
+    await _file_for(async_session, vid, quote_id=quote_id, e164=PICKED)
+    row = await _row(async_session, quote_id)
+    row.buy_stopped_at, row.buy_stopped_reason = _ago(days=1), "unavailable"
+    await async_session.commit()
+    assert await _shown(client, key) == {str(quote_id): (None, None)}
+
+
+async def test_two_numbers_that_buy_later_show_the_two_hail_uses(
+    client, async_session, monkeypatch
+) -> None:
+    """Each approval's credit pays one number: the second one goes to the
+    next approval, before and after the 24 hours."""
+    monkeypatch.setattr(number_setup, "PAPERS_COME_WITHIN", timedelta(hours=24))
+    org_id, key, _ = await _purchase(client, async_session)
+    second = await _quote(async_session, org_id, _offer(OTHER), expired=True)
+    await _waiting(client, key, second)
+    await _approved_with_hold(async_session, org_id, 250)
+    grace = await _approved(async_session, org_id, "person", "BU_g", GRACE)
+    await _credit(async_session, org_id, 250)
+    await verification_hold.place_hold(
+        async_session, org_id, grace, 250, channel="voice"
+    )
+    await async_session.commit()
+    before = await _items(client, key)
+    shown = {k: v["verification_id"] for k, v in before.items()}
+    assert len(set(shown.values())) == 2
+    assert {v["set_aside_cents"] for v in before.values()} == {0}
+    monkeypatch.setattr(number_setup, "PAPERS_COME_WITHIN", timedelta(0))
+    after = await _items(client, key)
+    assert {k: v["verification_id"] for k, v in after.items()} == shown
+    assert {v["set_aside_cents"] for v in after.values()} == {250}
+
+
+@pytest.mark.parametrize("days, shown", [(1, True), (31, False)])
+async def test_a_refused_verification_shows_only_while_it_can_be_sent_again(
+    client, async_session, days, shown
+) -> None:
+    org_id, key, quote_id = await _purchase(client, async_session)
+    vid = await _approved(
+        async_session, org_id, "person", "BU_a", SAM, state="rejected"
+    )
+    await _file_for(async_session, vid, quote_id=quote_id, e164=PICKED)
+    await _set_check(async_session, vid, **KEPT, submitted_at=_ago(days=days))
+    want = (str(vid), "rejected") if shown else (None, None)
+    assert await _shown(client, key) == {str(quote_id): want}
+    row = await _row(async_session, quote_id)
+    assert await pending_purchases._can_still_buy(async_session, row) == shown
+
+
+async def test_a_purchase_that_ends_while_the_list_is_read_is_left_out(
+    client, async_session, monkeypatch
+) -> None:
+    _, key, _ = await _purchase(client, async_session)
+
+    async def ended(db, org):
+        return {}
+
+    monkeypatch.setattr(purchase_routes, "papers_by_purchase", ended)
+    assert await _items(client, key) == {}

@@ -116,7 +116,13 @@ func newNumberPendingListCmd(opts *Options) *cobra.Command {
 		Use:     "list",
 		Aliases: []string{"ls"},
 		Short:   "List the numbers Hail buys on approval, waiting ones first",
-		Args:    cobra.NoArgs,
+		Long: `List the numbers Hail buys on approval, waiting ones first.
+
+DOCUMENTS is the state of the verification that buys the number. Send documents
+when it is "needed" or "rejected". "draft" is saved on hold until your plan or credit
+covers it. "from <time>" is the earliest time Hail buys the number, once that
+verification is approved.`,
+		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			return runNumberPendingList(cmd.Context(), opts)
 		},
@@ -145,16 +151,16 @@ func runNumberPendingList(ctx context.Context, opts *Options) error {
 		return nil
 	}
 	w := tabwriter.NewWriter(opts.Stdout, 0, 0, 2, ' ', 0)
-	fmt.Fprintln(w, "ID\tNUMBER\tCOUNTRY\tTYPE\tFOR\tPRICE\tSTATE")
+	fmt.Fprintln(w, "ID\tNUMBER\tCOUNTRY\tTYPE\tFOR\tPRICE\tSTATE\tDOCUMENTS")
 	for i := range resp.JSON200.Items {
 		p := &resp.JSON200.Items[i]
 		state := string(p.State)
 		if p.StoppedReason != nil {
 			state += " (" + string(*p.StoppedReason) + ")"
 		}
-		fmt.Fprintf(w, "%s\t%s\t%s\t%s\t%s\t%s\t%s\n",
+		fmt.Fprintf(w, "%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n",
 			p.Id.String(), pendingNumber(p), p.CountryCode, p.NumberType,
-			string(p.SubjectType), cents(p.AgreedCents), state)
+			string(p.SubjectType), cents(p.AgreedCents), state, pendingDocuments(p))
 	}
 	return w.Flush()
 }
@@ -190,6 +196,22 @@ func newNumberPendingCancelCmd(opts *Options) *cobra.Command {
 			return nil
 		},
 	}
+}
+
+// pendingDocuments is where the documents of a waiting purchase stand: the
+// state of the verification that buys it, with the time from which it may when
+// that is later, or "needed" when there is none.
+func pendingDocuments(p *client.PendingPurchase) string {
+	if p.State != client.PendingPurchaseStateWaiting {
+		return "-"
+	}
+	if p.VerificationState == nil || *p.VerificationState == "" {
+		return "needed"
+	}
+	if p.BuysAfter != nil {
+		return *p.VerificationState + ", from " + p.BuysAfter.UTC().Format(utcTSLayout)
+	}
+	return *p.VerificationState
 }
 
 // pendingNumber is the number picked, or its kind when none was assigned.

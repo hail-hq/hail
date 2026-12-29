@@ -4087,7 +4087,14 @@ def register_tools(
         ``stopped`` (``stopped_reason`` says why). Bought and stopped purchases leave
         the list after some days. ``agreed_cents`` is the most Hail pays for setup and
         the first month. ``set_aside_cents`` is credit a filed registration already
-        holds for it.
+        holds for it. ``verification_id`` and ``verification_state`` are the
+        registration that buys it, which another waiting number may use first, or the
+        ``rejected`` one sent for it when none can. ``buys_after`` is the earliest time that
+        registration buys it, once approved, when none was sent for this number.
+        A waiting purchase needs documents when ``verification_id`` is null or
+        ``verification_state`` is ``rejected``. A ``draft``
+        registration is saved on hold: the workspace needs a plan or credit before it
+        goes in review.
         Returns ``items`` or an error."""
         try:
             async with _client_for(ctx, mode=mode, singleton=singleton) as client:

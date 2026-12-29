@@ -389,6 +389,17 @@ class PendingPurchase(BaseModel):
     stopped_reason: str | None = None
     # Credit a filed verification already set aside for it.
     set_aside_cents: int = 0
+    # The verification that buys it while it waits, also one another waiting
+    # number uses first, or the rejected one sent for it that can be sent
+    # again. A waiting one needs documents when this is None or the state
+    # is "rejected".
+    verification_id: UUID | None = None
+    # "draft" is saved on hold until a plan or credit covers it.
+    verification_state: str | None = None
+    # Set while Hail still waits for documents of its own: the earliest time
+    # that verification buys it, once approved (a draft waits for a plan or
+    # credit first).
+    buys_after: datetime | None = None
     # The number, once bought.
     number_id: UUID | None = None
     # The agent that answers it once bought. None: none named, or done.

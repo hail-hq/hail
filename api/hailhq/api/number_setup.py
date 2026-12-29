@@ -155,6 +155,18 @@ def _same_subject(a, b) -> bool:
     )
 
 
+def newest_made(pick: Pick, filings: Sequence):
+    """The newest verification made for the purchase, which names who the
+    number is registered to, or None. One cancelled and never refused
+    (``rejection_reason``) counts only when there is no other. ``filings``
+    come newest first (``purchase_filings``)."""
+    made = [f for f in filings if made_for(f, pick)]
+    return next(
+        (f for f in made if f.state != "cancelled" or f.rejection_reason),
+        next(iter(made), None),
+    )
+
+
 def buy_order(
     pick: Pick,
     filings: Sequence,
@@ -166,10 +178,9 @@ def buy_order(
     """The verifications in ``FILED_STATES`` ``pick`` may be bought with, best
     first. The one rule for this, read by every part that asks.
 
-    The newest filing made for the purchase (``made_for``), also a refused
+    The newest filing made for the purchase (``newest_made``), also a refused
     one, names the person or company to register the number to: only that
-    filing and others of the same one may buy. One cancelled and never refused
-    (``rejection_reason``) counts only when there is no other. With none made for it, any the workspace has may
+    filing and others of the same one may buy. With none made for it, any the workspace has may
     buy, once the papers had time to come (``PAPERS_COME_WITHIN``; ``later``:
     also those that may buy only then). One made for another purchase of ``picks`` (every
     waiting purchase of the workspace) is left to that one: its credit pays.
@@ -178,11 +189,7 @@ def buy_order(
     these, with credit set aside (``holds``) first, then the newest.
     ``filings`` come newest first (``purchase_filings``).
     """
-    made = [f for f in filings if made_for(f, pick)]
-    newest = next(
-        (f for f in made if f.state != "cancelled" or f.rejection_reason),
-        next(iter(made), None),
-    )
+    newest = newest_made(pick, filings)
     if (
         newest is None
         and not later
@@ -201,6 +208,14 @@ def buy_order(
         ),
         key=lambda f: (f.state != "approved", f.state == SAVED, holds[f.id] <= 0),
     )
+
+
+def may_buy_ever(pick: Pick, filings: Sequence, holds: Mapping[UUID, int]) -> list:
+    """The ``buy_order`` of ``pick`` as if it were the only purchase and its
+    wait for papers were over: also a verification left to another waiting
+    purchase, which may end without it. Empty: none the workspace has can
+    buy it."""
+    return buy_order(pick, filings, [pick], holds, later=True)
 
 
 def buys_now(order: list) -> list:
@@ -246,20 +261,6 @@ async def still_buys(db: AsyncSession, row: NumberOffer, approval_id: UUID) -> b
     filing takes too."""
     state = await waiting_state(db, row.organization_id)
     return any(f.id == approval_id for f in buys_now(state.order(pick_of(row))))
-
-
-async def set_aside_by_purchase(db: AsyncSession, org: UUID) -> dict[UUID, int]:
-    """The credit set aside for each waiting purchase (by quote id), as if
-    Hail bought them in turn: a hold pays the first one that uses it."""
-    state = await waiting_state(db, org)
-    holds = dict(state.holds)
-    out: dict[UUID, int] = {}
-    for pick in state.picks:
-        filing = buyer(pick, state.order(pick, holds))
-        out[pick.quote_id] = holds[filing.id] if filing else 0
-        if filing:
-            holds[filing.id] = 0
-    return out
 
 
 async def held_for(db: AsyncSession, row: NumberOffer) -> int | None:

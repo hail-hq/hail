@@ -98,7 +98,7 @@ A `place_call` or `send_sms` that reads like a sales or promotional message must
 | `list_number_regions`          | List the US/CA state codes `quote_numbers` takes as optional `region` (read-only).                                             |
 | `acquire_number`               | Buy a quoted number. Spends money. Needs `confirm_total_cents`.                                                                |
 | `create_pending_purchase`      | Buy a quoted number once its registration is approved. Spends money then. Needs `confirm_total_cents`.                         |
-| `list_pending_purchases`       | List the numbers Hail buys on approval, with their state (read-only).                                                          |
+| `list_pending_purchases`       | List the numbers Hail buys on approval, with their state and the registration that buys each (read-only).                      |
 | `cancel_pending_purchase`      | Stop one, so the number is not bought. The registration stays.                                                                 |
 | `list_numbers`                 | List the org's numbers (cursor-paginated).                                                                                     |
 | `get_number`                   | Fetch one number.                                                                                                              |

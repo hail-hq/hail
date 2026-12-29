@@ -2995,14 +2995,21 @@ async def test_create_pending_purchase_errors(client: HailClient) -> None:
 async def test_list_and_cancel_pending_purchases(
     client: HailClient, tools_by_name
 ) -> None:
+    waits = {
+        **_PURCHASE,
+        "verification_id": "0f8fad5b-d9cb-469f-a165-70867728950e",
+        "verification_state": "approved",
+        "buys_after": "2026-12-24T00:00:00Z",
+    }
     respx.get(_PURCHASES_URL).mock(
-        return_value=httpx.Response(200, json={"items": [_PURCHASE]})
+        return_value=httpx.Response(200, json={"items": [waits]})
     )
     gone = respx.delete(f"{_PURCHASES_URL}/{_PURCHASE['id']}").mock(
         return_value=httpx.Response(204)
     )
     listed = await tools.list_pending_purchases(client=client)
     assert listed["items"][0]["state"] == "waiting"
+    assert listed["items"][0]["buys_after"] == "2026-12-24T00:00:00Z"
     Draft202012Validator(
         tools_by_name["list_pending_purchases"].output_schema
     ).validate(listed)

@@ -1216,6 +1216,17 @@
      "agreed_cents": {
       "type": "integer"
      },
+     "buys_after": {
+      "anyOf": [
+       {
+        "format": "date-time",
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ]
+     },
      "connect_agent_id": {
       "anyOf": [
        {
@@ -1322,6 +1333,27 @@
        "business"
       ],
       "type": "string"
+     },
+     "verification_id": {
+      "anyOf": [
+       {
+        "format": "uuid",
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ]
+     },
+     "verification_state": {
+      "anyOf": [
+       {
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ]
      }
     },
     "type": "object"
@@ -5041,6 +5073,17 @@
         "agreed_cents": {
          "type": "integer"
         },
+        "buys_after": {
+         "anyOf": [
+          {
+           "format": "date-time",
+           "type": "string"
+          },
+          {
+           "type": "null"
+          }
+         ]
+        },
         "connect_agent_id": {
          "anyOf": [
           {
@@ -5141,6 +5184,27 @@
           "business"
          ],
          "type": "string"
+        },
+        "verification_id": {
+         "anyOf": [
+          {
+           "format": "uuid",
+           "type": "string"
+          },
+          {
+           "type": "null"
+          }
+         ]
+        },
+        "verification_state": {
+         "anyOf": [
+          {
+           "type": "string"
+          },
+          {
+           "type": "null"
+          }
+         ]
         }
        },
        "type": "object"

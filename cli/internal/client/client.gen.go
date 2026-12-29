@@ -5294,6 +5294,9 @@ type PendingPurchase struct {
 	// AgreedCents Setup and first month as quoted: the most Hail pays. What credits pay is less when your plan includes a number.
 	AgreedCents int `json:"agreed_cents"`
 
+	// BuysAfter When no documents were sent for this number, Hail waits 24 hours for them: the earliest time `verification_id` buys it, once approved. A 'draft' one waits for a plan or credit first. It can take longer when another number uses that verification first. Null when there is no such wait, or it is over.
+	BuysAfter *time.Time `json:"buys_after,omitempty"`
+
 	// ConnectAgentId The agent Hail connects to the number once it is bought. Null when none was named, when that agent was deleted, and once Hail is done with both calls and texts: the agent answers them, the number was routed or released first, or calls were still not set up a week after the purchase. The number shows the agents it has.
 	ConnectAgentId *openapi_types.UUID `json:"connect_agent_id,omitempty"`
 
@@ -5332,6 +5335,12 @@ type PendingPurchase struct {
 
 	// SubjectType Whose approved verification buys it: 'person' or 'business'.
 	SubjectType PendingPurchaseSubjectType `json:"subject_type"`
+
+	// VerificationId The verification Hail buys it with, while it waits: see it with GET /verifications/{id}. It can be one sent for another number of yours: Hail then buys that number first, and this one after it. When none can buy it and one sent for this number was rejected and can be sent again, that one. It needs documents when this is null or `verification_state` is 'rejected'. Also null once it is bought or stopped.
+	VerificationId *openapi_types.UUID `json:"verification_id,omitempty"`
+
+	// VerificationState The state of `verification_id`: 'draft' (saved on hold until your plan or credit covers it), 'awaiting_review', 'submitting', 'submitted', 'approved' or 'rejected'. Null when `verification_id` is.
+	VerificationState *string `json:"verification_state,omitempty"`
 }
 
 // PendingPurchaseState 'waiting' for approval (or for credits), 'bought' (see `number_id`), or 'stopped' (see `stopped_reason`).
