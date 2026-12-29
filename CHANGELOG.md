@@ -4,6 +4,14 @@ All notable changes to Hail are documented here. The format is based on [Keep a 
 
 ## [Unreleased]
 
+### Added
+
+- Integrations: connect GoHighLevel, and your agent knows returning customers, saves new leads with what they need, and books appointments in your calendars.
+
+### Fixed
+
+- Texts and emails: after your agent books an appointment, its next replies remember it and stand by the time.
+
 ## [0.78.0] (2026-12-29)
 
 A number waiting for approval now says which registration it will be bought with.
@@ -25,7 +33,6 @@ Component versions cut alongside this release:
 ### Added
 
 - Calls: read and change your workspace call settings (caller language, recording, time limit, AI line) with `GET` and `PATCH /v1/call-settings`, MCP, CLI (`hail call settings`) and SDK.
-- Integrations: connect GoHighLevel, and your agent knows returning customers, saves new leads with what they need, and books appointments in your calendars.
 
 ### Changed
 
@@ -34,7 +41,6 @@ Component versions cut alongside this release:
 
 ### Fixed
 
-- Texts and emails: after your agent books an appointment, its next replies remember it and stand by the time.
 - Calls: when the caller says something while the agent gets its answer ready, and that answer already covers it, like "Are you there?", the agent does not reply to it again a turn late. New questions said meanwhile still get their answer.
 - Numbers: a number you picked from the list is found again when you buy it or check its price again, also in countries where the carrier does not answer a search for the whole number.
 
