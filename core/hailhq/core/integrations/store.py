@@ -24,7 +24,17 @@ from hailhq.core.models import Call, Email, IntegrationConnection, PhoneNumber, 
 from hailhq.core.plans import plan_allows
 from hailhq.core.pool import CALL_META_FROM_POOL
 from hailhq.core.schemas import BROWSER, BROWSER_CONTACTS_META
-from sqlalchemy import Integer, Text, cast, delete, func, literal_column, select, update
+from sqlalchemy import (
+    Integer,
+    Text,
+    case,
+    cast,
+    delete,
+    func,
+    literal_column,
+    select,
+    update,
+)
 from sqlalchemy.ext.asyncio import AsyncSession
 
 __all__ = [
@@ -214,6 +224,31 @@ async def _with_contact(
     return replace(person, linked=others.pop(), name=name)
 
 
+async def talk_business_number(
+    db: AsyncSession, org_id: UUID, agent_id: UUID | None
+) -> str | None:
+    """On a conversation from the browser, the number whose place gives the business's local time: the one this
+    agent answers, else the workspace's oldest."""
+    return await db.scalar(
+        select(PhoneNumber.e164)
+        .where(
+            PhoneNumber.organization_id == org_id,
+            PhoneNumber.provisioning_state == "active",
+            PhoneNumber.released_at.is_(None),
+        )
+        .order_by(
+            case(
+                (PhoneNumber.voice_agent_id == agent_id, 0),
+                (PhoneNumber.sms_agent_id == agent_id, 1),
+                else_=2,
+            ),
+            PhoneNumber.created_at,
+            PhoneNumber.id,
+        )
+        .limit(1)
+    )
+
+
 async def business_numbers(db: AsyncSession, where: Where) -> list[str]:
     """The business's own phone numbers in the conversation, the numbers the
     agent's clock section reads its time zone from: the number dialed on an
@@ -224,6 +259,9 @@ async def business_numbers(db: AsyncSession, where: Where) -> list[str]:
         call = await db.get(Call, where.id)
         if call is None or call.organization_id != where.organization_id:
             return []
+        if call.transport == BROWSER:
+            number = await talk_business_number(db, call.organization_id, call.agent_id)
+            return [number] if number else []
         if call.direction == "inbound":
             return [call.to_e164] if call.to_e164 else []
         if (call.metadata_ or {}).get(CALL_META_FROM_POOL):

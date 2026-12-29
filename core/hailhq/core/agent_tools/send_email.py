@@ -26,7 +26,12 @@ from hailhq.core.agent_tools.spec import (
     ToolSpec,
     api_answer,
 )
-from hailhq.core.caller_email_lines import caller_email_lines
+from hailhq.core.caller_email_lines import (
+    CallerEmailLines,
+    TalkEmailLines,
+    caller_email_lines,
+    talk_email_lines,
+)
 from hailhq.core.config import settings
 from hailhq.core.email_sender import head_retired_by_other_org
 from hailhq.core.hail_mail import default_workspace_prefix
@@ -120,13 +125,18 @@ def _fill(named: str, unnamed: str, name: str) -> str:
 
 
 def caller_email_subject(
-    subject: str, org_name: str | None, language: str | None = None
+    subject: str,
+    org_name: str | None,
+    language: str | None = None,
+    *,
+    talk: bool = False,
 ) -> str:
-    """The subject of an email to the caller's own address on file: fixed
+    """The subject of an email to the caller's own address on file, or, with
+    ``talk``, to one said in a conversation from the browser: fixed
     words first, in the call's language, so the email list shows why it came
     before any words the caller chose. A long org name is cut so the fixed
     words always fit; the caller's words are cut last."""
-    lines = caller_email_lines(language)
+    lines = talk_email_lines(language) if talk else caller_email_lines(language)
     fixed = len(lines.subject.replace("{org}", "")) + 2  # ": "
     name = _org_name(org_name, min(MAX_ORG_NAME_CHARS, MAX_SUBJECT_CHARS - fixed))
     prefix = _fill(lines.subject, lines.subject_unnamed, name)
@@ -141,19 +151,26 @@ def caller_email_body(
     language: str | None = None,
     *,
     spoken: bool = False,
+    talk: bool = False,
 ) -> str:
     """The body of an email to the caller's own address: a fixed first line
     and footer, in the call's language, around the agent's text. Caller ID
     picked the address on file and can be faked, and nothing proves a
     ``spoken`` address is the caller's, so the reader learns why it came and
-    that they can ignore it."""
-    lines = caller_email_lines(language)
+    that they can ignore it. ``talk``: a conversation from the browser,
+    where only a said address gets these lines."""
     name = _org_name(org_name)
-    footer = (
-        _fill(lines.footer_spoken, lines.footer_spoken_unnamed, name)
-        if spoken
-        else _fill(lines.footer, lines.footer_unnamed, name)
-    )
+    lines: CallerEmailLines | TalkEmailLines
+    if talk:
+        lines = talk_email_lines(language)
+        footer = _fill(lines.footer_spoken, lines.footer_spoken_unnamed, name)
+    else:
+        lines = caller_email_lines(language)
+        footer = (
+            _fill(lines.footer_spoken, lines.footer_spoken_unnamed, name)
+            if spoken
+            else _fill(lines.footer, lines.footer_unnamed, name)
+        )
     return (
         f"{_fill(lines.first_line, lines.first_line_unnamed, name)}\n\n"
         f"{body_text.strip()}\n\n"

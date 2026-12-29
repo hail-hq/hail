@@ -23,6 +23,7 @@ from hailhq.core.browser_calls import (
     open_browser_call,
 )
 from hailhq.core.config import settings
+from hailhq.core.integrations.store import Where, business_numbers
 from hailhq.core.internal_webhook import CallQuote
 from hailhq.core.models import (
     AccountCredit,
@@ -306,6 +307,28 @@ async def test_money_still_held_by_a_finished_talk_is_not_missing_credit(
     assert again is Refusal.ALREADY_RUNNING
 
 
+async def test_a_free_talk_waiting_for_its_close_has_not_used_the_minutes(
+    async_session,
+) -> None:
+    agent = await _agent(async_session)
+    first = (await _open(async_session, agent)).call
+    first.status, first.answered_at = "in_progress", datetime.now(timezone.utc)
+    await async_session.commit()
+    ask = {
+        "organization_id": agent.organization_id,
+        "agent_id": agent.id,
+        "contacts": {},
+    }
+    again = await open_browser_call(
+        async_session, request_id=uuid.uuid4(), roomless=[first.id], **ask
+    )
+    assert again is Refusal.ALREADY_RUNNING
+    await async_session.rollback()
+    await _end(async_session, first, 20)
+    opened = await open_browser_call(async_session, request_id=uuid.uuid4(), **ask)
+    assert opened.call.max_duration_seconds == FREE_TALK_SECONDS - 20
+
+
 async def test_the_clock_follows_the_agents_number(async_session) -> None:
     agent = await _agent(async_session)
     await _credits(async_session, agent.organization_id, 10_000)
@@ -324,6 +347,9 @@ async def test_the_clock_follows_the_agents_number(async_session) -> None:
         await async_session.commit()
     opened = await _open(async_session, agent)
     assert opened.metadata["business_e164"] == "+14155550100"
+    # The calendar tools read the same zone.
+    where = Where(agent.organization_id, "call", opened.call.id)
+    assert await business_numbers(async_session, where) == ["+14155550100"]
 
 
 async def test_a_plan_counts_as_paid(async_session) -> None:

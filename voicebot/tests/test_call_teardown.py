@@ -6,6 +6,7 @@ from unittest.mock import AsyncMock
 from uuid import UUID
 
 import pytest
+from hailhq.core.browser_calls import browser_identity
 from hailhq.core.call_allowance import SAFETY_SECONDS
 from hailhq.voicebot import agent, sip_legs
 from livekit import rtc
@@ -17,7 +18,7 @@ CALL_ID = UUID("11111111-2222-3333-4444-555555555555")
 
 
 @pytest.mark.parametrize(
-    "failure", ["transient", "missing", "stalled", "fallback", "exhausted"]
+    "failure", ["transient", "missing", "stalled", "fallback", "exhausted", "browser"]
 )
 async def test_room_teardown_observes_api_outcome(monkeypatch, caplog, failure):
     ctx = FakeJobContext()
@@ -51,13 +52,21 @@ async def test_room_teardown_observes_api_outcome(monkeypatch, caplog, failure):
     if failure == "exhausted":
         ctx.api.room.remove_participant.side_effect = unavailable
 
+    if failure == "browser":
+        person = browser_identity(CALL_ID)
+        ctx.room.remote_participants = {
+            person: SimpleNamespace(
+                identity=person, kind=rtc.ParticipantKind.PARTICIPANT_KIND_STANDARD
+            )
+        }
+
     # The outer deadline makes an unbounded implementation fail promptly.
     result = await asyncio.wait_for(sip_legs.drop_room(ctx, CALL_ID), timeout=0.5)
 
     expected_attempts = {"transient": 2, "missing": 1}.get(failure, 3)
     assert delete.await_count == expected_attempts
     assert all(c.args[0].room == ctx.room.name for c in delete.await_args_list)
-    assert result is (failure in ("transient", "missing", "fallback"))
+    assert result is (failure in ("transient", "missing", "fallback", "browser"))
     removed = [c.args[0] for c in ctx.api.room.remove_participant.await_args_list]
     assert {r.identity for r in removed} == (
         {"caller", "human"} if failure in ("fallback", "exhausted") else set()

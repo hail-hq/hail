@@ -239,4 +239,7 @@ async def stop(
         else:
             await _delete_room(lk, f"hail-{call.id}")
         await db.refresh(call)
+    elif call.answered_at is None:
+        # Asked again: the room may still be there from a delete that failed.
+        await _delete_room(lk, f"hail-{call.id}")
     return Stopped(id=call.id, status=call.status)

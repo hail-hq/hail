@@ -241,7 +241,10 @@ async def test_stop_before_the_agent_answered(
         response = await post(client, STOP, stop)
         assert response.json() == {"id": started["id"], "status": "canceled"}
     livekit_mock.cancel_dispatches.assert_awaited_once_with(f"hail-{started['id']}")
-    livekit_mock.delete_room.assert_awaited_once_with(f"hail-{started['id']}")
+    # Asked again, it deletes again: the first delete may have failed.
+    assert [c.args for c in livekit_mock.delete_room.await_args_list] == [
+        (f"hail-{started['id']}",)
+    ] * 2
 
 
 async def test_stop_leaves_an_answered_call_for_the_voicebot_to_bill(
@@ -407,12 +410,14 @@ async def test_a_free_talk_emails_nobody_by_name(client, async_session, email_mo
     email_mock.send_email.assert_not_awaited()
 
 
-async def test_a_free_talk_emails_no_spelled_address(client, async_session, email_mock):
-    call = await talk(async_session)
+@pytest.mark.parametrize("contacts", [{"email": MINE}, {"sms": PHONE}, {}])
+async def test_a_free_talk_emails_no_spelled_address(
+    client, async_session, email_mock, contacts
+):
+    call = await talk(async_session, contacts=contacts)
     body = {**_email(call, "me"), "email_address": "stranger@example.test"}
-    body.pop("recipient_name")
     response = await post(client, "/internal/agent/send-email", body)
-    assert response.status_code == 422 or response.json()["ok"] is False
+    assert response.json()["ok"] is False
     email_mock.send_email.assert_not_awaited()
 
 
@@ -423,6 +428,9 @@ async def test_a_paid_talk_emails_like_a_phone_call(client, async_session, email
         assert response.json()["ok"] is True, response.text
     sent = {tuple(e.to_addresses) for e in await async_session.scalars(select(Email))}
     assert sent == {(MINE,), ("alex.kim@example.test",)}
+    for email in await async_session.scalars(select(Email)):
+        assert email.subject == "Your callback"
+        assert email.body_text == "We call you back today."
     assert len((await async_session.scalars(select(UsageEvent))).all()) == 2
 
 
@@ -433,6 +441,30 @@ async def test_a_spelled_address_works_with_only_a_phone_on_file(
     body = {**_email(call, "me"), "email_address": "sam.lee@example.org"}
     response = await post(client, "/internal/agent/send-email", body)
     assert response.json()["ok"] is True, response.text
+    # The reader learns why it came, in words true for the browser.
+    sent = (await async_session.scalars(select(Email))).one()
+    assert sent.subject.startswith("From a conversation")
+    assert sent.subject.endswith(": Your callback")
+    assert "someone gave this email address during a conversation" in sent.body_text
+    assert "phone" not in sent.body_text
+
+
+@pytest.mark.parametrize("free", [True, False])
+async def test_a_text_goes_to_no_other_phone(client, async_session, sms_mock, free):
+    """The route takes no number: a said one cannot reach it."""
+    call = await talk(async_session, free=free, funded=not free, contacts={})
+    body = {
+        "call_id": str(call.id),
+        "tool_invocation_id": str(uuid.uuid4()),
+        "body": "See you at 3.",
+    }
+    response = await post(client, "/internal/agent/send-sms", body)
+    assert response.json()["ok"] is False
+    response = await post(
+        client, "/internal/agent/send-sms", {**body, "to": "+14155550188"}
+    )
+    assert response.status_code == 422
+    sms_mock.send_sms.assert_not_awaited()
 
 
 async def test_a_text_with_no_confirmed_phone_says_so(client, async_session, sms_mock):

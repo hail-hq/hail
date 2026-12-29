@@ -8,6 +8,7 @@ import logging
 from typing import Any
 from uuid import UUID
 
+from hailhq.core.browser_calls import browser_identity
 from hailhq.core.call_limits import HANDOVER_SILENCE_SECONDS
 from livekit import rtc
 from livekit.api import (
@@ -102,8 +103,9 @@ async def drop_room(ctx: Any, call_id: UUID, deadline: float | None = None) -> b
             pass
         return False
 
-    # Remove only this job's phone legs; leave non-phone participants alone.
-    identities = _phone_leg_identities(ctx)
+    # Remove only the people on this job's call: its phone legs and the person
+    # in the browser.
+    identities = _leg_identities(ctx, call_id)
     if not identities:
         # No phone leg in view: most likely gone already, but the room API
         # never confirmed it.
@@ -119,11 +121,12 @@ async def drop_room(ctx: Any, call_id: UUID, deadline: float | None = None) -> b
     return False
 
 
-def _phone_leg_identities(ctx: Any) -> list[str]:
+def _leg_identities(ctx: Any, call_id: UUID) -> list[str]:
     return [
         p.identity
         for p in ctx.room.remote_participants.values()
         if getattr(p, "kind", None) == rtc.ParticipantKind.PARTICIPANT_KIND_SIP
+        or p.identity == browser_identity(call_id)
     ]
 
 
