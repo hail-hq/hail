@@ -99,7 +99,7 @@ from hail.models import (
     WhoamiResponse,
 )
 
-__version__ = "0.48.0"
+__version__ = "0.49.0"
 
 __all__ = [
     # helpers

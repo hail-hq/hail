@@ -4,6 +4,17 @@ All notable changes to Hail are documented here. The format is based on [Keep a 
 
 ## [Unreleased]
 
+## [0.78.0] (2026-12-29)
+
+A number waiting for approval now says which registration it will be bought with.
+
+Component versions cut alongside this release:
+**SDK `0.49.0`**, **CLI `0.67.0`**, **MCP server `0.25.0`**.
+
+### Added
+
+- Numbers: a number Hail buys on approval says which registration buys it, and its state (`verification_id` and `verification_state` in the API, MCP and SDK, a DOCUMENTS column in the CLI). When an approval you already have buys it after 24 hours, `buys_after` says from when.
+
 ## [0.77.0] (2026-12-29)
 
 Your agent keeps to its own language for the whole call, and you can read and change your workspace call settings from the API, MCP, CLI and SDK.
