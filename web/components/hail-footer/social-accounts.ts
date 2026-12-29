@@ -38,7 +38,7 @@ export const SOCIAL_ACCOUNTS = {
   },
   instagram: {
     label: "Instagram",
-    href: "https://www.instagram.com/hail.so_",
+    href: "https://www.instagram.com/hail.agents",
     publishing: "active",
     showOnWebsite: true,
   },
