@@ -214,22 +214,30 @@ async def test_a_phone_call_cannot_make_itself_free(async_session):
 
 
 async def test_the_price_request_is_sent_before_the_job_ends(
-    async_session, monkeypatch
+    async_session, run, monkeypatch
 ):
     """The job process exits once its shutdown returns, which would drop a
-    request still on its way."""
+    request still on its way. The end of the call itself never waits on it."""
     call = await _call(async_session)
-    call.status = "in_progress"
-    call.answered_at = datetime.now(timezone.utc) - timedelta(seconds=30)
+    ctx, _ = run(call)
+    ctx.room.join(browser_identity(call.id))
+    await agent_mod.entrypoint(ctx)
+    await async_session.refresh(call)
+    call.answered_at -= timedelta(seconds=72)
     await async_session.commit()
-    sent = []
+    sent, room_closed = [], []
 
     async def slow(path, payload):
-        await asyncio.sleep(0.05)
+        await asyncio.sleep(0.2)
         sent.append(path)
 
+    async def close_room(*_args):
+        room_closed.append(list(sent))
+
     monkeypatch.setattr(internal_webhook, "_post", slow)
-    await agent_mod.on_call_end(call.id, room_name="hail-x")
+    monkeypatch.setattr(agent_mod, "finish_room_teardown", close_room)
+    await _finish(ctx)
+    assert room_closed == [[]]
     assert sent == ["/api/internal/usage-events/rate"]
 
 

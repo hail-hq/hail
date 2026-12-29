@@ -4097,9 +4097,9 @@ async def on_call_end(
 
     await _revive_skipped_texts(call_id)
     if usage_event_id is not None:
+        # The caller waits for it once the line is down (finish_pending): a
+        # slow website must not hold up the end of the call.
         notify_usage_event_recorded(usage_event_id)
-        # The job process may exit as soon as the shutdown returns.
-        await finish_pending()
 
 
 # ChatMessage.metrics key -> turn payload key, per turn role. The payload
@@ -4606,6 +4606,7 @@ async def _walk_flow(
                 )
                 telemetry_span.end()
             await asyncio.to_thread(flush_telemetry)
+            await finish_pending()
 
     async def _walk_shutdown() -> None:
         if bridge_state.get("agent_started"):
@@ -4936,6 +4937,7 @@ async def _run_call(
         await record_call_legs(call_id, legs.records())
         if browser_person is not None:
             await _delete_talk_room(ctx, call_id)
+        await finish_pending()
         ctx.shutdown(reason="caller_left")
         return
 
@@ -5081,6 +5083,7 @@ async def _run_call(
         await finish_walk_recording(
             ctx, call_id, bridge_state.pop("recording_task", None)
         )
+        await finish_pending()
         ctx.shutdown(reason="provider_key_error")
         return
 
@@ -5726,8 +5729,13 @@ async def _run_call(
                     # job process, nor wait behind a recording upload.
                     await finish_room_teardown(bridge_state, call_id)
                 finally:
-                    # Last: the upload needs no room, and can take seconds.
-                    await finish_recorders(ctx, call_id, recorder, walk_recording)
+                    # The upload needs no room, and can take seconds.
+                    try:
+                        await finish_recorders(ctx, call_id, recorder, walk_recording)
+                    finally:
+                        # Last: the job process exits after this, and a price
+                        # request still on its way would be lost.
+                        await finish_pending()
 
     # From here this shutdown ends the call; a call flow walk's no longer.
     # It also ends a recording the walk started (finish_recorders).
