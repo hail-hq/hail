@@ -33,6 +33,7 @@ from hailhq.core.agent_tools.spec import (
     ToolSpec,
 )
 from hailhq.core.handover import ON_CALL_LINE
+from hailhq.core.schemas import BROWSER
 from hailhq.core.welcome_calls import sample_step
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -341,15 +342,23 @@ def bind(metadata: dict[str, Any]) -> ToolSpec | None:
         # connecting them and that it is still here while it rings.
         return None
 
+    # A conversation from the browser has no phone number to ring from: the
+    # tool's answer says who a phone call would reach.
+    how = (
+        "The caller talks from the browser, so no phone rings and nobody is "
+        "connected: say nothing before you call this tool, then tell the "
+        "caller what its answer says. Never say that you are connecting them."
+        if metadata.get("transport") == BROWSER
+        else "First tell the caller you are connecting them, and that you are "
+        "still here while it rings so they can say stop if they change their "
+        "mind. This tool starts the ring and returns at once; say nothing "
+        "more unless the caller speaks."
+    )
     return dataclasses.replace(
         SPEC,
         description=(
             "Connect the caller to a person on the team when they ask for a "
-            "person or when the note says so. First tell the caller you are "
-            "connecting them, and that you are still here while it rings so "
-            "they can say stop if they change their mind. This tool starts "
-            "the ring and returns at once; say nothing more unless the "
-            f"caller speaks. People: {menu}."
+            f"person or when the note says so. {how} People: {menu}."
         ),
         parameters={
             "type": "object",

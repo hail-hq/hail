@@ -86,7 +86,7 @@ from hailhq.core.inbound_calls import (
     finish_check,
     open_inbound_call,
 )
-from hailhq.core.internal_webhook import notify_usage_event_recorded
+from hailhq.core.internal_webhook import finish_pending, notify_usage_event_recorded
 from hailhq.core.languages import SUPPORTED_LANGUAGES
 from hailhq.core.livekit import VOICE_READY_ATTRIBUTE
 from hailhq.core.models import Call, CallBalanceHold, CallEvent, UsageEvent
@@ -4098,6 +4098,8 @@ async def on_call_end(
     await _revive_skipped_texts(call_id)
     if usage_event_id is not None:
         notify_usage_event_recorded(usage_event_id)
+        # The job process may exit as soon as the shutdown returns.
+        await finish_pending()
 
 
 # ChatMessage.metrics key -> turn payload key, per turn role. The payload

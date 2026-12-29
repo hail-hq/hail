@@ -12,6 +12,7 @@ from typing import Any
 from unittest.mock import AsyncMock
 
 import pytest
+from hailhq.core import internal_webhook
 from hailhq.core.agent_tools import extend_call
 from hailhq.core.browser_calls import browser_identity, close_unanswered
 from hailhq.core.call_end_reasons import CallEndReason
@@ -210,6 +211,26 @@ async def test_a_phone_call_cannot_make_itself_free(async_session):
     await async_session.commit()
     await agent_mod.on_call_end(call.id, room_name="hail-x")
     assert len(await _usage(async_session)) == 1
+
+
+async def test_the_price_request_is_sent_before_the_job_ends(
+    async_session, monkeypatch
+):
+    """The job process exits once its shutdown returns, which would drop a
+    request still on its way."""
+    call = await _call(async_session)
+    call.status = "in_progress"
+    call.answered_at = datetime.now(timezone.utc) - timedelta(seconds=30)
+    await async_session.commit()
+    sent = []
+
+    async def slow(path, payload):
+        await asyncio.sleep(0.05)
+        sent.append(path)
+
+    monkeypatch.setattr(internal_webhook, "_post", slow)
+    await agent_mod.on_call_end(call.id, room_name="hail-x")
+    assert sent == ["/api/internal/usage-events/rate"]
 
 
 async def test_the_agent_waits_for_the_person_to_join(async_session, run):
