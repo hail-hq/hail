@@ -94,13 +94,16 @@ file names or text: only ids, counts and exception types.
 from __future__ import annotations
 
 import asyncio
+import errno
 import json
 import logging
+import shutil
 import time
 from collections.abc import Callable
 from contextlib import AbstractAsyncContextManager
 from datetime import datetime, timedelta, timezone
-from tempfile import TemporaryDirectory
+from pathlib import Path
+from tempfile import TemporaryDirectory, gettempdir
 from uuid import UUID
 
 from botocore.exceptions import BotoCoreError, ClientError
@@ -182,6 +185,10 @@ _DENIED = frozenset({"AccessDenied", "403"})
 # held) fails, whatever held it up (an outage that never counted a try).
 STALE_AFTER = timedelta(days=1)
 _SPENT = "the file could not be read"
+# Where a stored file is read from, and the disk space left to the rest.
+_FOLDER = "hail-knowledge-"
+_DISK_KEPT_FREE = 2 * 1024**3
+_DISK_ERRORS = frozenset({errno.ENOSPC, errno.EDQUOT, errno.EROFS, errno.EACCES})
 _DAMAGED = "the file is damaged, so it does not open"
 _GONE_REASON = "the file is no longer stored"
 LEASE = timedelta(minutes=15)
@@ -322,6 +329,7 @@ class KnowledgeIngestWorker:
         """Delete closed accounts' knowledge, ingest documents until none is
         waiting, then embed pieces. Returns how many documents were
         finished."""
+        await asyncio.to_thread(sweep_folders)
         await self._forget_closed_orgs()
         await self._forget_ended_plans()
         await self._expire_held()
@@ -896,6 +904,8 @@ class KnowledgeIngestWorker:
                     raise
                 raise _Unavailable(f"bucket ({code or 'error'})") from exc
             except (BotoCoreError, OSError) as exc:
+                if isinstance(exc, OSError) and exc.errno in _DISK_ERRORS:
+                    raise  # This server's disk: uses a try, unlike the bucket.
                 raise _Unavailable(f"bucket ({type(exc).__name__})") from exc
 
         # Cutting 8 MB of text counts tokens many times: off the event loop.
@@ -1052,6 +1062,17 @@ class KnowledgeIngestWorker:
         return True
 
 
+def sweep_folders() -> None:
+    """Delete the folders of reads whose process was killed: older than any
+    read may take."""
+    for folder in Path(gettempdir()).glob(f"{_FOLDER}*"):
+        try:
+            if time.time() - folder.stat().st_mtime > LEASE.total_seconds():
+                shutil.rmtree(folder, ignore_errors=True)
+        except OSError:
+            continue
+
+
 async def read_stored_file(
     s3: S3MailClient, key: str, size: int, content_type: str
 ) -> dict:
@@ -1059,7 +1080,10 @@ async def read_stored_file(
     disk and is read there, so its size costs no memory. ``ValueError`` when
     storage holds another size, ``FileRefused`` when it cannot be read. Used
     by the worker, the whole-file tag search and the tag backfill."""
-    with TemporaryDirectory(prefix="hail-knowledge-") as folder:
+    if shutil.disk_usage(gettempdir()).free < size + _DISK_KEPT_FREE:
+        logger.error("knowledge: no disk space to read a file of %d bytes", size)
+        raise OSError(errno.ENOSPC, "not enough disk space to read the file")
+    with TemporaryDirectory(prefix=_FOLDER) as folder:
         path = f"{folder}/file"
         await s3.fetch_file(key, path, size=size)
         if not await asyncio.to_thread(file_matches_type, path, content_type):

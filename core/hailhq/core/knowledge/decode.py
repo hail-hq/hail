@@ -71,6 +71,11 @@ MAX_TEXT_BYTES = 8 * 1024 * 1024
 MAX_PDF_PAGES = 2000
 MAX_DOCX_XML_BYTES = 32 * 1024 * 1024
 MAX_ZIP_ENTRIES = 2000
+# Each photo of a Word file is a part; only its text part is ever read.
+MAX_DOCX_ENTRIES = 50_000
+# PDFium keeps what it read of each page until the document closes, so a long
+# one is opened again after this many pages.
+_PAGES_PER_OPEN = 20
 # Data rows of one file, all of its tables together.
 MAX_CSV_ROWS = 100_000
 # Unpacked XML of every part of an Excel package together.
@@ -158,29 +163,34 @@ def _paragraphs(text: str, page: int | None, budget: _Budget, *, markdown: bool)
     return blocks
 
 
-def _pdf(raw: bytes | str, budget: _Budget):
+def _open_pdf(raw: bytes | str) -> pdfium.PdfDocument:
     try:
-        pdf = pdfium.PdfDocument(raw)
+        return pdfium.PdfDocument(raw)
     except Exception:
         raise DecodeError("the PDF could not be opened") from None
-    with pdf:
+
+
+def _pdf(raw: bytes | str, budget: _Budget):
+    with _open_pdf(raw) as pdf:
         pages = len(pdf)
-        if pages > MAX_PDF_PAGES:
-            raise DecodeError(f"the PDF has more than {MAX_PDF_PAGES} pages")
-        blocks = []
-        chars = 0
-        for index in range(pages):
-            page = pdf[index]
-            try:
-                textpage = page.get_textpage()
+    if pages > MAX_PDF_PAGES:
+        raise DecodeError(f"the PDF has more than {MAX_PDF_PAGES} pages")
+    blocks = []
+    chars = 0
+    for first in range(0, pages, _PAGES_PER_OPEN):
+        with _open_pdf(raw) as pdf:
+            for index in range(first, min(first + _PAGES_PER_OPEN, pages)):
+                page = pdf[index]
                 try:
-                    text = textpage.get_text_range()
+                    textpage = page.get_textpage()
+                    try:
+                        text = textpage.get_text_range()
+                    finally:
+                        textpage.close()
                 finally:
-                    textpage.close()
-            finally:
-                page.close()
-            chars += len(text.strip())
-            blocks.extend(_paragraphs(text, index + 1, budget, markdown=False))
+                    page.close()
+                chars += len(text.strip())
+                blocks.extend(_paragraphs(text, index + 1, budget, markdown=False))
     if pages == 0 or chars < MIN_PDF_CHARS_PER_PAGE * pages:
         raise DecodeError(
             "the pages are pictures with no text in them, so there is nothing "
@@ -196,7 +206,7 @@ def _docx(raw: bytes | str, budget: _Budget):
         raise DecodeError("the DOCX file could not be opened") from None
     with archive:
         infos = archive.infolist()
-        if len(infos) > MAX_ZIP_ENTRIES:
+        if len(infos) > MAX_DOCX_ENTRIES:
             raise DecodeError("the DOCX file has too many parts")
         try:
             info = archive.getinfo("word/document.xml")

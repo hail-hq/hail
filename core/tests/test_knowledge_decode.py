@@ -612,3 +612,13 @@ def test_a_very_wide_word_table_stops_at_the_text_limit(
 def test_only_a_large_file_is_read_with_more_memory() -> None:
     assert memory_limit(500_000) == memory_limit(25 * 1024**2) == 1024**3
     assert memory_limit(100 * 1024**2) > 1024**3
+
+
+def test_a_word_file_may_hold_thousands_of_photos() -> None:
+    files = {f"word/media/image{i}.jpg": b"x" for i in range(3000)}
+    raw = make_docx("<w:p><w:r><w:t>Hello there.</w:t></w:r></w:p>")
+    out = io.BytesIO(raw)
+    with zipfile.ZipFile(out, "a") as archive:
+        for name, data in files.items():
+            archive.writestr(name, data)
+    assert decode(DOCX, out.getvalue())["blocks"][0]["t"] == "Hello there."

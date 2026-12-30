@@ -48,8 +48,9 @@ from hailhq.core.db import background_context, get_session, session_scope
 from hailhq.core.file_uploads import (
     KNOWLEDGE_FILE_TYPES,
     delete_upload_objects,
+    knowledge_max_bytes,
 )
-from hailhq.core.isolated_process import large_file_slot
+from hailhq.core.isolated_process import LARGE_FILE_BYTES, large_file_slot
 from hailhq.core.knowledge.access import (
     STORAGE_FULL,
     WORKSPACE_FULL,
@@ -277,7 +278,13 @@ async def ensure_room(
     for every limit a new document is checked against: ``add_document``
     and ``POST /knowledge/uploads``. Under the workspace's knowledge lock."""
     limit = file_limit(limits, content_type)
-    if size_bytes > limit:
+    # Over a plan's whole storage but not over the type's own limit: a larger
+    # plan takes the file, so that is "no room" (409), not "too large".
+    if size_bytes > limit and not (
+        limits.source == "plan"
+        and limit == limits.max_total_bytes
+        and size_bytes <= knowledge_max_bytes(content_type)
+    ):
         raise HTTPException(
             status_code=http_status.HTTP_413_CONTENT_TOO_LARGE,
             detail=f"the file is larger than {limit} bytes",
@@ -805,6 +812,10 @@ async def find_knowledge_document_tags(
             # little memory, and live calls run beside it.
             loop = asyncio.get_running_loop()
             slot = _decode_slots.setdefault(loop, asyncio.Semaphore(1))
+            # A large file takes longer, and has a slot of its own below: the
+            # other files do not wait for it.
+            if stored.size_bytes > LARGE_FILE_BYTES:
+                slot = asyncio.Semaphore(1)
             try:
                 await asyncio.wait_for(slot.acquire(), timeout=_DECODE_WAIT_S)
             except TimeoutError as exc:
@@ -826,11 +837,11 @@ async def find_knowledge_document_tags(
                         raise
                     except ValueError as exc:
                         raise FileRefused("size") from exc
-                # Still under the slot: the decoded file is the large part.
-                parts = await asyncio.to_thread(
-                    tag_parts, stored.name, decoded, full=True
-                )
-                del decoded
+                    # Still under the slot: the decoded file is the large part.
+                    parts = await asyncio.to_thread(
+                        tag_parts, stored.name, decoded, full=True
+                    )
+                    del decoded
             finally:
                 slot.release()
         except (_Busy, TimeoutError) as exc:

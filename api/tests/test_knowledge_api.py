@@ -971,15 +971,15 @@ async def test_held_documents_take_the_smallest_plan_limits(
         await knowledge_routes.ensure_room(
             async_session, org, limits, 100 * 1024 * 1024, _PDF
         )
-        == 1024 * 1024 * 1024
+        == 100 * 1024 * 1024
     )
-    # A file may fill the plan's storage: past that, the storage is full.
+    # A file may fill the plan's storage, and no more.
     with pytest.raises(HTTPException) as no_room:
         await knowledge_routes.ensure_room(
             async_session, org, limits, 100 * 1024 * 1024 + 1, _PDF
         )
     assert no_room.value.status_code == 409
-    assert "knowledge base is full" in no_room.value.detail
+    assert "more knowledge storage" in no_room.value.detail
     for _ in range(5):
         upload = await _stored_upload(async_session, org)
         async_session.add(
@@ -1376,14 +1376,14 @@ async def test_workspace_byte_cap_refuses_links_and_documents(
     )
     await async_session.commit()
     resp = await _link(client, plain)
-    assert resp.status_code == 409 and "knowledge base is full" in resp.text
+    assert resp.status_code == 409 and "more knowledge storage" in resp.text
     upload = await _stored_upload(async_session, org)
     resp = await client.post(
         "/v1/knowledge/documents",
         json={"upload_id": str(upload.id)},
         headers=_auth(plain),
     )
-    assert resp.status_code == 409 and "knowledge base is full" in resp.text
+    assert resp.status_code == 409 and "more knowledge storage" in resp.text
 
 
 async def test_workspace_byte_cap_counts_the_new_file(
@@ -1401,7 +1401,7 @@ async def test_workspace_byte_cap_counts_the_new_file(
         json={"upload_id": str(upload.id)},
         headers=_auth(plain),
     )
-    assert resp.status_code == 409 and "knowledge base is full" in resp.text
+    assert resp.status_code == 409 and "more knowledge storage" in resp.text
     limits = await async_session.get(OrganizationKnowledge, org)
     limits.max_total_bytes = upload.size_bytes
     await async_session.commit()

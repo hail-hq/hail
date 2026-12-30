@@ -117,10 +117,13 @@ KNOWLEDGE_LINK_MAX_BYTES = 25 * 1024 * 1024
 
 # How long an upload link works, and how many unused ones an org may hold.
 LINK_TTL = timedelta(minutes=15)
-# How long a direct upload may take in all (``POST /knowledge/uploads``): the
-# largest file on a slow connection. It expires after ``LINK_TTL``, and each
+# How long a direct upload may take in all (``POST /knowledge/uploads``), at
+# least (``direct_upload_ttl``). It expires after ``LINK_TTL``, and each
 # signed request renews that, so an abandoned one stops counting soon.
 DIRECT_UPLOAD_TTL = timedelta(hours=1)
+# The slowest connection a large direct upload gets enough time for, in bytes a
+# second (1 Mbit/s).
+_SLOW_UPLOAD = 125_000
 MAX_PENDING_LINKS = 50
 # The link sweep waits this long past a link's expiry, so a PUT whose body
 # arrived in time can still write S3 and mark the link used.
@@ -174,6 +177,11 @@ def knowledge_max_bytes(content_type: str) -> int:
     if content_type in ("application/pdf", DOCX_TYPE):
         return KNOWLEDGE_MAX_FILE_BYTES
     return KNOWLEDGE_MAX_OTHER_BYTES
+
+
+def direct_upload_ttl(size_bytes: int) -> timedelta:
+    """How long a direct upload of this size may take in all."""
+    return max(DIRECT_UPLOAD_TTL, timedelta(seconds=size_bytes / _SLOW_UPLOAD))
 
 
 def max_bytes(purpose: str) -> int:
@@ -617,6 +625,7 @@ __all__ = [
     "delete_kept_files",
     "delete_org_verification_uploads",
     "delete_upload_objects",
+    "direct_upload_ttl",
     "discard_stored_files",
     "file_matches_type",
     "hash_token",

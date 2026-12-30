@@ -165,7 +165,7 @@ def ask_for_more(limits: OrganizationKnowledge) -> str:
     if limits.source == "plan":
         return ""
     who = "Hail support" if quotes_enabled() else "your Hail operator"
-    return f", or ask {who} for more"
+    return f"; {who} can raise it"
 
 
 def documents_full_detail(limits: OrganizationKnowledge) -> str:
@@ -183,14 +183,11 @@ def file_limit(limits: OrganizationKnowledge, content_type: str) -> int:
     own ``max_file_bytes``."""
     largest = knowledge_max_bytes(content_type)
     if limits.source == "plan" and limits.max_total_bytes is not None:
-        return largest
+        return min(largest, limits.max_total_bytes)
     return min(largest, limits.max_file_bytes)
 
 
-WORKSPACE_FULL = (
-    "this workspace's knowledge base is full; a plan with more knowledge "
-    "storage makes room"
-)
+WORKSPACE_FULL = "the file needs more knowledge storage than the workspace has left"
 STORAGE_FULL = (
     "Hail's knowledge storage is full for now; no new documents can be "
     "added. Contact Hail support"

@@ -8,6 +8,7 @@ import asyncio
 import builtins
 import inspect
 import logging
+import os
 import re
 import time
 import uuid
@@ -15,6 +16,7 @@ from contextlib import asynccontextmanager
 from datetime import datetime, timedelta, timezone
 from decimal import Decimal
 from pathlib import Path
+from unittest.mock import AsyncMock
 
 import numpy as np
 import pytest
@@ -1374,6 +1376,35 @@ async def test_one_file_has_its_own_piece_cap(
     doc = await async_session.get(KnowledgeDocument, doc_id)
     await async_session.refresh(doc)
     assert doc.status == "failed" and "one file may hold (2 pieces)" in doc.error
+
+
+def test_folders_of_killed_reads_are_deleted(tmp_path, monkeypatch) -> None:
+    monkeypatch.setattr(ingest_module, "gettempdir", lambda: str(tmp_path))
+    old, new, other = (
+        tmp_path / name for name in ("hail-knowledge-a", "hail-knowledge-b", "else")
+    )
+    for folder in (old, new, other):
+        folder.mkdir()
+        (folder / "file").write_bytes(b"x")
+    past = time.time() - ingest_module.LEASE.total_seconds() - 60
+    os.utime(old, (past, past))
+    os.utime(other, (past, past))
+    ingest_module.sweep_folders()
+    assert not old.exists() and new.exists() and other.exists()
+
+
+async def test_a_full_disk_uses_a_try_and_downloads_nothing(
+    async_session, worker, s3, monkeypatch
+) -> None:
+    monkeypatch.setattr(ingest_module, "_DISK_KEPT_FREE", 1 << 60)
+    org = uuid.uuid4()
+    doc_id = await add_document(async_session, s3, org, b"Hello there.")
+    s3.fetch_file = AsyncMock()
+    await worker.tick()
+    doc = await async_session.get(KnowledgeDocument, doc_id)
+    await async_session.refresh(doc)
+    assert doc.status == "pending" and doc.attempts == 1
+    s3.fetch_file.assert_not_called()
 
 
 def test_no_reason_gives_the_customer_work() -> None:

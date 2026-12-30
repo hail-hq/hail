@@ -42,7 +42,9 @@ def test_plan_row_full_only_deletes(monkeypatch: pytest.MonkeyPatch) -> None:
 
 def test_staff_row_full_names_who_raises_it(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(access, "quotes_enabled", lambda: True)
-    assert "Hail support" in access.documents_full_detail(_limits("staff"))
+    assert access.documents_full_detail(_limits("staff")) == (
+        "the workspace holds its limit of 10 documents; Hail support can raise it"
+    )
     monkeypatch.setattr(access, "quotes_enabled", lambda: False)
     detail = access.documents_full_detail(_limits("staff"))
     assert "your Hail operator" in detail
