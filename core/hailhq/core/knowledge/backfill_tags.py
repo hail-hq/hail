@@ -28,8 +28,7 @@ from collections import Counter
 
 from hailhq.core.config import settings
 from hailhq.core.db import session_scope
-from hailhq.core.file_uploads import matches_declared_type
-from hailhq.core.knowledge.ingest import decode_file
+from hailhq.core.knowledge.ingest import read_stored_file
 from hailhq.core.knowledge.tagger import (
     TAG_CHANNEL,
     WORKER_RESERVE,
@@ -121,13 +120,9 @@ async def backfill(store: S3MailClient, *, dry_run: bool = False) -> Counter:
             outcome["skipped"] += 1
             continue
         try:
-            data = await store.fetch_raw(row.s3_key, max_bytes=row.size_bytes)
-            if len(data) != row.size_bytes or not matches_declared_type(
-                data, row.content_type
-            ):
-                raise ValueError("not the uploaded file")
-            decoded = await decode_file(row.content_type, data)
-            del data
+            decoded = await read_stored_file(
+                store, row.s3_key, row.size_bytes, row.content_type
+            )
             written = await tag_document(
                 session_scope,
                 row.organization_id,

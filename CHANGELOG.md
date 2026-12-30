@@ -13,7 +13,7 @@ All notable changes to Hail are documented here. The format is based on [Keep a 
 
 - Integrations: searching for a tool is faster.
 - Texts and emails: after your agent books an appointment, its next replies remember it and stand by the time.
-- Knowledge base: add large PDFs, like manuals full of photos, from the console without splitting them, and PDFs with stray accent marks are read.
+- Knowledge base: add PDFs and Word files as large as your plan's storage from the console, like manuals full of photos, and PDFs with stray accent marks are read.
 
 ## [0.78.0] (2026-12-29)
 

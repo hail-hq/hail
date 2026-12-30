@@ -59,20 +59,19 @@ from hailhq.api.routes.knowledge import (
 )
 from hailhq.core.db import get_session, key_lock
 from hailhq.core.file_uploads import (
-    DIRECT_UPLOAD_TTL,
     KNOWLEDGE_LINK_MAX_BYTES,
     LINK_SWEEP_GRACE,
     LINK_TTL,
     MAX_PENDING_LINKS,
     XLSX_TYPE,
     delete_upload_objects,
+    direct_upload_ttl,
     is_xlsx_package,
-    knowledge_max_bytes,
     matches_declared_type,
     object_key,
     object_prefix,
 )
-from hailhq.core.knowledge.access import knowledge_lock, upload_limits
+from hailhq.core.knowledge.access import knowledge_lock, largest_file, upload_limits
 from hailhq.core.models import FileUpload
 from hailhq.core.s3_mail import S3MailClient
 from hailhq.core.schemas import (
@@ -200,7 +199,7 @@ async def create_knowledge_upload(
     Then sign each storage request with `POST /v1/knowledge/uploads/{id}/sign`,
     send the file, and call `POST /v1/knowledge/uploads/{id}/complete`.
     The upload expires at `expires_at` (15 minutes); each signed request
-    renews that, up to one hour in all. Without a browser, use an upload
+    renews that, up to one hour in all (longer for a file over 450 MB). Without a browser, use an upload
     link (`POST /v1/uploads`) instead.
     """
     if s3 is None:
@@ -287,7 +286,8 @@ async def sign_knowledge_upload(
     `size_bytes`; each part exactly 5 MiB (5242880 bytes), the last part
     the rest: storage refuses any other size. The URL works for 5 minutes
     at most. Signing also renews the upload: 15 more minutes, up to one
-    hour after it started (the full hour for a whole-file `PUT` over 25 MB).
+    hour after it started, longer for a file over 450 MB (all of that time
+    at once for a whole-file `PUT` over 25 MB).
     """
     if s3 is None:
         raise _unavailable()
@@ -316,7 +316,7 @@ async def sign_knowledge_upload(
         and body.s3_upload_id is None
         and (size or 0) > KNOWLEDGE_LINK_MAX_BYTES
     )
-    renewed = created + DIRECT_UPLOAD_TTL
+    renewed = created + direct_upload_ttl(size or 0)
     if not whole:
         renewed = min(db_now + LINK_TTL, renewed)
     # Not on every part: once a few minutes are gone.
@@ -448,7 +448,8 @@ async def complete_knowledge_upload(
         raise _expired()
     key, content_type, declared = row.s3_key, row.content_type, row.size_bytes or 0
     limits = await upload_limits(db, org)
-    limit = min(knowledge_max_bytes(content_type), limits.max_file_bytes)
+    # Not the room left: without room the stored file is kept (409, below).
+    limit = largest_file(limits, content_type)
     # No lock or transaction is held during the storage calls.
     await db.rollback()
 

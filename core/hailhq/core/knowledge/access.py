@@ -58,6 +58,7 @@ from hailhq.core.db import key_lock, session_scope
 from hailhq.core.file_uploads import (
     KNOWLEDGE_DOCUMENTS_PREFIX,
     delete_upload_objects,
+    knowledge_max_bytes,
     object_prefix,
 )
 from hailhq.core.internal_webhook import quotes_enabled
@@ -105,12 +106,14 @@ __all__ = [
     "delete_expired_held",
     "delete_org_knowledge",
     "ended_plan_knowledge_due",
+    "file_limit",
     "held_limits",
     "involves_database",
     "knowledge_bytes",
     "knowledge_limits",
     "knowledge_lock",
     "knowledge_off_detail",
+    "largest_file",
     "log_failure",
     "piece_bytes",
     "plan_end_keeps",
@@ -125,7 +128,7 @@ __all__ = [
 logger = logging.getLogger(__name__)
 T = TypeVar("T")
 
-GLOBAL_MAX_BYTES = 300 * 1024 * 1024
+GLOBAL_MAX_BYTES = 1024**3
 # What one piece's vector counts toward ``GLOBAL_MAX_BYTES``: about 3 KB of
 # halfvec(1536) and about as much for its entry in the HNSW index.
 PIECE_VECTOR_BYTES = 6 * 1024
@@ -163,20 +166,40 @@ def ask_for_more(limits: OrganizationKnowledge) -> str:
     if limits.source == "plan":
         return ""
     who = "Hail support" if quotes_enabled() else "your Hail operator"
-    return f", or ask {who} for more"
+    return f"; {who} can raise it"
 
 
 def documents_full_detail(limits: OrganizationKnowledge) -> str:
     """The 409 detail when a workspace holds its most documents."""
     return (
-        f"the workspace holds its limit of {limits.max_documents} documents; "
-        f"delete one to add another{ask_for_more(limits)}"
+        f"the workspace holds its limit of {limits.max_documents} documents"
+        f"{ask_for_more(limits)}"
     )
 
 
+def largest_file(limits: OrganizationKnowledge, content_type: str) -> int:
+    """Over this, a file is too large whatever room there is (413). A plan
+    sells storage, so a row with a storage limit has no file limit of its
+    own, only the type's. A row without one keeps its ``max_file_bytes``."""
+    largest = knowledge_max_bytes(content_type)
+    if limits.max_total_bytes is not None:
+        return largest
+    return min(largest, limits.max_file_bytes)
+
+
+def file_limit(limits: OrganizationKnowledge, content_type: str) -> int:
+    """The largest file of this type the workspace may add: at most all of
+    its storage. A file between this and ``largest_file`` has no room (409),
+    and a larger plan takes it."""
+    largest = largest_file(limits, content_type)
+    if limits.max_total_bytes is None:
+        return largest
+    return min(largest, limits.max_total_bytes)
+
+
 WORKSPACE_FULL = (
-    "this workspace's knowledge base is full; delete a document to add "
-    "another, or move to a plan with more knowledge storage"
+    "this workspace's knowledge base is full: the file needs more storage than "
+    "is left"
 )
 STORAGE_FULL = (
     "Hail's knowledge storage is full for now; no new documents can be "

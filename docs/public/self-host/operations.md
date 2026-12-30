@@ -847,7 +847,7 @@ positives, tune `HAIL_SMS_ABUSE_MAX_OPT_OUT_RATE` up.
 ## Knowledge base
 
 Off for every workspace until you add its limits row. The defaults (10
-documents, 100 MB per PDF, 25 MB for other types, 1,000 pieces) apply; pass columns to change them:
+documents, 100 MB per PDF or Word file, 25 MB for other types, 1,000 pieces) apply; pass columns to change them:
 
 ```bash
 # Turn it on for one workspace
@@ -873,11 +873,11 @@ psql "$DATABASE_URL" -c \
   searches by keywords only.
 - The database needs pgvector 0.8.0 or later (`halfvec` and iterative
   index scans).
-- All knowledge data together is capped at 300 MB of live data (each
+- All knowledge data together is capped at 1 GB of live data (each
   piece's text and search words plus about 6 KB for its vector and row;
   new uploads answer 409 past it).
   The abuse monitor also emails `HAIL_SUPPORT_EMAIL` once a day while the
-  whole database is over 200 MB (needs `HAIL_MAIL_BASE_DOMAIN`).
+  whole database is over 1.5 GB (needs `HAIL_MAIL_BASE_DOMAIN`).
 
 ## Carry-forwards / open work
 

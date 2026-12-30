@@ -11,6 +11,7 @@ import zipfile
 import openpyxl
 import pytest
 from hailhq.core.isolated_process import run_isolated
+from hailhq.core.knowledge import decode as decode_module
 from hailhq.core.knowledge.decode import (
     DOCX,
     XLSX,
@@ -438,31 +439,30 @@ def test_text_size_is_capped(monkeypatch: pytest.MonkeyPatch) -> None:
         decode("text/plain", ("word " * 100).encode())
 
 
-async def test_child_process_reads_and_reports_errors() -> None:
-    out = await run_isolated(
-        "hailhq.core.knowledge.decode",
-        "text/plain",
-        stdin=b"Hello there.",
-        timeout_s=30,
-        max_output=1024 * 1024,
+async def test_child_process_reads_and_reports_errors(tmp_path) -> None:
+    async def read(content_type: str, data: bytes) -> dict:
+        path = tmp_path / "file"
+        path.write_bytes(data)
+        out = await run_isolated(
+            "hailhq.core.knowledge.decode",
+            content_type,
+            str(path),
+            stdin=b"",
+            timeout_s=30,
+            max_output=1024 * 1024,
+        )
+        return json.loads(out)
+
+    assert (await read("text/plain", b"Hello there."))["blocks"][0]["t"] == (
+        "Hello there."
     )
-    assert json.loads(out)["blocks"][0]["t"] == "Hello there."
-    out = await run_isolated(
-        "hailhq.core.knowledge.decode",
-        "image/png",
-        stdin=b"x",
-        timeout_s=30,
-        max_output=1024 * 1024,
-    )
-    assert json.loads(out) == {"error": "this file type cannot be read"}
-    out = await run_isolated(
-        "hailhq.core.knowledge.decode",
-        XLSX,
-        stdin=_workbook({"Sheet": [["Serial"], ["SNTEST00017"]]}),
-        timeout_s=30,
-        max_output=1024 * 1024,
-    )
-    assert json.loads(out)["tables"][0]["rows"] == [{"r": 2, "c": ["SNTEST00017"]}]
+    assert await read("image/png", b"x") == {"error": "this file type cannot be read"}
+    word = make_docx("<w:p><w:r><w:t>Hello there.</w:t></w:r></w:p>")
+    assert (await read(DOCX, word))["blocks"][0]["t"] == "Hello there."
+    sheet = _workbook({"Sheet": [["Serial"], ["SNTEST00017"]]})
+    assert (await read(XLSX, sheet))["tables"][0]["rows"] == [
+        {"r": 2, "c": ["SNTEST00017"]}
+    ]
 
 
 def test_docx_reads_through_content_controls_and_nested_tables() -> None:
@@ -613,3 +613,23 @@ def test_a_very_wide_word_table_stops_at_the_text_limit(
 def test_only_a_large_file_is_read_with_more_memory() -> None:
     assert memory_limit(500_000) == memory_limit(25 * 1024**2) == 1024**3
     assert memory_limit(100 * 1024**2) > 1024**3
+
+
+def test_a_word_file_may_hold_thousands_of_photos() -> None:
+    files = {f"word/media/image{i}.jpg": b"x" for i in range(3000)}
+    raw = make_docx("<w:p><w:r><w:t>Hello there.</w:t></w:r></w:p>")
+    out = io.BytesIO(raw)
+    with zipfile.ZipFile(out, "a") as archive:
+        for name, data in files.items():
+            archive.writestr(name, data)
+    assert decode(DOCX, out.getvalue())["blocks"][0]["t"] == "Hello there."
+
+
+def test_a_large_pdf_is_opened_again_but_never_too_often() -> None:
+    mb = 1024**2
+    # Small: one open. Large: about one open for 50 MB.
+    assert decode_module._pages_per_open(2000, 10 * mb, 0.01) == 2000
+    assert decode_module._pages_per_open(2000, 1000 * mb, 0.01) == 100
+    # Slow to open: 15 seconds of opening in all, at least one open.
+    assert decode_module._pages_per_open(2000, 1000 * mb, 5.0) == 667
+    assert decode_module._pages_per_open(2000, 1000 * mb, 40.0) == 2000

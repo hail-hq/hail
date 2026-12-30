@@ -189,12 +189,14 @@ class _HailHTTP:
         params: dict[str, Any] | None = None,
         headers: dict[str, str] | None = None,
         retry: bool = True,
+        timeout: float | None = None,
     ) -> Any:
         """Send a request and return parsed JSON (or ``None`` for 204).
 
         Raises a typed :class:`HailAPIError` subclass on non-2xx responses.
         ``retry=False`` sends once: for a PUT whose body carries a version, a
         retry after a 5xx that saved would come back as a version conflict.
+        ``timeout`` (seconds) replaces the client's own for this request.
         """
         client = self._ensure_client()
         merged_headers: dict[str, str] = {
@@ -220,6 +222,7 @@ class _HailHTTP:
                 json=json,
                 params=clean_params,
                 headers=merged_headers,
+                timeout=httpx.USE_CLIENT_DEFAULT if timeout is None else timeout,
             )
             if resp.status_code < 500 or not retryable or attempt >= MAX_RETRIES:
                 _raise_for_status(resp)

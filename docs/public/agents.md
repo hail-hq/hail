@@ -627,7 +627,7 @@ A web page can send the file straight to storage, without the bytes passing thro
 | CSV      | `text/csv`                                                                | Up to 25 rows a piece, with column names |
 | Excel    | `application/vnd.openxmlformats-officedocument.spreadsheetml.sheet`       | Each visible sheet like a CSV            |
 
-How much your knowledge base holds depends on your plan ([pricing](https://hail.so/pricing)). Split a very long file into smaller files. A piece is about 300 to 500 words of text, or up to 25 rows of a table.
+How much your knowledge base holds depends on your plan ([pricing](https://hail.so/pricing)). A PDF or Word file can be as large as the storage your plan includes, from the console or with `POST /v1/knowledge/uploads`. An upload link takes files up to 25 MB. A piece is about 300 to 500 words of text, or up to 25 rows of a table.
 
 ### What the agent does with it
 
@@ -866,6 +866,7 @@ call ends, or when the stale-call sweep closes the call. The reply age limit
   instructions or in texts it sends.
 - History the tool returns is sent to the agent's LLM, including a bring-your-own endpoint.
 - `send_sms` picks the number in this order:
+
   1. the dialed number, if it can text and is not bound to another agent.
      Bound to this agent: used. Free: it is bound to this agent when the agent
      has `sms_enabled`, else used unbound;

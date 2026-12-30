@@ -66,6 +66,7 @@ from hailhq.core.file_uploads import (
 from hailhq.core.knowledge.access import (
     STORAGE_FULL,
     WORKSPACE_FULL,
+    file_limit,
     knowledge_lock,
     storage_full,
     upload_limits,
@@ -226,7 +227,7 @@ async def create_file_upload(
         await ensure_evidence_room(s3, org)
     limit = max_bytes(body.purpose)
     if body.purpose == "knowledge_document":
-        limit = await _knowledge_file_limit(db, org)
+        limit = await _knowledge_file_limit(db, org, body.content_type)
     # Two links made at once must not both pass the cap. Not org_lock: that
     # one is held through SMS carrier calls.
     await key_lock(db, f"upload-links:{org}")
@@ -281,7 +282,7 @@ async def create_file_upload(
     )
 
 
-async def _knowledge_file_limit(db: AsyncSession, org: UUID) -> int:
+async def _knowledge_file_limit(db: AsyncSession, org: UUID, content_type: str) -> int:
     """The largest knowledge file the workspace may send through a link
     (``held_limits`` while its knowledge base is off), 409 when Hail's knowledge storage is
     full. Under the workspace's knowledge lock, held until the caller
@@ -296,7 +297,7 @@ async def _knowledge_file_limit(db: AsyncSession, org: UUID) -> int:
         raise HTTPException(
             status_code=http_status.HTTP_409_CONFLICT, detail=WORKSPACE_FULL
         )
-    return min(KNOWLEDGE_LINK_MAX_BYTES, limits.max_file_bytes)
+    return min(KNOWLEDGE_LINK_MAX_BYTES, file_limit(limits, content_type))
 
 
 def _server_full() -> bool:
@@ -475,7 +476,7 @@ async def put_file_upload(
             raise HTTPException(
                 status_code=http_status.HTTP_409_CONFLICT, detail=WORKSPACE_FULL
             )
-        limit = min(limit, limits.max_file_bytes)
+        limit = min(limit, file_limit(limits, row.content_type))
     link = {
         "organization_id": org,
         "expires": row.link_expires_at,

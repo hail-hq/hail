@@ -2,7 +2,8 @@
 
 Run by ``hailhq.core.knowledge.ingest`` through ``run_isolated``
 (``core/hailhq/core/isolated_process.py``): ``python -m
-hailhq.core.knowledge.decode <content_type>`` with the file on stdin. The
+hailhq.core.knowledge.decode <content_type> <path>``: a large file is read from
+disk, never held in memory whole. The
 child has no credentials, sets its own CPU and memory limits, and is killed
 when its time is up. It writes JSON on stdout:
 
@@ -46,8 +47,11 @@ import csv
 import datetime
 import io
 import json
+import math
+import os
 import re
 import sys
+import time
 import zipfile
 from xml.etree import ElementTree
 
@@ -69,6 +73,14 @@ MAX_TEXT_BYTES = 8 * 1024 * 1024
 MAX_PDF_PAGES = 2000
 MAX_DOCX_XML_BYTES = 32 * 1024 * 1024
 MAX_ZIP_ENTRIES = 2000
+# Each photo of a Word file is a part; only its text part is ever read.
+MAX_DOCX_ENTRIES = 50_000
+# PDFium keeps what it read of each page until the document closes, so a large
+# PDF is opened again after about this many bytes of it. A damaged one is slow
+# to open (its whole index is rebuilt), so opening takes at most this much CPU
+# time in all.
+_BYTES_PER_OPEN = 50 * 1024**2
+_OPEN_SECONDS = 15
 # Data rows of one file, all of its tables together.
 MAX_CSV_ROWS = 100_000
 # Unpacked XML of every part of an Excel package together.
@@ -80,8 +92,9 @@ MAX_CARD_CHARS = 2000
 # A PDF needs at least this much text per page on average, or it is a scan.
 MIN_PDF_CHARS_PER_PAGE = 20
 _CPU_SECONDS = 30
+_LARGE_CPU_SECONDS = 150
 _MEMORY_BYTES = 1024**3
-# A PDF over 25 MB gets room for its bytes and the PDF reader's own copy too.
+# A file over 25 MB gets more room: the PDF reader keeps parts it has read.
 # A small file never does: a small one that needs it is packed to unpack huge.
 _LARGE_MEMORY_BYTES = 1536 * 1024**2
 
@@ -156,18 +169,33 @@ def _paragraphs(text: str, page: int | None, budget: _Budget, *, markdown: bool)
     return blocks
 
 
-def _pdf(raw: bytes, budget: _Budget):
+def _open_pdf(raw: bytes | str) -> pdfium.PdfDocument:
     try:
-        pdf = pdfium.PdfDocument(raw)
+        return pdfium.PdfDocument(raw)
     except Exception:
         raise DecodeError("the PDF could not be opened") from None
-    with pdf:
+
+
+def _pages_per_open(pages: int, size: int, open_s: float) -> int:
+    opens = min(size / _BYTES_PER_OPEN, _OPEN_SECONDS / max(open_s, 0.001))
+    return max(1, math.ceil(pages / max(1, math.floor(opens))))
+
+
+def _pdf(raw: bytes | str, budget: _Budget):
+    before = time.process_time()
+    pdf = _open_pdf(raw)
+    try:
         pages = len(pdf)
         if pages > MAX_PDF_PAGES:
             raise DecodeError(f"the PDF has more than {MAX_PDF_PAGES} pages")
+        size = len(raw) if isinstance(raw, bytes) else os.path.getsize(raw)
+        step = _pages_per_open(pages, size, time.process_time() - before)
         blocks = []
         chars = 0
         for index in range(pages):
+            if index and index % step == 0:
+                pdf.close()
+                pdf = _open_pdf(raw)
             page = pdf[index]
             try:
                 textpage = page.get_textpage()
@@ -179,22 +207,24 @@ def _pdf(raw: bytes, budget: _Budget):
                 page.close()
             chars += len(text.strip())
             blocks.extend(_paragraphs(text, index + 1, budget, markdown=False))
+    finally:
+        pdf.close()
     if pages == 0 or chars < MIN_PDF_CHARS_PER_PAGE * pages:
         raise DecodeError(
-            "the PDF has little or no text (a scan?); only PDFs with text can "
-            "be read"
+            "the pages are pictures with no text in them, so there is nothing "
+            "to search"
         )
     return blocks
 
 
-def _docx(raw: bytes, budget: _Budget):
+def _docx(raw: bytes | str, budget: _Budget):
     try:
-        archive = zipfile.ZipFile(io.BytesIO(raw))
+        archive = zipfile.ZipFile(io.BytesIO(raw) if isinstance(raw, bytes) else raw)
     except zipfile.BadZipFile:
         raise DecodeError("the DOCX file could not be opened") from None
     with archive:
         infos = archive.infolist()
-        if len(infos) > MAX_ZIP_ENTRIES:
+        if len(infos) > MAX_DOCX_ENTRIES:
             raise DecodeError("the DOCX file has too many parts")
         try:
             info = archive.getinfo("word/document.xml")
@@ -524,14 +554,19 @@ def _xlsx(raw: bytes, budget: _Budget) -> tuple[list[dict], int]:
     return tables, unsaved
 
 
-def decode(content_type: str, raw: bytes) -> dict:
-    """The file's blocks or rows (see the module docstring). Raises
+def decode(content_type: str, raw: bytes | str) -> dict:
+    """The blocks or rows (see the module docstring) of a file, given as its
+    bytes or its path. Raises
     ``DecodeError`` with a reason for the customer."""
     budget = _Budget()
     if content_type == "application/pdf":
         blocks = _pdf(raw, budget)
     elif content_type == DOCX:
         blocks = _docx(raw, budget)
+    elif isinstance(raw, str):
+        # Small types only (``KNOWLEDGE_MAX_OTHER_BYTES``).
+        with open(raw, "rb") as file:
+            return decode(content_type, file.read())
     elif content_type in ("text/plain", "text/markdown"):
         blocks = _paragraphs(
             _text(raw), None, budget, markdown=content_type == "text/markdown"
@@ -558,18 +593,19 @@ def memory_limit(size: int) -> int:
 
 def main() -> None:
     content_type = sys.argv[1] if len(sys.argv) > 1 else ""
-    # Already in the parent's memory, and at most the largest file.
-    raw = sys.stdin.buffer.read()
+    path = sys.argv[2]
     try:
         if resource is not None:
-            resource.setrlimit(resource.RLIMIT_CPU, (_CPU_SECONDS, _CPU_SECONDS))
+            size = os.path.getsize(path)
+            cpu = _LARGE_CPU_SECONDS if size > LARGE_FILE_BYTES else _CPU_SECONDS
+            resource.setrlimit(resource.RLIMIT_CPU, (cpu, cpu))
             if sys.platform == "linux":
-                memory = memory_limit(len(raw))
+                memory = memory_limit(size)
                 resource.setrlimit(resource.RLIMIT_AS, (memory, memory))
     except (ValueError, OSError):
         pass
     try:
-        result = decode(content_type, raw)
+        result = decode(content_type, path)
     except DecodeError as exc:
         sys.stdout.write(json.dumps({"error": str(exc)}))
         return

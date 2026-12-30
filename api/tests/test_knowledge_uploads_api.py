@@ -14,7 +14,7 @@ from hailhq.api.deps import get_s3_mail_optional
 from hailhq.api.main import app
 from hailhq.api.routes import knowledge_uploads
 from hailhq.core.email_attachment_gc import EmailAttachmentGcWorker
-from hailhq.core.file_uploads import MAX_PENDING_LINKS
+from hailhq.core.file_uploads import MAX_PENDING_LINKS, direct_upload_ttl
 from hailhq.core.models import FileUpload, KnowledgeDocument, OrganizationKnowledge
 from hailhq.core.testing.knowledge import make_knowledge_xlsx, make_test_zip
 from sqlalchemy import select, text, update
@@ -23,6 +23,7 @@ from .conftest import insert_org_and_key
 
 _MD = b"# Warranty\n\nThe NS-5000 inverter has a ten year warranty.\n"
 _PDF = "application/pdf"
+_DOCX = "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
 _XLSX = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
 
 
@@ -222,7 +223,7 @@ async def test_direct_uploads_take_files_an_upload_link_cannot(
     assert (await _sign(client, plain, up.json()["id"], **part)).status_code == 200
     over = await _reserve(client, plain, size=size + 1, content_type="application/pdf")
     assert over.status_code == 413
-    # Only a PDF may be this large.
+    # Only a PDF or Word file may be this large.
     for other in (_XLSX, "text/csv"):
         refused = await _reserve(client, plain, size=size // 4 + 1, content_type=other)
         assert refused.status_code == 413
@@ -238,6 +239,39 @@ async def test_direct_uploads_take_files_an_upload_link_cannot(
     )
     assert link.status_code == 201, link.text
     assert link.json()["max_bytes"] == 25 * 1024 * 1024
+
+
+async def test_a_plan_file_may_be_as_large_as_the_plan_storage(
+    client, async_session, org_and_key, s3
+) -> None:
+    org, _, plain = org_and_key
+    mb = 1024 * 1024
+    # The row's own file limit is not a second limit for a plan.
+    async_session.add(
+        OrganizationKnowledge(
+            organization_id=org,
+            source="plan",
+            max_file_bytes=20 * mb,
+            max_total_bytes=1024 * mb,
+        )
+    )
+    await async_session.commit()
+    for kind in (_PDF, _DOCX):
+        up = await _reserve(client, plain, size=1024 * mb, content_type=kind)
+        assert up.status_code == 201, up.text
+        assert up.json()["max_bytes"] == 1024 * mb
+    # The largest file has time to arrive on a slow connection.
+    assert direct_upload_ttl(1024 * mb) > timedelta(hours=2)
+    assert direct_upload_ttl(100 * mb) == timedelta(hours=1)
+    # Larger than a smaller plan's whole storage: no room, a larger plan has it.
+    await async_session.execute(
+        update(OrganizationKnowledge).values(max_total_bytes=100 * mb)
+    )
+    await async_session.commit()
+    up = await _reserve(client, plain, size=200 * mb, content_type=_PDF)
+    assert up.status_code == 409 and "knowledge base is full" in up.text
+    up = await _reserve(client, plain, size=1025 * mb, content_type=_PDF)
+    assert up.status_code == 413
 
 
 async def test_xlsx_direct_upload_keeps_the_original_and_queues_ingest(
