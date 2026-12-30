@@ -540,7 +540,28 @@ async def create_sms(
     # Trial texts are free. A text that names the trial number is either a
     # trial text or refused below with the reason, so it skips this too.
     if trial is None and not trial_from:
-        await require_funds(db, principal, idem, "text", to=body.to)
+        # A text with no ``from`` that goes out under the workspace's own
+        # sender ID or number is never a trial text: no hint then.
+        own_sender = (
+            registered is not None
+            or own_name is not None
+            or (own_number is not None and own_block is None)
+        )
+        await require_funds(
+            db,
+            principal,
+            idem,
+            "text",
+            to=body.to,
+            # A trial text needs no credits: say how to send one.
+            explain=(
+                None
+                if own_sender
+                else lambda msg: _with_trial_hint(
+                    db, principal.organization_id, body.to, msg
+                )
+            ),
+        )
     # The agent caps log the send, so they run after any rollback above;
     # a trial send logs it under the claim's lock.
     try:

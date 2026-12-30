@@ -23,7 +23,7 @@ from collections.abc import Awaitable, Callable
 from datetime import datetime
 from decimal import Decimal
 
-from hailhq.core.models import AccountCredit
+from hailhq.core.models import AccountCredit, OrganizationPlan
 from hailhq.core.plans import PlanUse, plan_covers
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -75,6 +75,7 @@ __all__ = [
     "get_balance_cents",
     "has_email_funds",
     "has_funds",
+    "has_paid",
     "monthly_fee_ref",
 ]
 
@@ -113,6 +114,32 @@ async def get_balance_cents(db: AsyncSession, organization_id: uuid.UUID) -> int
     in the caller's favor, which keeps the has_funds gate conservative.
     """
     return int(await get_ledger_cents(db, organization_id))
+
+
+async def has_paid(db: AsyncSession, organization_id: uuid.UUID) -> bool:
+    """True when the workspace ever bought credits or had a plan. What it can
+    try for free (``hailhq.core.free_tests``) ends then."""
+    if await db.scalar(
+        select(OrganizationPlan.id)
+        .where(
+            OrganizationPlan.organization_id == organization_id,
+            # A plan whose first payment never went through.
+            OrganizationPlan.status.not_in(("incomplete", "incomplete_expired")),
+        )
+        .limit(1)
+    ):
+        return True
+    return (
+        await db.scalar(
+            select(AccountCredit.id)
+            .where(
+                AccountCredit.organization_id == organization_id,
+                AccountCredit.channel == "credit",
+                AccountCredit.kind == "credit",
+            )
+            .limit(1)
+        )
+    ) is not None
 
 
 async def has_funds(

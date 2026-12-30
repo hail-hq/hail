@@ -50,7 +50,7 @@ from hailhq.core.prompts import (
     other_party_section,
     welcome_call_instructions,
 )
-from hailhq.core.welcome_calls import WELCOME_CALL_META, hail_pays
+from hailhq.core.welcome_calls import SAMPLE_STEP_META, WELCOME_CALL_META, hail_pays
 from hailhq.core.welcome_calls import dispatch_metadata as welcome_dispatch_metadata
 from hailhq.voicebot import agent as agent_mod
 from hailhq.voicebot import ring_room
@@ -4925,6 +4925,9 @@ def test_a_trial_call_gets_no_extend_call() -> None:
         return [t.info.name for t in ts]
 
     assert names(without_trial_extend(tools, {"call_trial": True})) == ["end_call"]
+    assert names(without_trial_extend(tools, {SAMPLE_STEP_META: "agent"})) == [
+        "end_call"
+    ]
     assert names(without_trial_extend(tools, {})) == ["end_call", "extend_call"]
 
 
@@ -4932,7 +4935,6 @@ async def test_a_sample_call_never_looks_up_who_is_on_the_line(monkeypatch):
     """The sample of a new user's setup: the person on the line is the
     workspace's own member, playing a caller (or hearing a sample caller).
     The agent must treat them as a stranger: no name, no setup help."""
-    from hailhq.core.welcome_calls import SAMPLE_STEP_META
 
     async def known(_call_id):
         return (
@@ -4950,7 +4952,6 @@ async def test_a_sample_call_never_looks_up_who_is_on_the_line(monkeypatch):
 
 def test_a_sample_agent_step_gets_the_inbound_instructions():
     from hailhq.core.prompts import VOICE_PREAMBLE_INBOUND
-    from hailhq.core.welcome_calls import SAMPLE_STEP_META
 
     meta = {"direction": "outbound", SAMPLE_STEP_META: "agent"}
     text = agent_mod.build_instructions(

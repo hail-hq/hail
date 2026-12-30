@@ -53,6 +53,7 @@ from hailhq.core.billing import (
     CALL_META_BILLED,
     CALL_META_DOCUMENTS,
     get_balance_cents,
+    has_paid,
 )
 from hailhq.core.call_allowance import (
     available_cents,
@@ -70,9 +71,9 @@ from hailhq.core.call_analysis import call_transcript
 from hailhq.core.call_end_reasons import CallEndReason
 from hailhq.core.call_limits import default_call_limit_seconds, outbound_call_backstop
 from hailhq.core.call_trial import (
-    CALL_TRIAL_SECONDS,
     TrialRefusal,
     mark_dialed,
+    none_left,
     trial_call_refusal,
     trial_status,
 )
@@ -85,6 +86,7 @@ from hailhq.core.compliance_gate import (
 )
 from hailhq.core.db import get_session, org_lock
 from hailhq.core.disclosure import custom_line_metadata
+from hailhq.core.free_tests import free_calls_left, lines_over_cost, minute_micros
 from hailhq.core.handover import handover_limit, handover_targets
 from hailhq.core.internal_webhook import (
     fetch_organization_name,
@@ -530,7 +532,7 @@ async def create_call(
     recipient did not agree to hear from you.
 
     The call goes out from a phone number of your own: the one `from` names,
-    or your oldest active number that can place calls. A workspace with none
+    or your oldest active number that can place calls. A new workspace with none
     can place a few free trial calls from a Hail number to its own phone,
     once that phone is verified with a code. Other calls are refused with
     422 and the page where you get a number.
@@ -845,8 +847,19 @@ async def create_call(
                 GateResult(allowed=False, reason=intent.reason, checks=gate.checks),
             )
     if from_number is None:
+        # A trial call never goes through a line that costs too much.
+        costly: tuple[UUID, ...] | None = ()
+        if trial:
+            left = await free_calls_left(
+                db, principal.organization_id, datetime.now(timezone.utc)
+            )
+            costly = await lines_over_cost(db, body.to, left=left)
+        if costly is None:
+            await _refuse_no_number(db, principal, idem, TrialRefusal.COUNTRY)
         # Only a number that can call: an SMS-only pool number cannot.
-        pool_number = await claim_pool_number(db, capability="voice")
+        pool_number = await claim_pool_number(
+            db, capability="voice", exclude_ids=costly
+        )
         if pool_number is not None and trial:
             # Under the workspace lock until the call row is committed, so
             # two calls at the same moment cannot both take the last trial
@@ -919,7 +932,15 @@ async def create_call(
             org_call_settings and org_call_settings.follow_caller_language
         )
     if trial:
-        max_duration_seconds = min(max_duration_seconds, CALL_TRIAL_SECONDS)
+        # Still under the workspace lock of the check above.
+        rate = await minute_micros(from_number.provider, from_number.e164, body.to)
+        left = await free_calls_left(
+            db, principal.organization_id, datetime.now(timezone.utc)
+        )
+        max_duration_seconds = left.phone_seconds(rate, at_most=max_duration_seconds)
+        if max_duration_seconds <= 0:
+            await db.rollback()  # frees the pool number
+            await _refuse_no_number(db, principal, idem, none_left(left))
     balance_hold = None
     if call_metadata[CALL_META_BILLED] and quotes_enabled():
         max_duration_seconds, balance_hold = await _cap_to_balance(
@@ -1265,12 +1286,12 @@ async def get_call_trial(
 ) -> CallTrialResponse:
     """Read the workspace's free trial calls.
 
-    A workspace with no number of its own that can place calls can place a
+    A new workspace with no number of its own that can place calls can place a
     few free trial calls from a Hail number, only to a phone it verified
     with a code. Shows how many it used and has left, whether one is still
     going, and the phones a trial call can reach. ``available`` is false
-    while the workspace has a number of its own (POST /calls uses it, or
-    asks for it in ``from``).
+    when POST /calls would not make a trial call, for example because the
+    workspace has a number of its own.
     """
     org_id = principal.organization_id
     # The same rules POST /calls applies before it makes a trial call.
@@ -1278,6 +1299,7 @@ async def get_call_trial(
         principal.auth_kind != "shared"
         and await resolve_org_number(db, org_id, None, capability="voice") is None
         and not await connected_call_number(db, org_id)
+        and not await has_paid(db, org_id)
     )
     return CallTrialResponse(available=available, **await trial_status(db, org_id))
 

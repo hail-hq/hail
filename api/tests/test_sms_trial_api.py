@@ -123,8 +123,8 @@ async def test_get_trial_off(client, org_and_key, async_session):
         "pending_phone": None,
         "code_expires_at": None,
         "texts_used": 0,
-        "texts_limit": 25,
-        "texts_left": 25,
+        "texts_limit": 10,
+        "texts_left": 10,
         "own_sender": None,
     }
 
@@ -138,8 +138,8 @@ async def test_get_trial_counts_sent_trial_texts(
     await seed_trial_texts(async_session, org_id, 2, status="failed")
 
     body = (await jwt_client.get("/v1/sms/trial")).json()
-    assert body["texts_used"] == 3 and body["texts_left"] == 22
-    assert body["texts_limit"] == 25
+    assert body["texts_used"] == 3 and body["texts_left"] == 7
+    assert body["texts_limit"] == 10
 
 
 async def test_code_needs_no_credits(client, async_session, sms_mock):
@@ -269,7 +269,7 @@ async def test_code_text_is_not_an_sms_row_and_not_billed(
         assert (await s.execute(select(func.count()).select_from(Sms))).scalar() == 0
         usage = (await s.execute(select(func.count()).select_from(UsageEvent))).scalar()
         assert usage == 0
-    assert resp.json()["texts_used"] == 0 and resp.json()["texts_left"] == 25
+    assert resp.json()["texts_used"] == 0 and resp.json()["texts_left"] == 10
 
 
 @pytest.mark.parametrize(
@@ -929,6 +929,23 @@ async def test_own_sender_id_abroad_comes_before_the_trial(
     await add_phone_number(async_session, org_id, e164="+14155550123")
     status = (await jwt_client.get("/v1/sms/trial")).json()
     assert status["own_sender"] == "Northgate"
+
+
+async def test_a_refusal_offers_no_trial_when_the_own_sender_id_sends(
+    client, free_org_and_key, async_session, sms_mock, carrier_ready
+):
+    org_id, _, plain = free_org_and_key
+    await seed_sms_trial(async_session)
+    await verify_trial_phone(async_session, org_id, UK_PHONE)
+    async_session.add(
+        SmsSenderIdentity(organization_id=org_id, custom_sender_id="Northgate")
+    )
+    await async_session.commit()
+    resp = await client.post(
+        "/v1/sms", json=UK_TEXT, headers={"Authorization": f"Bearer {plain}"}
+    )
+    assert resp.status_code == 402, resp.text
+    assert sms_trial.TRIAL_HINT not in resp.json()["detail"]
 
 
 async def test_code_abroad_waits_when_the_daily_cost_is_reached(

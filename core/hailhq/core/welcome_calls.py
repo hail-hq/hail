@@ -208,6 +208,7 @@ def dispatch_metadata(
     ai_line: Mapping[str, Any] | None = None,
     handover_targets: list[dict] | None = None,
     follow_caller_language: bool = False,
+    max_duration_seconds: int = MAX_DURATION_SECONDS,
 ) -> dict[str, Any]:
     """The voicebot dispatch of a welcome call: the keys ``POST /v1/calls``
     sends, set for Hail's own call. ``WELCOME_CALL_META`` tells the voicebot
@@ -232,7 +233,7 @@ def dispatch_metadata(
         CALL_META_FROM_POOL: True,
         "await_agent_ready": True,
         "agent_id": None,
-        "max_duration_seconds": MAX_DURATION_SECONDS,
+        "max_duration_seconds": max_duration_seconds,
         "organization_id": str(organization_id),
         "voice_config": voice if voice is not None else voice_config(),
         "voice_id_explicit": bool((voice or {}).get("voice_id")),

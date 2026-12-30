@@ -1,6 +1,6 @@
 # Trial texting numbers
 
-Trial texts (up to 25 per workspace, once, to its own verified phone) are free: no credits needed, never billed, and codes too. The limit counts carrier segments, so a long text uses more than one, and what one workspace's trial texts cost has a ceiling too, so a country with dear texts gets fewer. They come from Hail pool numbers marked for trial texting. Add, swap, pause or remove one with the ops script. No deploy, no env var.
+Trial texts (up to 10 per workspace, once, to its own verified phone) are free: no credits needed, never billed, and codes too. A workspace that paid keeps them, so it can test while its own number waits for its texting registration. The limit counts carrier segments, so a long text uses more than one, and the text of the signup test run counts too. What one workspace's trial texts cost has a ceiling, so a country with dear texts gets fewer. They come from Hail pool numbers marked for trial texting. Add, swap, pause or remove one with the ops script. No deploy, no env var.
 
 ```bash
 uv run python scripts/ops/sms_trial_numbers.py status

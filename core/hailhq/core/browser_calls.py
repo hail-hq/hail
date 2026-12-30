@@ -7,8 +7,8 @@ carrier legs. It is priced like a phone call and paid the same way: plan
 minutes first, then credits. The price is held at the start, so two calls
 never spend the same minutes.
 
-A workspace that never paid has ``FREE_TALK_SECONDS`` in total, once: they do
-not come back each month or with a new agent. ``BROWSER_TRIAL_META`` marks
+A workspace that never paid talks on its free calls (``hailhq.core.free_tests``):
+once, shared with its other free calls. ``BROWSER_TRIAL_META`` marks
 such a free conversation, and the voicebot writes no usage row for it.
 
 One conversation runs at a time per workspace. It takes no place in the
@@ -31,24 +31,24 @@ from hailhq.core.billing import (
     CALL_META_DOCUMENTS,
     CALL_META_PLAN_ONLY,
     get_balance_cents,
+    has_paid,
 )
 from hailhq.core.call_allowance import fit_to_funds, hold, plan_minutes_left
 from hailhq.core.call_end_reasons import CallEndReason
 from hailhq.core.call_limits import default_call_limit_seconds
 from hailhq.core.compliance_gate import check_channel_suspended
 from hailhq.core.db import key_lock, org_lock
+from hailhq.core.free_tests import FREE_CALL_SECONDS, SETUP_SECONDS, free_calls_left
 from hailhq.core.handover import handover_targets
 from hailhq.core.inbound_calls import agent_metadata, organization_name
 from hailhq.core.integrations.store import talk_business_number
 from hailhq.core.internal_webhook import quote_call_price, quotes_enabled
 from hailhq.core.knowledge.access import agent_uses_knowledge
 from hailhq.core.models import (
-    AccountCredit,
     Agent,
     Call,
     CallEvent,
     OrganizationCallSettings,
-    OrganizationPlan,
 )
 from hailhq.core.recordings import recording_call_metadata
 from hailhq.core.schemas import (
@@ -63,14 +63,10 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 logger = logging.getLogger(__name__)
 
-FREE_TALK_SECONDS = 300
 # Less than this left of the free minutes is no conversation.
 FREE_TALK_MIN_SECONDS = 10
 # Free conversations at once over all workspaces: nobody pays for them.
 FREE_TALKS_AT_ONCE = 10
-# The person joins the room within this; an unanswered row older than it no
-# longer blocks a new start, and the sweeper closes it.
-SETUP_SECONDS = 45
 
 
 class Refusal(enum.StrEnum):
@@ -100,57 +96,8 @@ def browser_identity(call_id: UUID) -> str:
     return f"browser-{call_id}"
 
 
-def free_seconds_used(calls, now: datetime) -> int:
-    """What the workspace's free conversations used of the free minutes: from
-    the moment the agent answered to the end, at most each one's limit. One
-    nobody joined used nothing, nor one the sweeper closed: its agent was
-    lost, and its end is only the time of the sweep. A live one counts in
-    full."""
-    used = 0.0
-    for call in calls:
-        limit = call.max_duration_seconds or FREE_TALK_SECONDS
-        kept = (call.metadata_ or {}).get("browser_used_ms")
-        if call.status not in TERMINAL_CALL_STATUSES:
-            stale = call.answered_at is None and not _joining(call, now)
-            used += 0 if stale else limit
-        elif kept is not None:  # rows from before the phone runner ran these
-            used += max(0, int(kept)) / 1000
-        elif (
-            call.answered_at is not None
-            and call.end_reason != CallEndReason.SWEEPER_TIMEOUT.value
-        ):
-            ended = call.ended_at or now
-            used += min(limit, max(0.0, (ended - call.answered_at).total_seconds()))
-    return int(-(-used // 1))
-
-
 def _joining(call, now: datetime) -> bool:
     return call.requested_at > now - timedelta(seconds=SETUP_SECONDS)
-
-
-async def _has_paid(db: AsyncSession, org_id: UUID) -> bool:
-    """True when the workspace ever bought credits or had a plan."""
-    if await db.scalar(
-        select(OrganizationPlan.id)
-        .where(
-            OrganizationPlan.organization_id == org_id,
-            # A plan whose first payment never went through.
-            OrganizationPlan.status.not_in(("incomplete", "incomplete_expired")),
-        )
-        .limit(1)
-    ):
-        return True
-    return (
-        await db.scalar(
-            select(AccountCredit.id)
-            .where(
-                AccountCredit.organization_id == org_id,
-                AccountCredit.channel == "credit",
-                AccountCredit.kind == "credit",
-            )
-            .limit(1)
-        )
-    ) is not None
 
 
 async def answered_talks(db: AsyncSession, org_id: UUID) -> list[UUID]:
@@ -191,33 +138,27 @@ async def _live_talk(
 async def _free_limit(
     db: AsyncSession, org_id: UUID, limit: int, now: datetime
 ) -> int | Refusal:
-    """The time limit of a free conversation, at most ``limit``."""
-    free = Call.metadata_[BROWSER_TRIAL_META].as_boolean().is_(True)
-    earlier = (
-        await db.scalars(
-            select(Call).where(
-                Call.organization_id == org_id, Call.transport == BROWSER, free
-            )
-        )
-    ).all()
-    left = FREE_TALK_SECONDS - free_seconds_used(earlier, now)
-    if left < FREE_TALK_MIN_SECONDS:
-        return Refusal.FREE_USED
+    """The time limit of a free conversation, at most ``limit``: what the
+    workspace's other free calls leave (``hailhq.core.free_tests``)."""
+    left = await free_calls_left(db, org_id, now)
+    if left.seconds < FREE_TALK_MIN_SECONDS:
+        # A free call still going holds its whole limit: some may come back.
+        return Refusal.ALREADY_RUNNING if left.live else Refusal.FREE_USED
     await key_lock(db, "browser-free-talks")
     running = await db.scalar(
         select(func.count())
         .select_from(Call)
         .where(
             Call.transport == BROWSER,
-            free,
+            Call.metadata_[BROWSER_TRIAL_META].as_boolean().is_(True),
             Call.status.not_in(TERMINAL_CALL_STATUSES),
             Call.requested_at
-            > now - timedelta(seconds=FREE_TALK_SECONDS + SETUP_SECONDS),
+            > now - timedelta(seconds=FREE_CALL_SECONDS + SETUP_SECONDS),
         )
     )
     if running >= FREE_TALKS_AT_ONCE:
         return Refusal.BUSY
-    return min(limit, left)
+    return min(limit, left.seconds)
 
 
 async def open_browser_call(
@@ -289,7 +230,7 @@ async def open_browser_call(
             limit, money = fitted
             plan_only = await get_balance_cents(db, org_id) <= 0
     if quotes_enabled() and money is None:
-        if await _has_paid(db, org_id):
+        if await has_paid(db, org_id):
             # One that is over may still hold the money until it is closed.
             return Refusal.ALREADY_RUNNING if roomless else Refusal.NO_CREDITS
         allowed = await _free_limit(db, org_id, limit, now)
@@ -420,12 +361,10 @@ async def _name(org_id: UUID) -> str | None:
 
 __all__ = [
     "FREE_TALKS_AT_ONCE",
-    "FREE_TALK_SECONDS",
     "SETUP_SECONDS",
     "Opened",
     "Refusal",
     "browser_identity",
     "close_unanswered",
-    "free_seconds_used",
     "open_browser_call",
 ]

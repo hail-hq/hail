@@ -2238,7 +2238,7 @@ def register_tools(
         """Start an outbound AI phone call.
 
         With ``from_`` omitted, Hail uses the oldest active workspace number with
-        voice capability. A workspace with none can place a few free trial calls
+        voice capability. A new workspace with none can place a few free trial calls
         from a Hail number to its own phone, once that phone is verified with a
         code. Other calls return an ``error`` naming the console Numbers page.
         Numbers come from ``quote_numbers``, then ``acquire_number``.

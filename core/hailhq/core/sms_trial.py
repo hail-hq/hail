@@ -1,8 +1,10 @@
-"""Trial texting: a workspace can send up to 25 free texts, once, to its own
+"""Trial texting: a workspace can send up to 10 free texts, once, to its own
 verified phone, in any country the carrier reaches. Trial texts and codes
-need no credits and are never billed. The limit counts carrier segments, so
-a long text uses more than one, and what a workspace's trial texts cost has a
-ceiling too (``TRIAL_COST_LIMIT_MICROS``): a text abroad can cost many times
+need no credits and are never billed, also for a workspace that paid: it can
+test while its own number waits for its texting registration. The limit
+counts carrier segments, so a long text uses more than one, and the text of
+the signup test run counts too. What a workspace's trial texts cost has a
+ceiling (``TRIAL_COST_LIMIT_MICROS``): a text abroad can cost many times
 a US one, so an expensive country gets fewer texts. With no ``from`` the
 trial is used only when the workspace has no sender of its own that can text
 that phone; a ``from`` equal to a ready trial number uses a trial text
@@ -43,6 +45,7 @@ from hailhq.core.models import (
     PhoneNumber,
     Sms,
     SmsTrialPhone,
+    WelcomeCall,
 )
 from hailhq.core.phone_checks import is_hail_number
 from hailhq.core.sender_id import resolve_sender
@@ -56,7 +59,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 logger = logging.getLogger(__name__)
 
 # Carrier segments per workspace, ever. A short text is one segment.
-SMS_TRIAL_LIMIT = 25
+SMS_TRIAL_LIMIT = 10
 # What one workspace's trial texts may cost Hail, ever, in millionths of a US
 # dollar at the carrier's highest price for each country.
 TRIAL_COST_LIMIT_MICROS = 2_000_000
@@ -719,16 +722,32 @@ def trial_metadata(row: SmsTrialPhone | None) -> dict:
 
 
 async def trial_texts_used(db: AsyncSession, organization_id: UUID) -> int:
-    """Trial texts this workspace used: the segments of every trial text it
-    sent. A failed text never reached the phone, so it does not count; one whose send broke off with no answer may have, so it does.
-    """
-    return (
+    """Trial texts this workspace used: the segments of every trial text and
+    of every test run text it sent. A failed text never reached the phone, so
+    it does not count; one whose send broke off with no answer may have, so it
+    does."""
+    sent = (
         await db.execute(
             select(func.coalesce(func.sum(func.greatest(Sms.segment_count, 1)), 0))
             .select_from(Sms)
             .where(Sms.organization_id == organization_id, *_IS_TRIAL_TEXT, _USED)
         )
     ).scalar_one()
+    runs = await _run_texts(db, WelcomeCall.organization_id == organization_id)
+    return sent + sum(segments for _, _, segments in runs)
+
+
+async def _run_texts(db: AsyncSession, *where) -> list[tuple[UUID, str, int]]:
+    """The test run texts that match ``where``: workspace, phone and the
+    segments each reserved (``hailhq.api.welcome_calls``)."""
+    rows = await db.execute(
+        select(
+            WelcomeCall.organization_id,
+            WelcomeCall.phone_e164,
+            WelcomeCall.text_segments,
+        ).where(WelcomeCall.text_segments > 0, or_(*where))
+    )
+    return [(org, phone, segments) for org, phone, segments in rows]
 
 
 async def _trial_spend(db: AsyncSession, *where) -> list[tuple[UUID, str, int, int]]:
@@ -753,17 +772,31 @@ async def _trial_spend(db: AsyncSession, *where) -> list[tuple[UUID, str, int, i
 
 
 async def trial_texts_left(
-    db: AsyncSession, organization_id: UUID, to: str, sender: TrialSender
+    db: AsyncSession,
+    organization_id: UUID,
+    to: str,
+    sender: TrialSender,
+    *,
+    person: UUID | None = None,
 ) -> int:
     """Trial texts (segments) the workspace can still send to ``to``, ever:
     what its count, its cost limit and the cost limit of the person who set
-    up its phone all leave. ``trial_texts_sendable`` adds the pause."""
+    up its phone (``person`` when given) all leave. Test run texts count too.
+    ``trial_texts_sendable`` adds the pause."""
     row = await get_trial_phone(db, organization_id)
+    if person is None and row is not None:
+        person = row.consent_user_id
     mine = [Sms.organization_id == organization_id]
-    if row is not None and row.consent_user_id is not None:
+    runs = [WelcomeCall.organization_id == organization_id]
+    if person is not None:
         # Read from the texts, never from the phones: a phone's person changes.
-        mine.append(_TEXT_PERSON == str(row.consent_user_id))
+        mine.append(_TEXT_PERSON == str(person))
+        runs.append(WelcomeCall.user_id == person)
     spend = await _trial_spend(db, or_(*mine))
+    spend += [
+        (org, phone, n, n * segment_cost_micros(phone, sender.provider))
+        for org, phone, n in await _run_texts(db, *runs)
+    ]
     own = [(n, cost) for org, _, n, cost in spend if org == organization_id]
     room = min(
         TRIAL_COST_LIMIT_MICROS - sum(cost for _, cost in own),
@@ -874,13 +907,23 @@ async def trial_code_fits(db: AsyncSession, to: str, sender: TrialSender) -> boo
 
 
 async def sample_text_fits(
-    db: AsyncSession, to: str, sender: TrialSender, segments: int
+    db: AsyncSession,
+    organization_id: UUID,
+    person: UUID,
+    to: str,
+    sender: TrialSender,
+    segments: int,
 ) -> bool:
-    """Whether the daily cost limit leaves room for a sample text of
-    ``segments`` segments to ``to`` (hailhq.api.welcome_calls). Under the
+    """Whether the workspace's free texts and the daily cost limit leave room
+    for a sample text of ``segments`` segments to ``to``
+    (hailhq.api.welcome_calls). The caller holds ``org_lock``. Under the
     lock trial claims take, held until the caller commits the row that
     reserves them. Raises ``FreeCodesBusy`` as :func:`trial_code_fits`."""
     await bounded_lock(db, _COST_LOCK_KEY)
+    if segments > await trial_texts_left(
+        db, organization_id, to, sender, person=person
+    ):
+        return False
     left = await _day_texts_left(db, to, sender)
     return left is None or left >= segments
 
