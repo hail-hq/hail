@@ -13,7 +13,9 @@ What to make is JSON on stdin (``Job``). On stdout:
   count toward the storage cap (``text.piece_bytes``). It stops at
   ``max_pieces + 1``: the caller then refuses the file.
 * ``parts``: what the tagging model reads (``tag_parts``), and
-  ``part_count``. More than ``max_parts`` gives the count alone.
+  ``part_count``. More than ``max_parts`` gives the count alone. Tags are an
+  extra beside the pieces: parts that fail then are left out, with the
+  exception's name in ``tags_error``.
 """
 
 from __future__ import annotations
@@ -68,9 +70,16 @@ def _chunks(decoded: dict, max_pieces: int | None) -> list[Chunk]:
 
 def cut(decoded: dict, job: Job) -> dict:
     parts: list[str] = []
+    failed: dict = {}
     if job.tags:
-        parts = tag_parts(job.name, decoded, full=job.tags == "full")
+        try:
+            parts = tag_parts(job.name, decoded, full=job.tags == "full")
+        except Exception as exc:
+            if job.pieces_path is None:
+                raise
+            failed = {"tags_error": type(exc).__name__}
     out = {
+        **failed,
         "part_count": len(parts),
         "parts": parts if len(parts) <= job.max_parts else [],
     }

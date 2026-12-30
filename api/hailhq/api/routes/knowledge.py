@@ -833,6 +833,7 @@ async def find_knowledge_document_tags(
                                 name=stored.name,
                                 tags="full",
                                 max_parts=DAILY_TAG_CALLS - WORKER_RESERVE,
+                                wait_s=_DECODE_WAIT_S,
                             )
                     except ClientError as exc:
                         code = str(exc.response.get("Error", {}).get("Code", ""))

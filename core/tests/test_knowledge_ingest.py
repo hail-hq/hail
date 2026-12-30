@@ -1726,6 +1726,33 @@ async def test_model_change_reembeds_every_piece(
     )
 
 
+async def test_another_workspace_never_hides_the_nearest_pieces(
+    async_session, worker, s3, fake, one_row_pieces, monkeypatch
+) -> None:
+    """The vector index scans every workspace's pieces and gives up after a
+    while: the workspace's own pieces are still found."""
+    monkeypatch.setattr(settings, "hail_embedding_min_similarity", -1.0)
+    one_row_pieces()
+    other, org = uuid.uuid4(), uuid.uuid4()
+    rows = "Part\n" + "\n".join(f"warranty W{i}" for i in range(200))
+    await add_document(async_session, s3, other, rows.encode(), "text/csv")
+    rows = "Part\n" + "\n".join(f"bracket B{i}" for i in range(10))
+    await add_document(async_session, s3, org, rows.encode(), "text/csv")
+    await worker.tick()
+    for setting in (
+        "hnsw.ef_search = 1",
+        "hnsw.max_scan_tuples = 1",
+        "enable_seqscan = off",
+        "enable_bitmapscan = off",
+        "enable_sort = off",
+    ):
+        await async_session.execute(text(f"SET LOCAL {setting}"))
+    hits = await search_pieces(
+        async_session, org, "zzz", fake.one("warranty"), 20, model="fake-embedding"
+    )
+    assert len(hits) == 10
+
+
 async def test_embedding_pass_skips_workspaces_turned_off(
     async_session, worker, s3, fake
 ) -> None:
@@ -2161,6 +2188,42 @@ async def test_large_files_are_held_and_read_one_at_a_time(size, at_once) -> Non
 
     await asyncio.gather(*(read() for _ in range(3)))
     assert most == at_once
+
+
+async def test_a_small_file_with_a_large_text_is_cut_in_the_large_file_slot(
+    tmp_path, monkeypatch
+) -> None:
+    async def child(*_args, **_kwargs) -> dict:
+        return {"parts": [], "part_count": 0}
+
+    monkeypatch.setattr(ingest_module, "_run_child", child)
+    text = tmp_path / "file.json"
+    with text.open("wb") as file:
+        file.truncate(ingest_module.LARGE_FILE_BYTES + 1)
+    decoded = ingest_module.DecodedFile(str(text))
+    async with ingest_module.large_file_slot(26 * 1024 * 1024):
+        with pytest.raises(TimeoutError):
+            await ingest_module.cut_file(decoded, name="a.xlsx", wait_s=0.01)
+        # A large file's reader holds the slot already: its cut does not wait.
+        held = ingest_module.DecodedFile(str(text), large=True)
+        await ingest_module.cut_file(held, name="a.xlsx", wait_s=0.01)
+    await ingest_module.cut_file(decoded, name="a.xlsx", wait_s=0.01)
+
+
+def test_tags_that_fail_leave_the_pieces(tmp_path, monkeypatch) -> None:
+    def broken(*_args, **_kwargs):
+        raise MemoryError
+
+    monkeypatch.setattr(cut_module, "tag_parts", broken)
+    decoded = {"blocks": [{"t": "Hello there."}]}
+    pieces = str(tmp_path / "pieces")
+    job = cut_module.Job(pieces_path=pieces, max_pieces=10, tags="first")
+    out = cut_module.cut(decoded, job)
+    assert out["pieces"] == 1 and out["parts"] == []
+    assert out["tags_error"] == "MemoryError"
+    # Asked for tags alone, the failure is the answer.
+    with pytest.raises(MemoryError):
+        cut_module.cut(decoded, cut_module.Job(tags="full"))
 
 
 async def test_a_request_does_not_wait_long_for_the_large_file_slot() -> None:

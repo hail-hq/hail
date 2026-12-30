@@ -10,7 +10,10 @@ calls whose workspace is too large to hold in memory
   similarity clears ``index.min_similarity``. The HNSW index
   (``knowledge_pieces_embedding_idx``) filters after its scan, so the
   statement turns on pgvector 0.8.0's ``hnsw.iterative_scan``: the scan
-  goes on until enough rows pass the organization and model filters.
+  goes on until enough rows pass the organization and model filters. It
+  gives up after ``hnsw.max_scan_tuples`` rows, so when another workspace's
+  long files fill the scan, the workspace's own pieces are compared one by
+  one instead (``_NEAREST_EXACT``).
   Pieces with no current vector (just added, or of an earlier model) are
   found by words only.
 * Words: ``knowledge_pieces.terms`` holds each piece's ``text.terms`` as
@@ -68,6 +71,19 @@ _NEAREST = text(f"""
     SELECT id, 1 - (embedding <=> CAST(:vector AS halfvec({DIMS}))) AS similarity
     FROM knowledge_pieces
     WHERE organization_id = :org AND embedding_model = :model
+    ORDER BY embedding <=> CAST(:vector AS halfvec({DIMS}))
+    LIMIT :limit
+    """)
+
+# The same with no vector index (OFFSET 0 keeps the planner from merging the
+# subquery into the sort).
+_NEAREST_EXACT = text(f"""
+    SELECT id, 1 - (embedding <=> CAST(:vector AS halfvec({DIMS}))) AS similarity
+    FROM (
+        SELECT id, embedding FROM knowledge_pieces
+        WHERE organization_id = :org AND embedding_model = :model
+        OFFSET 0
+    ) AS own
     ORDER BY embedding <=> CAST(:vector AS halfvec({DIMS}))
     LIMIT :limit
     """)
@@ -228,15 +244,17 @@ async def search_pieces(
     ranked: list[list[UUID]] = []
     if query_vector is not None and model:
         await db.execute(_ITERATIVE_SCAN)
-        rows = await db.execute(
-            _NEAREST,
-            {
-                "vector": vector_literal(query_vector),
-                "org": organization_id,
-                "model": model,
-                "limit": CANDIDATES,
-            },
-        )
+        params = {
+            "vector": vector_literal(query_vector),
+            "org": organization_id,
+            "model": model,
+            "limit": CANDIDATES,
+        }
+        rows = (await db.execute(_NEAREST, params)).all()
+        if len(rows) < CANDIDATES:
+            # The workspace has few pieces, or the scan gave up before it found
+            # them.
+            rows = (await db.execute(_NEAREST_EXACT, params)).all()
         floor = min_similarity()
         ranked.append([r.id for r in rows if r.similarity >= floor])
     words = query_terms(query)

@@ -110,7 +110,7 @@ from contextlib import (
     asynccontextmanager,
     closing,
 )
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime, timedelta, timezone
 from itertools import islice
 from pathlib import Path
@@ -1050,7 +1050,8 @@ class KnowledgeIngestWorker:
             )
             # A few at a time from the file, off the event loop: a long file
             # is never held whole.
-            with closing(_piece_rows(cut.pieces_path, document_id, org_id)) as batches:
+            ids = {"document_id": document_id, "organization_id": org_id}
+            with closing(_piece_rows(cut.pieces_path, ids)) as batches:
                 while rows := await asyncio.to_thread(next, batches, None):
                     await db.execute(_INSERT_PIECES, rows)
             doc.status = "ready"
@@ -1084,6 +1085,8 @@ class DecodedFile:
 
     path: str
     formulas_without_value: int = 0
+    # The stored file is large, so its reader holds ``large_file_slot``.
+    large: bool = False
 
 
 @dataclass(frozen=True)
@@ -1115,7 +1118,7 @@ async def read_stored_file(
         await s3.fetch_file(key, path, size=size)
         if not await asyncio.to_thread(file_matches_type, path, content_type):
             raise FileRefused(_DAMAGED)
-        yield await decode_file(content_type, path)
+        yield replace(await decode_file(content_type, path), large=large)
 
 
 async def decode_file(content_type: str, path: str) -> DecodedFile:
@@ -1134,9 +1137,12 @@ async def cut_file(
     max_pieces: int | None = None,
     tags: str | None = None,
     max_parts: int = 1,
+    wait_s: float | None = None,
 ) -> CutFile:
     """``cut`` in a child process: the pieces, when ``max_pieces`` is given,
-    and the tag parts, when ``tags`` is."""
+    and the tag parts, when ``tags`` is. A small file can hold a large text (a
+    packed spreadsheet), cut with a large file's memory: it takes
+    ``large_file_slot`` here (``TimeoutError`` past ``wait_s``)."""
     pieces = f"{decoded.path}.pieces"
     job = Job(
         name=name,
@@ -1145,7 +1151,14 @@ async def cut_file(
         tags=tags,
         max_parts=max_parts,
     )
-    result = await _run_child("cut", decoded.path, file=decoded.path, stdin=job.dump())
+    # A large file's reader holds the slot already: taking it again would hang.
+    text_bytes = 0 if decoded.large else os.path.getsize(decoded.path)
+    async with large_file_slot(text_bytes, wait_s):
+        result = await _run_child(
+            "cut", decoded.path, file=decoded.path, stdin=job.dump()
+        )
+    if "tags_error" in result:
+        logger.warning("knowledge: tag parts not made (%s)", result["tags_error"])
     return CutFile(
         pieces_path=pieces,
         count=result.get("pieces", 0),
@@ -1194,10 +1207,9 @@ _SET_EMBEDDING = text("""
     """)
 
 
-def _piece_rows(path: str, document_id: UUID, org_id: UUID) -> Generator[list[dict]]:
-    """The rows to insert from the file ``cut`` wrote, ``_INSERT_BATCH`` at a
-    time."""
-    ids = {"document_id": document_id, "organization_id": org_id}
+def _piece_rows(path: str, ids: dict[str, UUID]) -> Generator[list[dict]]:
+    """The pieces in the file ``cut`` wrote, ``_INSERT_BATCH`` at a time, each
+    with ``ids``."""
     with open(path, encoding="utf-8") as file:
         numbered = enumerate(file)
         while batch := list(islice(numbered, _INSERT_BATCH)):

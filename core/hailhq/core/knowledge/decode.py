@@ -605,8 +605,9 @@ def cpu_seconds(size: int) -> int:
 
 
 def limit_process(path: str) -> None:
-    """Limits this child for the file at ``path``, and lets live calls on
-    the same server go first."""
+    """Limits this child for the file at ``path``, and lets the process that
+    started it go first (live calls go before both: the voicebot's
+    ``cpu_shares`` in docker-compose.yml)."""
     size = os.path.getsize(path)
     try:
         os.nice(10)
