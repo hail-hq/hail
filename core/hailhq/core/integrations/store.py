@@ -20,7 +20,15 @@ from hailhq.core.contacts import contacts_union_stmt
 from hailhq.core.integrations import catalog, nango
 from hailhq.core.integrations.accounts import HOOKS
 from hailhq.core.jsonb import merge_object
-from hailhq.core.models import Call, Email, IntegrationConnection, PhoneNumber, Sms
+from hailhq.core.models import (
+    Call,
+    CallFlow,
+    CallFlowNode,
+    Email,
+    IntegrationConnection,
+    PhoneNumber,
+    Sms,
+)
 from hailhq.core.plans import plan_allows
 from hailhq.core.pool import CALL_META_FROM_POOL
 from hailhq.core.schemas import BROWSER, BROWSER_CONTACTS_META
@@ -227,8 +235,19 @@ async def _with_contact(
 async def talk_business_number(
     db: AsyncSession, org_id: UUID, agent_id: UUID | None
 ) -> str | None:
-    """On a conversation from the browser, the number whose place gives the business's local time: the one this
-    agent answers, else the workspace's oldest."""
+    """On a conversation from the browser, the number whose place gives the
+    business's local time: the one this agent answers, first or later in the
+    number's call flow, else the workspace's oldest."""
+    # ``voice_agent_id`` names only an agent that answers first.
+    in_flow = (
+        select(CallFlowNode.id)
+        .join(CallFlow, CallFlow.id == CallFlowNode.flow_id)
+        .where(
+            CallFlow.phone_number_id == PhoneNumber.id,
+            CallFlowNode.agent_id == agent_id,
+        )
+        .exists()
+    )
     return await db.scalar(
         select(PhoneNumber.e164)
         .where(
@@ -239,8 +258,9 @@ async def talk_business_number(
         .order_by(
             case(
                 (PhoneNumber.voice_agent_id == agent_id, 0),
-                (PhoneNumber.sms_agent_id == agent_id, 1),
-                else_=2,
+                (in_flow, 1),
+                (PhoneNumber.sms_agent_id == agent_id, 2),
+                else_=3,
             ),
             PhoneNumber.created_at,
             PhoneNumber.id,

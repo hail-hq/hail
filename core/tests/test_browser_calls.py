@@ -31,6 +31,8 @@ from hailhq.core.models import (
     AgentHandoverContact,
     Call,
     CallBalanceHold,
+    CallFlow,
+    CallFlowNode,
     ChannelSuspension,
     Contact,
     OrganizationKnowledge,
@@ -350,6 +352,38 @@ async def test_the_clock_follows_the_agents_number(async_session) -> None:
     # The calendar tools read the same zone.
     where = Where(agent.organization_id, "call", opened.call.id)
     assert await business_numbers(async_session, where) == ["+14155550100"]
+
+
+async def test_the_clock_follows_a_number_that_rings_a_phone_first(
+    async_session,
+) -> None:
+    """The flow reaches the agent after a ring, so ``voice_agent_id`` is empty."""
+    agent = await _agent(async_session)
+    await _credits(async_session, agent.organization_id, 10_000)
+    numbers = []
+    for e164 in ("+442071838750", "+14155550100"):
+        number = PhoneNumber(
+            organization_id=agent.organization_id,
+            e164=e164,
+            country_code="US",
+            number_type="local",
+            provider="twilio",
+            provisioning_state="active",
+        )
+        async_session.add(number)
+        await async_session.commit()
+        numbers.append(number)
+    flow = CallFlow(
+        organization_id=agent.organization_id, phone_number_id=numbers[1].id
+    )
+    async_session.add(flow)
+    await async_session.flush()
+    async_session.add(
+        CallFlowNode(flow_id=flow.id, key="agent", kind="agent", agent_id=agent.id)
+    )
+    await async_session.commit()
+    opened = await _open(async_session, agent)
+    assert opened.metadata["business_e164"] == "+14155550100"
 
 
 async def test_a_plan_counts_as_paid(async_session) -> None:
