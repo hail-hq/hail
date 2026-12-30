@@ -146,7 +146,12 @@ from hailhq.core.webhook_fanout import (
     fanout_call_event,
     transport_data,
 )
-from hailhq.core.welcome_calls import hail_pays, prompt_direction, sample_step
+from hailhq.core.welcome_calls import (
+    SAMPLE_STEP_META,
+    hail_pays,
+    prompt_direction,
+    sample_step,
+)
 from hailhq.voicebot import answer_check, sip_legs, text_watch
 from hailhq.voicebot import recording as call_recording
 from hailhq.voicebot.amd import (
@@ -1670,10 +1675,12 @@ async def _prompt_agent(
 
 
 def without_trial_extend(tools: list, metadata: dict[str, Any]) -> list:
-    """A free trial call or a free talk from the browser keeps its length: no
-    extend_call (the extend route refuses it too)."""
-    if not metadata.get(CALL_TRIAL_META) and not is_free_talk(
-        metadata.get("transport") or "phone", metadata
+    """A free trial call, a test run call or a free talk from the browser
+    keeps its length: no extend_call (the extend route refuses it too)."""
+    if not (
+        metadata.get(CALL_TRIAL_META)
+        or metadata.get(SAMPLE_STEP_META)
+        or is_free_talk(metadata.get("transport") or "phone", metadata)
     ):
         return tools
     return [t for t in tools if t.info.name != extend_call.NAME]

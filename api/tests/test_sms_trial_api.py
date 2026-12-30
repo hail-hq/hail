@@ -51,11 +51,11 @@ def _principal(org_id, user_id, *, console_session: bool = True) -> deps.Princip
 
 
 @pytest.fixture()
-async def jwt_client(client, org_and_key) -> AsyncIterator[httpx.AsyncClient]:
-    """``client`` as a signed-in console session of ``org_and_key``'s org."""
+async def jwt_client(client, free_org_and_key) -> AsyncIterator[httpx.AsyncClient]:
+    """``client`` as a signed-in console session of ``free_org_and_key``'s org."""
     from hailhq.api.main import app
 
-    org_id, api_key, _ = org_and_key
+    org_id, api_key, _ = free_org_and_key
     principal = _principal(org_id, uuid.UUID(api_key.reference_id))
     app.dependency_overrides[deps.get_current_principal] = lambda: principal
     try:
@@ -106,11 +106,11 @@ def _result(error_code=None, status="queued"):
     return _send
 
 
-async def test_get_trial_off(client, org_and_key, async_session):
+async def test_get_trial_off(client, free_org_and_key, async_session):
     # A call pool number is not a trial number.
     await seed_sms_trial(async_session)
     await set_sms_trial(async_session, marked=False)
-    _, _, plain = org_and_key
+    _, _, plain = free_org_and_key
     resp = await client.get(
         "/v1/sms/trial", headers={"Authorization": f"Bearer {plain}"}
     )
@@ -130,9 +130,9 @@ async def test_get_trial_off(client, org_and_key, async_session):
 
 
 async def test_get_trial_counts_sent_trial_texts(
-    jwt_client, org_and_key, async_session, monkeypatch
+    jwt_client, free_org_and_key, async_session, monkeypatch
 ):
-    org_id = org_and_key[0]
+    org_id = free_org_and_key[0]
     await seed_sms_trial(async_session)
     await seed_trial_texts(async_session, org_id, 3)
     await seed_trial_texts(async_session, org_id, 2, status="failed")
@@ -194,12 +194,12 @@ async def test_get_trial_route_not_captured_by_sms_id(
 
 
 async def test_start_needs_console_session(
-    client, org_and_key, async_session, monkeypatch, sms_mock
+    client, free_org_and_key, async_session, monkeypatch, sms_mock
 ):
     from hailhq.api.main import app
 
     await seed_sms_trial(async_session)
-    org_id, api_key, plain = org_and_key
+    org_id, api_key, plain = free_org_and_key
     user_id = uuid.UUID(api_key.reference_id)
     auth = {"Authorization": f"Bearer {plain}"}
 
@@ -227,9 +227,9 @@ async def test_start_needs_console_session(
 
 
 async def test_start_texts_a_code_from_the_trial_number(
-    jwt_client, org_and_key, async_session, monkeypatch, sms_mock, session_factory
+    jwt_client, free_org_and_key, async_session, monkeypatch, sms_mock, session_factory
 ):
-    org_id = org_and_key[0]
+    org_id = free_org_and_key[0]
     await seed_sms_trial(async_session)
 
     resp = await jwt_client.post("/v1/sms/trial/phone", json=START)
@@ -249,7 +249,7 @@ async def test_start_texts_a_code_from_the_trial_number(
     row = await _row(session_factory, org_id)
     assert row is not None and row.status == "pending"
     assert row.consent_version == "2026-11-15"
-    assert row.consent_user_id == uuid.UUID(org_and_key[1].reference_id)
+    assert row.consent_user_id == uuid.UUID(free_org_and_key[1].reference_id)
 
     audits = await _audit(session_factory, org_id, "sms.trial.code_sent")
     assert len(audits) == 1 and audits[0].payload == {"phone": PHONE}
@@ -259,7 +259,7 @@ async def test_start_texts_a_code_from_the_trial_number(
 
 
 async def test_code_text_is_not_an_sms_row_and_not_billed(
-    jwt_client, org_and_key, async_session, monkeypatch, sms_mock, session_factory
+    jwt_client, free_org_and_key, async_session, monkeypatch, sms_mock, session_factory
 ):
     await seed_sms_trial(async_session)
     resp = await jwt_client.post("/v1/sms/trial/phone", json=START)
@@ -324,9 +324,9 @@ async def test_start_maps_errors(
 
 
 async def test_start_reports_stop_refusal(
-    jwt_client, org_and_key, async_session, monkeypatch, sms_mock, session_factory
+    jwt_client, free_org_and_key, async_session, monkeypatch, sms_mock, session_factory
 ):
-    org_id = org_and_key[0]
+    org_id = free_org_and_key[0]
     await seed_sms_trial(async_session)
     sms_mock.send_sms.side_effect = _result(error_code="21610")
 
@@ -358,7 +358,7 @@ async def test_start_reports_stop_refusal(
 )
 async def test_refused_send_uses_no_budget_and_changes_no_row(
     jwt_client,
-    org_and_key,
+    free_org_and_key,
     async_session,
     monkeypatch,
     sms_mock,
@@ -367,7 +367,7 @@ async def test_refused_send_uses_no_budget_and_changes_no_row(
     detail,
 ):
     """The carrier said no: the code never reached the phone."""
-    org_id = org_and_key[0]
+    org_id = free_org_and_key[0]
     await seed_sms_trial(async_session)
     assert (await jwt_client.post("/v1/sms/trial/phone", json=START)).status_code == 200
     before = await _row(session_factory, org_id)
@@ -391,11 +391,11 @@ async def test_refused_send_uses_no_budget_and_changes_no_row(
 
 
 async def test_send_error_counts_toward_the_codes_and_keeps_the_code(
-    jwt_client, org_and_key, async_session, monkeypatch, sms_mock, session_factory
+    jwt_client, free_org_and_key, async_session, monkeypatch, sms_mock, session_factory
 ):
     """A raised send (timeout, connection reset) may still have reached the
     phone, so it uses one of the 5 codes and that code still works."""
-    org_id = org_and_key[0]
+    org_id = free_org_and_key[0]
     await seed_sms_trial(async_session)
     sent: list[str] = []
 
@@ -423,9 +423,9 @@ async def test_send_error_counts_toward_the_codes_and_keeps_the_code(
 
 
 async def test_start_again_after_verified_sends_nothing(
-    jwt_client, org_and_key, async_session, monkeypatch, sms_mock, session_factory
+    jwt_client, free_org_and_key, async_session, monkeypatch, sms_mock, session_factory
 ):
-    org_id = org_and_key[0]
+    org_id = free_org_and_key[0]
     await seed_sms_trial(async_session)
     await verify_trial_phone(async_session, org_id, PHONE)
 
@@ -437,9 +437,9 @@ async def test_start_again_after_verified_sends_nothing(
 
 
 async def test_confirm_flow(
-    jwt_client, org_and_key, async_session, monkeypatch, sms_mock, session_factory
+    jwt_client, free_org_and_key, async_session, monkeypatch, sms_mock, session_factory
 ):
-    org_id = org_and_key[0]
+    org_id = free_org_and_key[0]
     await seed_sms_trial(async_session)
 
     resp = await jwt_client.post("/v1/sms/trial/phone/confirm", json={"code": "123456"})
@@ -470,9 +470,9 @@ async def test_confirm_flow(
 
 
 async def test_confirm_expired_code(
-    jwt_client, org_and_key, async_session, monkeypatch, sms_mock, session_factory
+    jwt_client, free_org_and_key, async_session, monkeypatch, sms_mock, session_factory
 ):
-    org_id = org_and_key[0]
+    org_id = free_org_and_key[0]
     await seed_sms_trial(async_session)
     assert (await jwt_client.post("/v1/sms/trial/phone", json=START)).status_code == 200
     async with session_factory() as s:
@@ -492,11 +492,11 @@ async def test_confirm_expired_code(
 
 
 async def test_wrong_code_try_is_committed(
-    jwt_client, org_and_key, async_session, monkeypatch, sms_mock, session_factory
+    jwt_client, free_org_and_key, async_session, monkeypatch, sms_mock, session_factory
 ):
     """A wrong try survives the request: a new session reads the count, so
     a rollback cannot hand out extra tries."""
-    org_id = org_and_key[0]
+    org_id = free_org_and_key[0]
     await seed_sms_trial(async_session)
     assert (await jwt_client.post("/v1/sms/trial/phone", json=START)).status_code == 200
     wrong = f"{(int(_code(sms_mock)) + 1) % 10**6:06d}"
@@ -524,9 +524,9 @@ async def test_wrong_code_try_is_committed(
 
 
 async def test_confirm_phone_taken_meanwhile(
-    jwt_client, org_and_key, async_session, monkeypatch, sms_mock, session_factory
+    jwt_client, free_org_and_key, async_session, monkeypatch, sms_mock, session_factory
 ):
-    org_id = org_and_key[0]
+    org_id = free_org_and_key[0]
     await seed_sms_trial(async_session)
     assert (await jwt_client.post("/v1/sms/trial/phone", json=START)).status_code == 200
     other_org, _, _ = await insert_org_and_key(
@@ -546,7 +546,7 @@ async def test_confirm_phone_taken_meanwhile(
 
 
 async def test_errors_never_name_a_carrier(
-    jwt_client, org_and_key, async_session, monkeypatch, sms_mock
+    jwt_client, free_org_and_key, async_session, monkeypatch, sms_mock
 ):
     texts = []
     await seed_sms_trial(async_session)
@@ -579,13 +579,13 @@ async def test_errors_never_name_a_carrier(
 
 
 async def test_code_goes_to_the_stored_phone(
-    jwt_client, org_and_key, async_session, monkeypatch, sms_mock, session_factory
+    jwt_client, free_org_and_key, async_session, monkeypatch, sms_mock, session_factory
 ):
     """The route texts and audits the phone core stored, not the request's."""
     from hailhq.api.routes import sms_trial as route
     from hailhq.core.sms_trial import start_phone_proof
 
-    org_id = org_and_key[0]
+    org_id = free_org_and_key[0]
     stored = "+14155550143"
     await seed_sms_trial(async_session)
 
@@ -624,11 +624,11 @@ async def test_confirm_refuses_full_width_digits(jwt_client) -> None:
 
 
 async def test_switching_phone_keeps_trial_texts_until_confirmed(
-    jwt_client, org_and_key, async_session, monkeypatch, sms_mock, session_factory
+    jwt_client, free_org_and_key, async_session, monkeypatch, sms_mock, session_factory
 ):
     """Verified A, code asked for B: B gets the code, A keeps getting trial
     texts. Confirming B moves the trial to B."""
-    org_id = org_and_key[0]
+    org_id = free_org_and_key[0]
     new_phone = "+14155550143"
     await seed_sms_trial(async_session)
     await verify_trial_phone(async_session, org_id, PHONE)
@@ -660,16 +660,16 @@ async def test_switching_phone_keeps_trial_texts_until_confirmed(
     assert [a.payload for a in audits] == [{"phone": new_phone}]
 
     refused = await jwt_client.post("/v1/sms", json=text)
-    assert refused.status_code == 422, refused.text
+    assert refused.status_code == 402, refused.text
     sent = await jwt_client.post("/v1/sms", json={**text, "to": new_phone})
     assert sent.status_code == 201, sent.text
     assert sent.json()["from_e164"] == TRIAL_E164
 
 
 async def test_asking_again_for_the_verified_phone_clears_the_pending_one(
-    jwt_client, org_and_key, async_session, monkeypatch, sms_mock, session_factory
+    jwt_client, free_org_and_key, async_session, monkeypatch, sms_mock, session_factory
 ):
-    org_id = org_and_key[0]
+    org_id = free_org_and_key[0]
     await seed_sms_trial(async_session)
     await verify_trial_phone(async_session, org_id, PHONE)
     switch = await jwt_client.post(
@@ -691,11 +691,11 @@ async def test_asking_again_for_the_verified_phone_clears_the_pending_one(
 
 
 async def test_stop_to_the_trial_number_refuses_trial_texts(
-    jwt_client, org_and_key, async_session, sms_mock
+    jwt_client, free_org_and_key, async_session, sms_mock
 ):
     """After the trial phone replies STOP to a trial number, the consent
     check refuses its trial texts until it replies START."""
-    org_id = org_and_key[0]
+    org_id = free_org_and_key[0]
     await seed_sms_trial(async_session)
     await verify_trial_phone(async_session, org_id)
     await ingest_inbound_sms(
@@ -718,7 +718,7 @@ async def test_stop_to_the_trial_number_refuses_trial_texts(
 
 
 async def test_no_code_goes_to_a_phone_that_replied_stop(
-    jwt_client, org_and_key, async_session, sms_mock
+    jwt_client, free_org_and_key, async_session, sms_mock
 ):
     """A phone waiting for its code replies STOP to the trial number: the
     next code request is refused with no text sent."""
@@ -758,11 +758,16 @@ def carrier_ready(monkeypatch):
 
 
 async def test_trial_works_abroad_from_code_to_text(
-    jwt_client, org_and_key, async_session, sms_mock, session_factory, carrier_ready
+    jwt_client,
+    free_org_and_key,
+    async_session,
+    sms_mock,
+    session_factory,
+    carrier_ready,
 ):
     """A phone outside the US gets its code and its trial texts from Hail's
     sender name, free, and is never told to reply."""
-    org_id = org_and_key[0]
+    org_id = free_org_and_key[0]
     await seed_sms_trial(async_session)
 
     resp = await jwt_client.post(
@@ -811,7 +816,12 @@ async def test_sender_name_code_names_the_messaging_service(
 
 
 async def test_failed_sender_setup_keeps_the_earlier_code(
-    jwt_client, org_and_key, async_session, sms_mock, session_factory, carrier_ready
+    jwt_client,
+    free_org_and_key,
+    async_session,
+    sms_mock,
+    session_factory,
+    carrier_ready,
 ):
     """The carrier refuses to set the sender name up: nothing was sent, so an
     earlier code still works and the try counts toward no limit."""
@@ -825,7 +835,7 @@ async def test_failed_sender_setup_keeps_the_earlier_code(
     resp = await jwt_client.post("/v1/sms/trial/phone", json=body)
     assert resp.status_code == 502, resp.text
     assert sms_mock.send_sms.call_count == 1
-    assert len((await _row(session_factory, org_and_key[0])).code_send_log) == 1
+    assert len((await _row(session_factory, free_org_and_key[0])).code_send_log) == 1
     async with session_factory() as s:
         assert (await s.execute(select(func.count(FreeCodeSend.id)))).scalar_one() == 1
 
@@ -890,13 +900,13 @@ async def test_code_is_refused_for_a_blocked_destination(
 
 
 async def test_code_refused_for_the_workspace_never_blames_the_phone(
-    jwt_client, org_and_key, async_session, sms_mock, monkeypatch
+    jwt_client, free_org_and_key, async_session, sms_mock, monkeypatch
 ):
     """The workspace sent its most texts for the hour: another phone does not
     help, so the refusal says to wait."""
     await seed_sms_trial(async_session)
     monkeypatch.setattr(settings, "hail_velocity_sms_per_hour", 1)
-    await seed_trial_texts(async_session, org_and_key[0], 1)
+    await seed_trial_texts(async_session, free_org_and_key[0], 1)
     resp = await jwt_client.post("/v1/sms/trial/phone", json=START)
     assert resp.status_code == 422, resp.text
     assert "Try again later." in _msg(resp) and "another phone" not in _msg(resp)
@@ -904,11 +914,16 @@ async def test_code_refused_for_the_workspace_never_blames_the_phone(
 
 
 async def test_own_sender_id_abroad_comes_before_the_trial(
-    jwt_client, org_and_key, async_session, sms_mock, carrier_ready, add_phone_number
+    jwt_client,
+    free_org_and_key,
+    async_session,
+    sms_mock,
+    carrier_ready,
+    add_phone_number,
 ):
     """A workspace with its own sender ID can text that country itself: no
     trial text is used."""
-    org_id = org_and_key[0]
+    org_id = free_org_and_key[0]
     await seed_sms_trial(async_session)
     await verify_trial_phone(async_session, org_id, UK_PHONE)
     async_session.add(

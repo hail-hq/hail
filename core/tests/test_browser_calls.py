@@ -15,7 +15,6 @@ from hailhq.core.billing import (
     CALL_META_PLAN_ONLY,
 )
 from hailhq.core.browser_calls import (
-    FREE_TALK_SECONDS,
     FREE_TALKS_AT_ONCE,
     SETUP_SECONDS,
     Opened,
@@ -23,6 +22,7 @@ from hailhq.core.browser_calls import (
     open_browser_call,
 )
 from hailhq.core.config import settings
+from hailhq.core.free_tests import FREE_CALL_SECONDS
 from hailhq.core.integrations.store import Where, business_numbers
 from hailhq.core.internal_webhook import CallQuote
 from hailhq.core.models import (
@@ -221,7 +221,7 @@ async def test_documents_raise_the_price(async_session, website) -> None:
 async def test_never_paid_gets_the_free_minutes_once(async_session, website) -> None:
     agent = await _agent(async_session)
     first = await _open(async_session, agent)
-    assert first.call.max_duration_seconds == FREE_TALK_SECONDS
+    assert first.call.max_duration_seconds == FREE_CALL_SECONDS
     assert first.call.metadata_["browser_trial"] is True
     assert first.call.metadata_[CALL_META_BILLED] is False
     assert await async_session.get(CallBalanceHold, first.call.id) is None
@@ -238,7 +238,7 @@ async def test_never_paid_gets_the_free_minutes_once(async_session, website) -> 
 async def test_free_minutes_never_renew(async_session) -> None:
     agent = await _agent(async_session)
     first = await _open(async_session, agent)
-    await _end(async_session, first.call, FREE_TALK_SECONDS)
+    await _end(async_session, first.call, FREE_CALL_SECONDS)
     first.call.requested_at -= timedelta(days=400)
     first.call.answered_at -= timedelta(days=400)
     first.call.ended_at -= timedelta(days=400)
@@ -261,7 +261,7 @@ async def test_a_talk_nobody_joined_uses_nothing(async_session) -> None:
     first = await _open(async_session, agent)
     await _end(async_session, first.call, 0, status="canceled")
     second = await _open(async_session, agent)
-    assert second.call.max_duration_seconds == FREE_TALK_SECONDS
+    assert second.call.max_duration_seconds == FREE_CALL_SECONDS
 
 
 async def test_a_late_talk_is_closed_before_the_next_opens(async_session) -> None:
@@ -272,7 +272,7 @@ async def test_a_late_talk_is_closed_before_the_next_opens(async_session) -> Non
     first.call.requested_at -= timedelta(seconds=SETUP_SECONDS + 1)
     await async_session.commit()
     second = await _open(async_session, agent)
-    assert second.call.max_duration_seconds == FREE_TALK_SECONDS
+    assert second.call.max_duration_seconds == FREE_CALL_SECONDS
     await async_session.refresh(first.call)
     assert (first.call.status, first.call.answered_at) == ("canceled", None)
 
@@ -328,7 +328,7 @@ async def test_a_free_talk_waiting_for_its_close_has_not_used_the_minutes(
     await async_session.rollback()
     await _end(async_session, first, 20)
     opened = await open_browser_call(async_session, request_id=uuid.uuid4(), **ask)
-    assert opened.call.max_duration_seconds == FREE_TALK_SECONDS - 20
+    assert opened.call.max_duration_seconds == FREE_CALL_SECONDS - 20
 
 
 async def test_the_clock_follows_the_agents_number(async_session) -> None:
@@ -399,7 +399,7 @@ async def test_a_plan_never_paid_keeps_the_free_minutes(async_session) -> None:
     plan.status, plan.ended_at = "incomplete_expired", datetime.now(timezone.utc)
     await async_session.commit()
     opened = await _open(async_session, agent)
-    assert opened.call.max_duration_seconds == FREE_TALK_SECONDS
+    assert opened.call.max_duration_seconds == FREE_CALL_SECONDS
 
 
 async def test_a_talk_whose_agent_was_lost_uses_nothing(async_session) -> None:
@@ -409,7 +409,7 @@ async def test_a_talk_whose_agent_was_lost_uses_nothing(async_session) -> None:
     first.end_reason = "sweeper_timeout"
     await async_session.commit()
     opened = await _open(async_session, agent)
-    assert opened.call.max_duration_seconds == FREE_TALK_SECONDS
+    assert opened.call.max_duration_seconds == FREE_CALL_SECONDS
 
 
 async def test_unknown_price_is_refused(async_session, monkeypatch) -> None:

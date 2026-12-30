@@ -41,7 +41,7 @@ from __future__ import annotations
 import asyncio
 import logging
 from collections.abc import Awaitable, Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime, timedelta, timezone
 from typing import Any
 from uuid import UUID
@@ -49,7 +49,7 @@ from uuid import UUID
 from hailhq.api.routes.calls import get_livekit_optional
 from hailhq.core.agent_tools import transfer_call
 from hailhq.core.agent_tools.opt_out_of_calls import NAME as OPT_OUT_TOOL
-from hailhq.core.billing import CALL_META_BILLED
+from hailhq.core.billing import CALL_META_BILLED, has_paid
 from hailhq.core.call_analysis import (
     ANALYSIS_WINDOW,
     CLAIM_LEASE,
@@ -59,7 +59,7 @@ from hailhq.core.call_analysis import (
 )
 from hailhq.core.call_end_reasons import CallEndReason
 from hailhq.core.call_limits import outbound_call_backstop
-from hailhq.core.carrier_routing import calls_allowed, sms_route, voice_route
+from hailhq.core.carrier_routing import sms_route, voice_route
 from hailhq.core.compliance_gate import (
     check_call_allowed,
     check_channel_suspended,
@@ -72,6 +72,16 @@ from hailhq.core.db import org_lock, session_scope
 from hailhq.core.db_size_alert import Sender, ses_sender
 from hailhq.core.disclosure import custom_line_metadata
 from hailhq.core.free_codes import FreeCodesBusy
+from hailhq.core.free_tests import (
+    FREE_EMAIL_LIMIT,
+    MIN_PHONE_SECONDS,
+    FreeCallsLeft,
+    free_calls_left,
+    free_emails_lock,
+    free_emails_sent,
+    lines_over_cost,
+    minute_micros,
+)
 from hailhq.core.handover import country_of, handover_targets
 from hailhq.core.livekit import LiveKitClient, WorkerGaveUp
 from hailhq.core.models import (
@@ -85,7 +95,6 @@ from hailhq.core.models import (
 from hailhq.core.phone_checks import is_hail_number
 from hailhq.core.pool import (
     CALL_META_FROM_POOL,
-    CALL_POOL,
     claim_pool_number,
     phone_proved_at,
     phone_proved_by_code,
@@ -113,14 +122,12 @@ from hailhq.core.sms_setup import org_messaging_service_sid
 from hailhq.core.sms_trial import (
     code_sender,
     free_text_can_reach,
-    in_us_or_canada,
     sample_text_fits,
     segment_cost_micros,
     takes_replies,
     text_segments,
 )
 from hailhq.core.telephony_catalog import sells_in
-from hailhq.core.voice_rates import worst_minute_micros
 from hailhq.core.webhook_fanout import call_event_data, fanout_call_event
 from hailhq.core.welcome_calls import (
     CALL_SOURCE,
@@ -131,7 +138,6 @@ from hailhq.core.welcome_calls import (
     POOL_BUSY_RETRY,
     POOL_WAIT_LIMIT,
     PROOF_WAIT,
-    SAMPLE_CALL_MAX_MINUTE_MICROS,
     SAMPLE_STEP_META,
     STEP_GAP,
     SUMMARY_RETRY_LIMIT,
@@ -306,6 +312,14 @@ _VELOCITY = "gate:velocity"
 # that query. It waits for a new proof until ``end_unproved`` ends it.
 _NOT_PROVED = "phone_not_proved"
 _TRY_LATER = frozenset({_CATALOG_UNREADABLE, _VELOCITY})
+# Another free call of the workspace is going and holds what is left of its
+# free seconds. It ends in minutes at most: ask again soon.
+_FREE_CALL_GOING = "free_call_going"
+FREE_CALL_RETRY = timedelta(seconds=5)
+
+
+async def _free_left(db: AsyncSession, row: WelcomeCall) -> FreeCallsLeft:
+    return await free_calls_left(db, row.organization_id, _now())
 
 
 async def _refusal(db: AsyncSession, row: WelcomeCall) -> str | None:
@@ -317,7 +331,7 @@ async def _refusal(db: AsyncSession, row: WelcomeCall) -> str | None:
     in ``_TRY_LATER`` can clear by itself."""
     if row.kind == "welcome":
         # A sample rings in every country, within a cost per minute
-        # (:func:`_lines_over_cap`).
+        # (``lines_over_cost``).
         country = country_of(row.phone_e164)
         try:
             sold = country is not None and sells_in(country)
@@ -326,6 +340,13 @@ async def _refusal(db: AsyncSession, row: WelcomeCall) -> str | None:
             return _CATALOG_UNREADABLE
         if not sold:
             return "country_not_served"
+    elif await has_paid(db, row.organization_id):
+        # Its calls are billed now: no more free ones.
+        return "paid"
+    elif (left := await _free_left(db, row)).seconds < MIN_PHONE_SECONDS:
+        # A free call still going (they just left the browser conversation)
+        # may give some back.
+        return _FREE_CALL_GOING if left.live else "free_calls_used"
     if await is_hail_number(db, row.phone_e164):
         return "hail_number"
     if not await phone_proved_by_code(db, row.organization_id, row.phone_e164):
@@ -346,38 +367,6 @@ async def _refusal(db: AsyncSession, row: WelcomeCall) -> str | None:
     return None
 
 
-async def _lines_over_cap(db: AsyncSession, phone: str) -> tuple[UUID, ...] | None:
-    """The pool lines that must not place a sample call to ``phone``: their
-    carrier's rate for a minute to it is above
-    ``SAMPLE_CALL_MAX_MINUTE_MICROS`` or not known (a line type the
-    numbering plan cannot tell counts at its country's highest rate), or
-    the carrier cannot call its country. None when every line is left out:
-    the call steps do not ring."""
-    lines = (
-        await db.execute(
-            select(PhoneNumber.id, PhoneNumber.provider, PhoneNumber.e164).where(
-                *CALL_POOL,
-                PhoneNumber.provisioning_state == "active",
-                PhoneNumber.capabilities.any("voice"),
-            )
-        )
-    ).all()
-    country = country_of(phone)
-    out: list[UUID] = []
-    for line_id, provider, e164 in lines:
-        try:
-            allowed = country is not None and await calls_allowed(provider, country)
-            cost = await asyncio.to_thread(worst_minute_micros, provider, e164, phone)
-        except Exception:  # e.g. a missing rates file: Hail would pay blind
-            logger.warning("call rate unreadable for a sample", exc_info=True)
-            allowed, cost = False, None
-        if not allowed or cost is None or cost > SAMPLE_CALL_MAX_MINUTE_MICROS:
-            out.append(line_id)
-    if lines and len(out) == len(lines):
-        return None
-    return tuple(out)
-
-
 @dataclass(frozen=True)
 class _Dial:
     call_id: UUID
@@ -387,6 +376,8 @@ class _Dial:
     from_e164: str
     to_e164: str
     prompt: str
+    # The call's time limit.
+    seconds: int
     # A sample step's dispatch keys (``dispatch_metadata``'s keywords).
     sample: dict[str, Any] | None = None
 
@@ -499,9 +490,14 @@ async def _postpone(row_id: UUID) -> None:
         await db.commit()
 
 
-async def _wait_or_give_up(db: AsyncSession, row: WelcomeCall, why: str) -> None:
-    """No dial happened, so no attempt counts: try again after
-    ``POOL_BUSY_RETRY``, until ``POOL_WAIT_LIMIT`` after the step could
+async def _wait_or_give_up(
+    db: AsyncSession,
+    row: WelcomeCall,
+    why: str,
+    retry: timedelta = POOL_BUSY_RETRY,
+) -> None:
+    """No dial happened, so no attempt counts: try again after ``retry``,
+    until ``POOL_WAIT_LIMIT`` after the step could
     first dial: when it started (the request, a sample's next step, a
     restart), or when its phone was proved, if later. A row proved days
     after signup gets the full wait too."""
@@ -513,7 +509,7 @@ async def _wait_or_give_up(db: AsyncSession, row: WelcomeCall, why: str) -> None
         row.status = "unanswered"
         logger.warning("welcome call %s: gave up waiting (%s)", row.id, why)
     else:
-        row.due_at = now + POOL_BUSY_RETRY
+        row.due_at = now + retry
 
 
 def _waited_too_long():
@@ -568,6 +564,10 @@ async def _claim_due(claimed: list[UUID]) -> _Dial | bool | None:
             row.due_at = _now() + POOL_BUSY_RETRY
             await db.commit()
             return True
+        if reason == _FREE_CALL_GOING:
+            await _wait_or_give_up(db, row, reason, FREE_CALL_RETRY)
+            await db.commit()
+            return True
         if reason in _TRY_LATER:
             await _wait_or_give_up(db, row, reason)
             await db.commit()
@@ -593,7 +593,7 @@ async def _claim_due(claimed: list[UUID]) -> _Dial | bool | None:
         # A sample only rings through a line within its cost per minute.
         costly: tuple[UUID, ...] = ()
         if row.kind == "sample":
-            over = await _lines_over_cap(db, row.phone_e164)
+            over = await lines_over_cost(db, row.phone_e164)
             if over is None:
                 row.status = "refused"
                 await db.commit()
@@ -622,6 +622,30 @@ async def _claim_due(claimed: list[UUID]) -> _Dial | bool | None:
             await _wait_or_give_up(db, row, "no free pool line")
             await db.commit()
             return True
+        seconds = MAX_DURATION_SECONDS
+        if row.kind == "sample":
+            # Under the workspace lock until the call row is committed: two
+            # free calls at the same moment never take the same seconds.
+            await org_lock(db, row.organization_id)
+            left = await _free_left(db, row)
+            rate = await minute_micros(pool.provider, pool.e164, row.phone_e164)
+            # The step due now goes first. With a step after it, one minute
+            # stays for that one when there is more than one.
+            seconds = left.phone_seconds(
+                rate,
+                at_most=MAX_DURATION_SECONDS,
+                keep_one=row.step + 1 < len(row.steps),
+            )
+            if await has_paid(db, row.organization_id):
+                seconds, left = 0, replace(left, live=False)
+            if seconds <= 0:
+                if left.live:
+                    await _wait_or_give_up(db, row, _FREE_CALL_GOING, FREE_CALL_RETRY)
+                else:
+                    row.status = "refused"
+                    logger.info("welcome call %s refused (free_calls_used)", row.id)
+                await db.commit()
+                return True
         # The workspace's recording rule, as for its own calls.
         workspace = await db.get(OrganizationCallSettings, row.organization_id)
         call = Call(
@@ -636,7 +660,7 @@ async def _claim_due(claimed: list[UUID]) -> _Dial | bool | None:
             # No initial_prompt: GET /v1/calls and the console return it, and
             # Hail's welcome instructions stay out of customer views. The
             # voicebot gets them in the dispatch metadata.
-            max_duration_seconds=MAX_DURATION_SECONDS,
+            max_duration_seconds=seconds,
             metadata_={
                 "source": CALL_SOURCE,
                 "user_id": str(row.user_id),
@@ -663,6 +687,7 @@ async def _claim_due(claimed: list[UUID]) -> _Dial | bool | None:
             from_e164=pool.e164,
             to_e164=row.phone_e164,
             prompt=prompt,
+            seconds=seconds,
             sample=sample,
         )
     return dial
@@ -693,6 +718,7 @@ async def _place(lk: LiveKitClient, dial: _Dial) -> None:
                 from_e164=dial.from_e164,
                 to_e164=dial.to_e164,
                 prompt=dial.prompt,
+                max_duration_seconds=dial.seconds,
                 **(dial.sample or {}),
             ),
         )
@@ -711,7 +737,7 @@ async def _place(lk: LiveKitClient, dial: _Dial) -> None:
             from_e164=dial.from_e164,
             sip_trunk_id=trunk_id,
             participant_identity=f"caller-{call_id}",
-            max_call_duration_seconds=outbound_call_backstop(MAX_DURATION_SECONDS),
+            max_call_duration_seconds=outbound_call_backstop(dial.seconds),
             **({"headers": sip_headers} if sip_headers else {}),
         )
     except WorkerGaveUp:
@@ -1193,6 +1219,14 @@ async def send_next_sample_message(mail: Mailer | None) -> bool:
         if row is None:
             await db.rollback()
             return False
+        if await has_paid(db, row.organization_id):
+            # Its texts and emails are billed now: no more free ones.
+            for field in ("text_status", "email_status"):
+                if getattr(row, field) == "scheduled":
+                    setattr(row, field, "skipped")
+            await db.commit()
+            logger.info("sample %s text and email skipped (paid)", row.id)
+            return True
         if await _proved_too_late(db, row):
             # Proved after the wait the calls get: nothing goes out now.
             for field in ("text_status", "email_status"):
@@ -1229,6 +1263,7 @@ async def _text_refusal(
 
 async def _send_text(db: AsyncSession, row: WelcomeCall) -> bool:
     phone, org_id, row_id = row.phone_e164, row.organization_id, row.id
+    user_id = row.user_id
     sender = await code_sender(db, phone) if free_text_can_reach(phone) else None
     reason = await _text_refusal(db, org_id, phone, sender)
     if reason is not None:
@@ -1263,7 +1298,7 @@ async def _send_text(db: AsyncSession, row: WelcomeCall) -> bool:
         else:
             try:
                 fits = await _reserve_segments(
-                    db, row_id, org_id, phone, sender, segments
+                    db, row_id, org_id, user_id, phone, sender, segments
                 )
             except FreeCodesBusy:
                 # The lock did not come in time: the text waits for a later
@@ -1295,19 +1330,19 @@ async def _reserve_segments(
     db: AsyncSession,
     row_id: UUID,
     org_id: UUID,
+    user_id: UUID,
     phone: str,
     sender: Any,
     segments: int,
 ) -> bool:
-    """Count the text's segments toward the daily cost limit of texts Hail
-    pays for, when abroad they fit it. Locks as a code text does: the
-    workspace, then the cost lock, released by the commit that saves the
-    count."""
-    if not in_us_or_canada(phone):
-        await org_lock(db, org_id)
-        if not await sample_text_fits(db, phone, sender, segments):
-            await db.rollback()
-            return False
+    """Count the text's segments toward the workspace's free texts and the
+    daily limit on free texts abroad, when they fit both. Locks as a
+    code text does: the workspace, then the cost lock, released by the commit
+    that saves the count."""
+    await org_lock(db, org_id)
+    if not await sample_text_fits(db, org_id, user_id, phone, sender, segments):
+        await db.rollback()
+        return False
     await db.execute(
         update(WelcomeCall)
         .where(WelcomeCall.id == row_id)
@@ -1363,6 +1398,12 @@ async def _send_email(db: AsyncSession, row: WelcomeCall, mail: Mailer | None) -
     if mail is None or not (await check_email_allowed(db, org_id, [to])).allowed:
         row.email_status = "skipped"
         await db.commit()
+        return True
+    await free_emails_lock(db, org_id)
+    if await free_emails_sent(db, org_id) >= FREE_EMAIL_LIMIT:
+        row.email_status = "skipped"
+        await db.commit()
+        logger.info("sample %s email skipped (free_emails_used)", row_id)
         return True
     business = await _business(db, row)
     row.email_status = "sending"

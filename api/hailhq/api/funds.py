@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Awaitable, Callable
 from typing import Any
 
 from fastapi import HTTPException
@@ -58,6 +59,7 @@ async def require_funds(
     use: PlanUse,
     *,
     to: str | None = None,
+    explain: Callable[[str], Awaitable[str]] | None = None,
 ) -> None:
     """Raise 402 when the org has no credits. Cloud-only: only shared-key auth
     (``auth_kind == "shared"`` ⇒ HAIL_API_KEY path) lands on the unbilled
@@ -66,15 +68,16 @@ async def require_funds(
     ``api_key_id`` is None on the JWT path too, so it must NOT be used here.
     The 402 is cached under the idempotency key when one was supplied.
     ``use`` (and a text's destination ``to``) let the workspace's plan count
-    (hailhq.core.plans)."""
+    (hailhq.core.plans). ``explain`` may add a next step to the message."""
     if principal.auth_kind == "shared":
         return
     country = country_of(to) if to else None
     if not await has_funds(db, principal.organization_id, use, country=country):
+        detail = await explain(_NO_FUNDS_DETAIL) if explain else _NO_FUNDS_DETAIL
         raise await cache_failure(
             idem,
             HTTPException(
                 status_code=http_status.HTTP_402_PAYMENT_REQUIRED,
-                detail=_NO_FUNDS_DETAIL,
+                detail=detail,
             ),
         )

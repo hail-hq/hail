@@ -380,7 +380,7 @@ class CallCreate(ConsentAttestationMixin):
             "by the organization with the voice capability. Omitted: the "
             "organization's oldest active number with the voice capability. "
             "A number on a connected phone system is used only when from "
-            "names it. An organization with none can place a few free trial "
+            "names it. A new organization with none can place a few free trial "
             "calls from a Hail number to its own phone, once that phone is "
             "verified with a code. Other calls fail with 422, which says what "
             "to do next."

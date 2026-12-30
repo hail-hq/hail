@@ -11,7 +11,7 @@ from datetime import datetime, timedelta, timezone
 import pytest
 from hailhq.api import welcome_calls as worker
 from hailhq.api.routes.internal import welcome_calls as welcome_route
-from hailhq.core import prompts, sms_trial
+from hailhq.core import free_tests, prompts, sms_trial
 from hailhq.core import welcome_calls as rules
 from hailhq.core.agent_tools import transfer_call
 from hailhq.core.billing import CALL_META_BILLED
@@ -1054,7 +1054,7 @@ async def test_a_sample_text_hail_should_not_send_is_skipped(
         monkeypatch.setattr(worker, "check_sms_allowed", refuse)
     if case == "day_limit":
 
-        async def full(_db, _to, _sender, _segments):
+        async def full(*_args):
             return False
 
         monkeypatch.setattr(worker, "sample_text_fits", full)
@@ -1272,7 +1272,7 @@ async def test_a_text_and_email_go_out_for_a_phone_proved_within_the_wait(
 
 def _minute_cost(monkeypatch, micros: int | None) -> None:
     """Every pool line's rate for a minute to the phone."""
-    monkeypatch.setattr(worker, "worst_minute_micros", lambda *_args: micros)
+    monkeypatch.setattr(free_tests, "worst_minute_micros", lambda *_args: micros)
 
 
 async def test_a_costly_destination_skips_the_calls_but_keeps_text_and_email(
@@ -1349,7 +1349,7 @@ async def test_only_a_line_within_the_cap_places_the_call(
     costly = await _pool(async_session, SPARE_POOL_E164)
     rates = {cheap.e164: 100_000, costly.e164: 900_000}
     monkeypatch.setattr(
-        worker, "worst_minute_micros", lambda _provider, line, _to: rates[line]
+        free_tests, "worst_minute_micros", lambda _provider, line, _to: rates[line]
     )
     agent = await _agent(async_session, uuid.uuid4())
     row = await _sample_row(async_session, agent=agent, steps=["agent"])
@@ -1554,7 +1554,7 @@ async def test_a_sample_text_waits_for_room_for_all_its_segments(
 async def test_a_busy_cost_lock_leaves_the_sample_text_for_later(
     async_session, sms_mock, writer, name_sender, monkeypatch
 ) -> None:
-    async def busy(_db, _to, _sender, _segments):
+    async def busy(*_args):
         raise FreeCodesBusy
 
     monkeypatch.setattr(worker, "sample_text_fits", busy)

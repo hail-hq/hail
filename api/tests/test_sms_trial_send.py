@@ -15,6 +15,7 @@ import pytest
 from hailhq.core.compliance_gate import GateResult
 from hailhq.core.config import settings
 from hailhq.core.models import (
+    AccountCredit,
     AgentSendLog,
     Organization,
     PhoneNumber,
@@ -27,6 +28,7 @@ from hailhq.core.sms_trial import (
     TRIAL_FOOTER,
     TRIAL_HINT,
     TRIAL_NONE_LEFT,
+    TRIAL_PAID,
     TRIAL_PREFIX,
     TrialBodyTooLong,
     trial_texts_used,
@@ -61,7 +63,8 @@ def _payload(to: str = PHONE, **extra) -> dict:
 
 
 def _msg(resp) -> str:
-    return resp.json()["detail"][0]["msg"]
+    detail = resp.json()["detail"]
+    return detail if isinstance(detail, str) else detail[0]["msg"]
 
 
 async def _sms_count(session, org_id) -> int:
@@ -121,10 +124,10 @@ def _trial_sends(sms_mock) -> list:
     ],
 )
 async def test_trial_send_refused(
-    case, hint, client, async_session, org_and_key, sms_mock, monkeypatch
+    case, hint, client, async_session, free_org_and_key, sms_mock, monkeypatch
 ) -> None:
     """Each case is the passing setup with one condition changed."""
-    org_id, _, plaintext = org_and_key
+    org_id, _, plaintext = free_org_and_key
     await seed_sms_trial(async_session)
     payload = _payload()
     if case == "not_verified_phone":
@@ -152,17 +155,49 @@ async def test_trial_send_refused(
 
     resp = await client.post("/sms", json=payload, headers=_auth(plaintext))
 
-    assert resp.status_code == 422
-    assert resp.json()["detail"][0]["loc"] == ["body", "from"]
+    assert resp.status_code == 402
     assert _msg(resp).endswith(" " + TRIAL_HINT) is hint
     assert _trial_sends(sms_mock) == []
     assert await _sms_count(async_session, org_id) == before
 
 
-async def test_explicit_own_from_422_names_the_trial(
-    client, async_session, org_and_key, sms_mock, monkeypatch
+async def test_a_workspace_that_paid_sends_no_trial_text(
+    client, async_session, free_org_and_key, sms_mock
 ) -> None:
-    org_id, _, plaintext = org_and_key
+    """Its texts are billed and go out from a number of its own. It hears of
+    no trial, and the trial number says why it does not send."""
+    org_id, _, plaintext = free_org_and_key
+    await seed_sms_trial(async_session)
+    await verify_trial_phone(async_session, org_id)
+    first = await client.post("/sms", json=_payload(), headers=_auth(plaintext))
+    assert first.status_code == 201, first.text
+    async_session.add(
+        AccountCredit(
+            organization_id=org_id,
+            kind="credit",
+            channel="credit",
+            amount_cents=500,
+            source="test",
+            ref="test",
+        )
+    )
+    await async_session.commit()
+
+    after = await client.post("/sms", json=_payload(), headers=_auth(plaintext))
+    assert after.status_code == 422, after.text
+    assert TRIAL_HINT not in _msg(after)
+    named = await client.post(
+        "/sms", json=_payload(**{"from": TRIAL_E164}), headers=_auth(plaintext)
+    )
+    assert named.status_code == 422, named.text
+    assert _msg(named) == TRIAL_PAID
+    assert len(_trial_sends(sms_mock)) == 1
+
+
+async def test_a_text_from_an_own_number_not_approved_names_the_trial(
+    client, async_session, free_org_and_key, sms_mock, monkeypatch
+) -> None:
+    org_id, _, plaintext = free_org_and_key
     await seed_sms_trial(async_session)
     await verify_trial_phone(async_session, org_id)
     await _own_number(async_session, org_id)
@@ -171,15 +206,15 @@ async def test_explicit_own_from_422_names_the_trial(
         "/sms", json=_payload(**{"from": OWN_NUMBER}), headers=_auth(plaintext)
     )
 
-    assert resp.status_code == 422
-    assert _msg(resp) == BLOCK_MESSAGE + " " + TRIAL_HINT
+    assert resp.status_code == 402
+    assert _msg(resp).endswith(" " + TRIAL_HINT)
     sms_mock.send_sms.assert_not_awaited()
 
 
 async def test_trial_send_with_no_number(
-    client, async_session, org_and_key, sms_mock, monkeypatch
+    client, async_session, free_org_and_key, sms_mock, monkeypatch
 ) -> None:
-    org_id, _, plaintext = org_and_key
+    org_id, _, plaintext = free_org_and_key
     await seed_sms_trial(async_session)
     await verify_trial_phone(async_session, org_id)
 
@@ -284,9 +319,9 @@ async def test_no_credits_and_no_trial_texts_left(
 
 
 async def test_from_equal_to_trial_number_uses_trial(
-    client, async_session, org_and_key, sms_mock, monkeypatch
+    client, async_session, free_org_and_key, sms_mock, monkeypatch
 ) -> None:
-    org_id, _, plaintext = org_and_key
+    org_id, _, plaintext = free_org_and_key
     await seed_sms_trial(async_session)
     await verify_trial_phone(async_session, org_id)
 
@@ -301,12 +336,12 @@ async def test_from_equal_to_trial_number_uses_trial(
 
 
 async def test_sends_pick_a_ready_trial_number(
-    client, async_session, org_and_key, sms_mock
+    client, async_session, free_org_and_key, sms_mock
 ) -> None:
     """With no ``from`` the oldest ready trial number sends; a ``from`` that
     names another ready trial number sends from it; a call pool number is
     never a trial sender."""
-    org_id, _, plaintext = org_and_key
+    org_id, _, plaintext = free_org_and_key
     await seed_sms_trial(async_session, e164="+18005550197", ready=False)
     await seed_sms_trial(async_session)
     second = await seed_sms_trial(async_session, e164="+18005550198")
@@ -333,7 +368,7 @@ async def test_sends_pick_a_ready_trial_number(
         senders.append(
             resp.json()["from_e164"] if resp.status_code == 201 else resp.status_code
         )
-    assert senders == [TRIAL_E164, "+18005550198", 422, 422]
+    assert senders == [TRIAL_E164, "+18005550198", 422, 402]
 
 
 @pytest.mark.parametrize(
@@ -346,11 +381,11 @@ async def test_sends_pick_a_ready_trial_number(
     ],
 )
 async def test_from_trial_number_refusal_names_the_reason(
-    case, msg, client, async_session, org_and_key, sms_mock, monkeypatch
+    case, msg, client, async_session, free_org_and_key, sms_mock, monkeypatch
 ) -> None:
     """``from`` is the trial number and the claim is refused: the 422 says
     why, not that the number belongs to another workspace."""
-    org_id, _, plaintext = org_and_key
+    org_id, _, plaintext = free_org_and_key
     await seed_sms_trial(async_session)
     payload = _payload(**{"from": TRIAL_E164})
     if case != "no_trial_phone":
@@ -373,11 +408,11 @@ async def test_from_trial_number_refusal_names_the_reason(
 
 
 async def test_own_unregistered_number_omits_from_for_trial(
-    client, async_session, org_and_key, sms_mock, monkeypatch
+    client, async_session, free_org_and_key, sms_mock, monkeypatch
 ) -> None:
     """The path the hint names: a workspace whose own number is not
     registered omits ``from`` and the text goes out as a trial text."""
-    org_id, _, plaintext = org_and_key
+    org_id, _, plaintext = free_org_and_key
     await seed_sms_trial(async_session)
     await verify_trial_phone(async_session, org_id)
     await _own_number(async_session, org_id)
@@ -483,9 +518,9 @@ async def test_live_approved_tollfree_sends_without_trial(
 
 
 async def test_trial_body_too_long_is_422(
-    client, async_session, org_and_key, sms_mock, monkeypatch
+    client, async_session, free_org_and_key, sms_mock, monkeypatch
 ) -> None:
-    org_id, _, plaintext = org_and_key
+    org_id, _, plaintext = free_org_and_key
     await seed_sms_trial(async_session)
     await verify_trial_phone(async_session, org_id)
 
@@ -533,10 +568,10 @@ async def test_metadata_cannot_plant_marker(
 
 
 async def test_26th_trial_text_refused(
-    client, async_session, org_and_key, sms_mock, monkeypatch
+    client, async_session, free_org_and_key, sms_mock, monkeypatch
 ) -> None:
     """The route's own text carries the marker and counts toward the cap."""
-    org_id, _, plaintext = org_and_key
+    org_id, _, plaintext = free_org_and_key
     await seed_sms_trial(async_session)
     await verify_trial_phone(async_session, org_id)
     await seed_trial_texts(async_session, org_id, 24)
@@ -546,7 +581,7 @@ async def test_26th_trial_text_refused(
     assert await trial_texts_used(async_session, org_id) == 25
 
     second = await client.post("/sms", json=_payload(), headers=_auth(plaintext))
-    assert second.status_code == 422
+    assert second.status_code == 402
     # All 25 used: the refusal does not point to the trial.
     assert TRIAL_HINT not in _msg(second)
     # The refused claim took the workspace lock; the route released it
@@ -557,9 +592,9 @@ async def test_26th_trial_text_refused(
 
 
 async def test_cap_counts_only_this_workspace(
-    client, async_session, org_and_key, sms_mock, monkeypatch
+    client, async_session, free_org_and_key, sms_mock, monkeypatch
 ) -> None:
-    org_id, _, plaintext = org_and_key
+    org_id, _, plaintext = free_org_and_key
     await seed_sms_trial(async_session)
     other_id, _, _ = await insert_org_and_key(
         async_session, org_name="Other", org_slug="other"
@@ -574,11 +609,11 @@ async def test_cap_counts_only_this_workspace(
 
 
 async def test_trial_text_refused_at_create_is_recorded_and_not_counted(
-    client, async_session, org_and_key, sms_mock, monkeypatch
+    client, async_session, free_org_and_key, sms_mock, monkeypatch
 ) -> None:
     from hailhq.core.providers.sms import ProviderSmsResult
 
-    org_id, _, plaintext = org_and_key
+    org_id, _, plaintext = free_org_and_key
     await seed_sms_trial(async_session)
     await verify_trial_phone(async_session, org_id)
     sms_mock.send_sms.side_effect = None
@@ -598,12 +633,12 @@ async def test_trial_text_refused_at_create_is_recorded_and_not_counted(
 
 
 async def test_long_trial_text_keeps_its_segments(
-    client, async_session, org_and_key, sms_mock
+    client, async_session, free_org_and_key, sms_mock
 ) -> None:
     """The carrier answers before it counted the segments."""
     from hailhq.core.providers.sms import ProviderSmsResult
 
-    org_id, _, plaintext = org_and_key
+    org_id, _, plaintext = free_org_and_key
     await seed_sms_trial(async_session)
     await verify_trial_phone(async_session, org_id)
     sms_mock.send_sms.side_effect = None
@@ -621,9 +656,9 @@ async def test_long_trial_text_keeps_its_segments(
 
 
 async def test_trial_text_refused_by_callback_frees_the_cap(
-    client, async_session, org_and_key, sms_mock, monkeypatch
+    client, async_session, free_org_and_key, sms_mock, monkeypatch
 ) -> None:
-    org_id, _, plaintext = org_and_key
+    org_id, _, plaintext = free_org_and_key
     await seed_sms_trial(async_session)
     await verify_trial_phone(async_session, org_id)
     monkeypatch.setattr(settings, "twilio_auth_token", STATUS_AUTH_TOKEN)
@@ -775,11 +810,11 @@ async def test_refused_trial_claim_rolls_back_only_reads(
 
 
 async def test_trial_send_counts_toward_agent_caps(
-    client, async_session, org_and_key, sms_mock, monkeypatch
+    client, async_session, free_org_and_key, sms_mock, monkeypatch
 ) -> None:
     """A trial send logs one agent send. Over the cap it is refused: no
     text, no trial text used, and the workspace lock is released."""
-    org_id, _, plaintext = org_and_key
+    org_id, _, plaintext = free_org_and_key
     async_session.add(Organization(id=org_id, origin="agent"))
     await async_session.commit()
     monkeypatch.setattr(settings, "agent_sms_per_hour", 1)
@@ -803,11 +838,11 @@ async def test_trial_send_counts_toward_agent_caps(
 
 
 async def test_intent_check_never_waits_under_the_claim_locks(
-    client, async_session, org_and_key, sms_mock, monkeypatch
+    client, async_session, free_org_and_key, sms_mock, monkeypatch
 ) -> None:
     """The trial becomes possible only at the claim: the claim's locks, which
     stop every workspace's trial texts, are let go while the model answers."""
-    org_id, _, plaintext = org_and_key
+    org_id, _, plaintext = free_org_and_key
     await seed_sms_trial(async_session)
     await verify_trial_phone(async_session, org_id)
 
@@ -867,11 +902,11 @@ async def test_status_names_the_own_sender_that_texts_the_phone(
     [(httpx.ReadTimeout("no answer"), 1), (httpx.ConnectError("refused"), 0)],
 )
 async def test_a_send_with_no_clear_answer_still_counts(
-    client, async_session, org_and_key, sms_mock, error, used
+    client, async_session, free_org_and_key, sms_mock, error, used
 ) -> None:
     """The carrier may have sent a text it never answered for, so it spends
     from the trial. One that never left does not."""
-    org_id, _, plaintext = org_and_key
+    org_id, _, plaintext = free_org_and_key
     await seed_sms_trial(async_session)
     await verify_trial_phone(async_session, org_id)
     sms_mock.send_sms.side_effect = error
@@ -881,10 +916,10 @@ async def test_a_send_with_no_clear_answer_still_counts(
 
 
 async def test_a_text_that_never_reached_the_carrier_uses_no_trial(
-    client, async_session, org_and_key, sms_mock, monkeypatch
+    client, async_session, free_org_and_key, sms_mock, monkeypatch
 ) -> None:
     """The setup before the send fails: nothing went out, so nothing counts."""
-    org_id, _, plaintext = org_and_key
+    org_id, _, plaintext = free_org_and_key
     await seed_sms_trial(async_session)
     await verify_trial_phone(async_session, org_id)
 

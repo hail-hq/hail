@@ -6,7 +6,9 @@ workspace proved it answers by typing back a code
 code, or the verified trial texting phone), so the pool number never reaches
 anyone else, and only in a country Hail sells numbers in
 (:func:`in_sold_country`): a trial texting phone can be in any country Hail can
-text. Each lasts at most ``CALL_TRIAL_SECONDS``. A workspace gets
+text. Trial calls share the workspace's free seconds and carrier cost with its
+other free calls (``hailhq.core.free_tests``), and end once it paid. A
+workspace gets
 ``CALL_TRIAL_LIMIT`` trial calls, ever, and one phone gets as many across
 every workspace, so new workspaces cannot add up free calls to one phone.
 After that, calls need a number of the workspace's own.
@@ -22,10 +24,17 @@ from __future__ import annotations
 import enum
 import logging
 import math
-from datetime import timedelta
+from datetime import UTC, datetime, timedelta
 from uuid import UUID
 
+from hailhq.core.billing import has_paid
 from hailhq.core.db import key_lock, org_lock
+from hailhq.core.free_tests import (
+    MIN_PHONE_SECONDS,
+    FreeCallsLeft,
+    free_calls_left,
+    lines_over_cost,
+)
 from hailhq.core.handover import country_of
 from hailhq.core.models import Call
 from hailhq.core.pool import phone_proved_by_code, proved_phones
@@ -39,8 +48,6 @@ logger = logging.getLogger(__name__)
 
 # Trial calls per workspace, ever, and per phone across every workspace.
 CALL_TRIAL_LIMIT = 5
-# The longest a trial call lasts.
-CALL_TRIAL_SECONDS = 300
 # Trial calls per hour, of one workspace or to one phone from any workspace,
 # that may end before their dial. They leave the trial unused, but each takes
 # a pool line and a worker, and a broken provider key can cause them at will.
@@ -82,7 +89,10 @@ class TrialRefusal(enum.Enum):
     The value is the refusal's ``reason`` code."""
 
     NOT_PROVED = "trial_phone_not_proved"
-    # The phone is in a country Hail sells no numbers in.
+    # The workspace paid: calls go out from a number of its own.
+    PAID = "no_calling_number"
+    # The phone is in a country Hail sells no numbers in, or costs more to
+    # call than a free call may.
     COUNTRY = "trial_country_not_served"
     NONE_LEFT = "trial_calls_used"
     PHONE_USED = "trial_phone_calls_used"
@@ -204,9 +214,14 @@ async def trial_call_refusal(
     the same moment cannot both take the last trial call. Insert the call
     row with ``CALL_TRIAL_META`` and commit in this same transaction. Read
     once without the lock first, so a refused call never waits on it."""
+    if await has_paid(db, organization_id):
+        return TrialRefusal.PAID
     if not await phone_proved_by_code(db, organization_id, to):
         return TrialRefusal.NOT_PROVED
     if not in_sold_country(to):
+        return TrialRefusal.COUNTRY
+    # Not under the lock: it can ask the carrier.
+    if not lock and await lines_over_cost(db, to) is None:
         return TrialRefusal.COUNTRY
     if lock:
         await org_lock(db, organization_id)
@@ -219,13 +234,24 @@ async def trial_call_refusal(
         return TrialRefusal.IN_PROGRESS
     if await _undialed_last_hour(db, organization_id, to) >= UNDIALED_PER_HOUR:
         return TrialRefusal.KEEPS_FAILING
-    return None
+    left = await free_calls_left(db, organization_id, datetime.now(UTC))
+    return none_left(left) if left.seconds < MIN_PHONE_SECONDS else None
+
+
+def none_left(left: FreeCallsLeft) -> TrialRefusal:
+    """The refusal when the workspace's free calls leave no phone call: a
+    wait while one of them is going, since it may leave some unused."""
+    return TrialRefusal.IN_PROGRESS if left.live else TrialRefusal.NONE_LEFT
 
 
 async def trial_status(db: AsyncSession, organization_id: UUID) -> dict:
     """The workspace's trial calls: used, left, one going, and the phones
     they can reach. Read without the lock (``trial_call_refusal`` decides)."""
     used = await trial_calls_used(db, organization_id)
+    calls_left = max(CALL_TRIAL_LIMIT - used, 0)
+    free = await free_calls_left(db, organization_id, datetime.now(UTC))
+    if free.used_up or await has_paid(db, organization_id):
+        calls_left = 0
     phones = [p for p in await proved_phones(db, organization_id) if in_sold_country(p)]
     # A phone with no trial calls left never gets one, wait or not.
     open_phones = [
@@ -233,7 +259,7 @@ async def trial_status(db: AsyncSession, organization_id: UUID) -> dict:
     ]
     return {
         "calls_used": used,
-        "calls_left": max(CALL_TRIAL_LIMIT - used, 0),
+        "calls_left": calls_left,
         "in_progress": await _live_trial_calls(db, organization_id) > 0,
         "phones": phones,
         "retry_after_seconds": await undialed_wait(db, organization_id, open_phones),
@@ -243,9 +269,9 @@ async def trial_status(db: AsyncSession, organization_id: UUID) -> dict:
 __all__ = [
     "CALL_TRIAL_LIMIT",
     "CALL_TRIAL_META",
-    "CALL_TRIAL_SECONDS",
     "TrialRefusal",
     "mark_dialed",
+    "none_left",
     "trial_call_refusal",
     "trial_calls_used",
     "trial_status",

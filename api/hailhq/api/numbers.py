@@ -11,7 +11,7 @@ from __future__ import annotations
 from typing import Literal
 from uuid import UUID
 
-from hailhq.core.call_trial import CALL_TRIAL_LIMIT, TrialRefusal, trial_calls_used
+from hailhq.core.call_trial import TrialRefusal, trial_status
 from hailhq.core.config import settings
 from hailhq.core.db import org_lock
 from hailhq.core.models import Agent, PhoneNumber, SipConnection
@@ -70,9 +70,7 @@ def no_call_number() -> str:
 # before the next step.
 _TRIAL_REFUSED = {
     TrialRefusal.COUNTRY: "Free trial calls do not reach this country. ",
-    TrialRefusal.NONE_LEFT: (
-        f"Your workspace has used its {CALL_TRIAL_LIMIT} free trial calls. "
-    ),
+    TrialRefusal.NONE_LEFT: ("Your workspace has used its free trial calls. "),
     TrialRefusal.PHONE_USED: "This phone has used all its free trial calls. ",
 }
 TRIAL_CALL_HINT = (
@@ -103,7 +101,7 @@ async def no_call_number_refusal(
         return _TRIAL_REFUSED[trial] + step
     if (
         trial is TrialRefusal.NOT_PROVED
-        and await trial_calls_used(db, organization_id) < CALL_TRIAL_LIMIT
+        and (await trial_status(db, organization_id))["calls_left"] > 0
     ):
         return f"{step} {TRIAL_CALL_HINT}"
     return step

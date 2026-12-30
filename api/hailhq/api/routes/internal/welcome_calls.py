@@ -39,7 +39,7 @@ Shared-secret HMAC auth, same as the rest of ``routes/internal/`` — see
 from __future__ import annotations
 
 import logging
-from datetime import datetime, timedelta
+from datetime import UTC, datetime, timedelta
 from typing import Annotated, Literal
 from uuid import UUID
 
@@ -49,6 +49,7 @@ from fastapi import status as http_status
 from hailhq.api.errors import unprocessable
 from hailhq.api.routes.internal.auth import verify_internal_request
 from hailhq.core.db import get_session
+from hailhq.core.free_tests import free_calls_left
 from hailhq.core.models import Agent, Call, WelcomeCall
 from hailhq.core.pool import phone_proved_by_code
 from hailhq.core.sms_trial import takes_replies
@@ -191,6 +192,9 @@ class WelcomeCallOut(BaseModel):
     # The status of the last call placed (calls.status), null before one;
     # "skipped" when a sample's call step did not ring and will not.
     call_status: str | None = None
+    # True with "skipped" when the workspace's free calls are used up
+    # (hailhq.core.free_tests).
+    free_calls_used: bool = False
     # "Call me again" restarts used.
     restarts: int = 0
 
@@ -202,8 +206,10 @@ async def _out(db: AsyncSession, row: WelcomeCall) -> WelcomeCallOut:
     )
     if row.kind == "sample" and row.status == "refused":
         # The current step's call did not ring and will not (its cost, the
-        # compliance gate, its agent gone): the screen says so.
+        # compliance gate, its agent gone, no free calls left): the screen says so.
         out.call_status = "skipped"
+        left = await free_calls_left(db, row.organization_id, datetime.now(UTC))
+        out.free_calls_used = left.used_up
     elif row.last_call_id is not None:
         out.call_status = await db.scalar(
             select(Call.status).where(Call.id == row.last_call_id)

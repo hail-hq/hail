@@ -64,7 +64,7 @@ from hailhq.core.agent_tools.send_email import (
 )
 from hailhq.core.agent_tools.send_sms import MAX_BODY_CHARS as SMS_MAX_BODY_CHARS
 from hailhq.core.agent_tools.transfer_call import MAX_REASON_CHARS
-from hailhq.core.billing import CALL_META_BILLED, has_funds
+from hailhq.core.billing import CALL_META_BILLED, has_funds, has_paid
 from hailhq.core.call_allowance import (
     dial_cap,
 )
@@ -120,6 +120,11 @@ from hailhq.core.email_agent import (
 )
 from hailhq.core.email_sender import from_address_for
 from hailhq.core.forward_targets import normalize_address
+from hailhq.core.free_tests import (
+    FREE_EMAIL_LIMIT,
+    free_emails_lock,
+    free_emails_sent,
+)
 from hailhq.core.handover import (
     HANDOVER_ANSWERED,
     HANDOVER_EVENT_KIND,
@@ -1392,6 +1397,15 @@ async def _send_email_to(
     return AgentSendResponse(ok=True, spoken=sent_spoken)
 
 
+async def _sends_free(db: AsyncSession, call: Call) -> bool:
+    """An email of this call is free: a free conversation from the browser,
+    of a workspace that never paid. Once it paid, also in the middle of one,
+    its emails are billed."""
+    return is_free_talk(call.transport, call.metadata_) and not await has_paid(
+        db, call.organization_id
+    )
+
+
 async def _shared_denial(
     db: AsyncSession, call: Call, use: PlanUse, to: str | None = None
 ) -> tuple[str, str] | None:
@@ -1404,9 +1418,11 @@ async def _shared_denial(
     proceed. The audit reason distinguishes which gate fired; the spoken
     text stays vague for the callee.
     """
-    if use == "email" and is_free_talk(call.transport, call.metadata_):
-        # Only to the person's own confirmed address, and at most
-        # MAX_CALL_EMAILS (_call_recipient, _email_refusal).
+    if use == "email" and await _sends_free(db, call):
+        # Only to the person's own confirmed address (_call_recipient).
+        await free_emails_lock(db, call.organization_id)
+        if await free_emails_sent(db, call.organization_id) >= FREE_EMAIL_LIMIT:
+            return _SPOKEN_FREE_EMAILS_USED, "free_emails_used"
         return None
     if call_sends_need_funds(call) and not await has_funds(
         db, call.organization_id, use, country=country_of(to) if to else None
@@ -1418,6 +1434,9 @@ async def _shared_denial(
 _SPOKEN_NO_OWN_PHONE = (
     "There is no confirmed phone for the person you are talking to, so"
     " nothing was sent. On a phone call, the text goes to the caller."
+)
+_SPOKEN_FREE_EMAILS_USED = (
+    "No more emails can be sent in a free test. Nothing was sent."
 )
 _SPOKEN_FREE_TALK_EMAIL = (
     "In a free test, email goes only to the confirmed address of the person"
@@ -2438,7 +2457,7 @@ async def agent_send_email(
         reply_domain=reply_domain,
         attachment_rows=files,
         sent_spoken=sent_spoken,
-        billable=not is_free_talk(call.transport, call.metadata_),
+        billable=not await _sends_free(db, call),
     )
 
 

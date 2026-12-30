@@ -3324,7 +3324,7 @@ type CallCreate struct {
 	// FollowCallerLanguage Answer in the caller's language when they switch to another one the call can hear and speak (see https://hail.so/docs/languages#calls-in-more-than-one-language). Omitted or null: the agent's setting, else the workspace's (off unless turned on). False keeps the call in the language in voice_config.
 	FollowCallerLanguage *bool `json:"follow_caller_language,omitempty"`
 
-	// From Caller-id phone number, E.164 format. Must be a number owned by the organization with the voice capability. Omitted: the organization's oldest active number with the voice capability. A number on a connected phone system is used only when from names it. An organization with none can place a few free trial calls from a Hail number to its own phone, once that phone is verified with a code. Other calls fail with 422, which says what to do next.
+	// From Caller-id phone number, E.164 format. Must be a number owned by the organization with the voice capability. Omitted: the organization's oldest active number with the voice capability. A number on a connected phone system is used only when from names it. A new organization with none can place a few free trial calls from a Hail number to its own phone, once that phone is verified with a code. Other calls fail with 422, which says what to do next.
 	From *string `json:"from,omitempty"`
 
 	// Llm BYO LLM endpoint the call runs on instead of Hail's default model. At least one of system_prompt or llm is required; both together is also valid.

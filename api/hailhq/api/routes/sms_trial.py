@@ -36,6 +36,7 @@ from hailhq.api.routes.phone_checks import (
     gate_words,
 )
 from hailhq.api.routes.sms import _custom_sender_id
+from hailhq.core.billing import has_paid
 from hailhq.core.carrier_routing import sms_route
 from hailhq.core.compliance_gate import check_sms_allowed
 from hailhq.core.config import settings
@@ -118,7 +119,8 @@ async def _trial_status(
 ) -> SmsTrialResponse:
     row = await get_trial_phone(db, organization_id)
     used = await trial_texts_used(db, organization_id)
-    left = max(SMS_TRIAL_LIMIT - used, 0)
+    paid = await has_paid(db, organization_id)
+    left = 0 if paid else max(SMS_TRIAL_LIMIT - used, 0)
     sender = (
         await trial_sender_for(db, row.phone_e164)
         if row is not None and row.status == "verified"

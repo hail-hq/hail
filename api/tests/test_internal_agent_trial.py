@@ -66,6 +66,8 @@ NOW = datetime(2026, 11, 1, tzinfo=timezone.utc)
 MAX_TRIAL_CHARS = SMS_MAX_BODY_CHARS - len(TRIAL_PREFIX) - len(TRIAL_FOOTER)
 
 SITES = ["in_call", "email_run", "handover", "browser"]
+# An email agent only answers in a workspace that paid: no trial text there.
+TRIAL_SITES = ["in_call", "handover", "browser"]
 REFUSED = {
     "in_call": {"ok": False, "spoken": _SPOKEN_SMS_UNCONFIGURED},
     "email_run": {"ok": False, "spoken": _SPOKEN_SMS_UNCONFIGURED},
@@ -269,7 +271,7 @@ async def _browser(s, org, to, *, registered, free=False, body="hi"):
     is ``to``. The workspace has no text number unless ``registered``."""
     if registered:
         await _number(s, org, registered=True)
-    s.add(_credit(org))
+        s.add(_credit(org))  # it paid: no trial texts
     call = Call(
         organization_id=org,
         transport="browser",
@@ -354,7 +356,7 @@ async def test_agent_trial_refused(
     assert await _outbound(async_session, org) == []
 
 
-@pytest.mark.parametrize("site", SITES)
+@pytest.mark.parametrize("site", TRIAL_SITES)
 async def test_agent_trial_sent_with_prefix_and_footer(
     client, async_session, sms_mock, monkeypatch, site
 ):
@@ -377,6 +379,22 @@ async def test_agent_trial_sent_with_prefix_and_footer(
     # Trial texts are free.
     usage = select(UsageEvent).where(UsageEvent.channel == "sms")
     assert (await async_session.scalars(usage)).all() == []
+
+
+@pytest.mark.parametrize("site", SITES)
+async def test_an_agent_of_a_workspace_that_paid_sends_no_trial_text(
+    client, async_session, sms_mock, site
+):
+    await seed_sms_trial(async_session)
+    org = uuid.uuid4()
+    await verify_trial_phone(async_session, org, PHONE)
+    send = await SETUP[site](async_session, org, PHONE, registered=False)
+    if site != "email_run":  # its setup adds one
+        async_session.add(_credit(org))
+        await async_session.commit()
+
+    assert await send(client) == REFUSED[site]
+    sms_mock.send_sms.assert_not_awaited()
 
 
 async def _spend_credits(s, org, site) -> None:
@@ -476,12 +494,11 @@ async def test_agent_registered_number_preferred(
     assert SMS_TRIAL_META_KEY not in row.metadata_
 
 
-@pytest.mark.parametrize("site", ["in_call", "email_run"])
-async def test_long_body_refused(client, async_session, sms_mock, monkeypatch, site):
+async def test_long_body_refused(client, async_session, sms_mock, monkeypatch):
     await seed_sms_trial(async_session)
     org = uuid.uuid4()
     await verify_trial_phone(async_session, org, PHONE)
-    send = await SETUP[site](
+    send = await _in_call(
         async_session, org, PHONE, registered=False, body="x" * SMS_MAX_BODY_CHARS
     )
 
@@ -710,7 +727,7 @@ async def test_reply_sms_to_the_verified_trial_phone_is_a_trial_text(
     await seed_sms_trial(async_session)
     org = uuid.uuid4()
     await verify_trial_phone(async_session, org, PHONE)
-    inbound = await _reply_setup(async_session, org, PHONE)
+    inbound = await _reply_setup(async_session, org, PHONE, funded=False)
 
     payload = {"sms_id": str(inbound.sms_id), "body": "Yes."}
     data = await _post(client, "/internal/agent/reply-sms", payload)
@@ -1018,7 +1035,7 @@ async def test_reply_sms_full_length_trial_reply_is_not_cut(
     await seed_sms_trial(async_session)
     org = uuid.uuid4()
     await verify_trial_phone(async_session, org, PHONE)
-    inbound = await _reply_setup(async_session, org, PHONE)
+    inbound = await _reply_setup(async_session, org, PHONE, funded=False)
 
     words = "x" * SMS_MAX_BODY_CHARS
     data = await _post(
@@ -1040,7 +1057,7 @@ async def test_reply_sms_trial_text_longer_than_texts_left_is_cut(
     org = uuid.uuid4()
     await verify_trial_phone(async_session, org, PHONE)
     await seed_trial_texts(async_session, org, SMS_TRIAL_LIMIT - 1)
-    inbound = await _reply_setup(async_session, org, PHONE)
+    inbound = await _reply_setup(async_session, org, PHONE, funded=False)
 
     data = await _post(
         client,
