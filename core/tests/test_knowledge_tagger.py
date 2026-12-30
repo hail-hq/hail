@@ -12,6 +12,7 @@ import pytest
 from hailhq.core.knowledge import backfill_tags, tagger
 from hailhq.core.knowledge import ingest as ingest_module
 from hailhq.core.knowledge.ingest import KnowledgeIngestWorker
+from hailhq.core.knowledge.tag_parts import PART_CHARS, tag_parts
 from hailhq.core.models import AgentSendLog, KnowledgeDocument
 from hailhq.core.testing.knowledge import NORTHGATE_MANUAL, FakeEmbedder
 from sqlalchemy import func, select, text
@@ -60,7 +61,7 @@ def _units(rows: int) -> dict:
 
 
 def test_a_serial_list_sends_no_unit_serials() -> None:
-    (part,) = tagger.tag_parts("units.xlsx", _units(5000))
+    (part,) = tag_parts("units.xlsx", _units(5000))
     assert "SN0" not in part
     assert "different on almost every row (5000 values in 5000 rows); not tags" in part
     assert "NX-3600 (2500)" in part and "Northgate Solar (5000)" in part
@@ -69,14 +70,14 @@ def test_a_serial_list_sends_no_unit_serials() -> None:
 
 def test_a_short_column_sends_every_value_and_a_long_one_its_most_common() -> None:
     rows = [{"r": i, "c": [f"Model {i % 40}", f"Kind {i % 3}"]} for i in range(400)]
-    (part,) = tagger.tag_parts(
+    (part,) = tag_parts(
         "list.csv",
         {"tables": [{"name": None, "header": ["Model", "Kind"], "rows": rows}]},
     )
     assert "Kind 0 (134), Kind 1 (133), Kind 2 (133)" in part
     assert "; 40 different values" in part
     # The whole-file search also sends the values the summary cut.
-    full = tagger.tag_parts(
+    full = tag_parts(
         "list.csv",
         {"tables": [{"name": None, "header": ["Model", "Kind"], "rows": rows}]},
         full=True,
@@ -90,13 +91,13 @@ def test_prose_sends_the_start_and_the_whole_file_every_part() -> None:
     blocks = [{"t": "Install guide", "h": True, "p": 1}] + [
         {"t": f"Paragraph {i} " + "word " * 200, "p": 2 + i // 10} for i in range(100)
     ]
-    first = tagger.tag_parts("guide.pdf", {"blocks": blocks})
-    every = tagger.tag_parts("guide.pdf", {"blocks": blocks}, full=True)
+    first = tag_parts("guide.pdf", {"blocks": blocks})
+    every = tag_parts("guide.pdf", {"blocks": blocks}, full=True)
     assert len(first) == 1 and len(every) > 1
     assert first[0].startswith("File name: guide.pdf\n[page 1]\n# Install guide")
-    assert all(len(part) <= tagger.PART_CHARS for part in every)
+    assert all(len(part) <= PART_CHARS for part in every)
     assert "Paragraph 99" in every[-1] and "Paragraph 99" not in first[0]
-    assert tagger.tag_parts("empty.txt", {"blocks": []}) == []
+    assert tag_parts("empty.txt", {"blocks": []}) == []
 
 
 async def _tags(session, doc_id) -> list[tuple[str, str, bool]]:
@@ -291,7 +292,7 @@ def test_a_column_name_with_braces_is_summarized() -> None:
         "header": ["Serial {unit}", "Model {a"],
         "rows": rows,
     }
-    (part,) = tagger.tag_parts("units.csv", {"tables": [table]})
+    (part,) = tag_parts("units.csv", {"tables": [table]})
     assert (
         "- Serial {unit}: different on almost every row (50 values in 50 rows)" in part
     )
@@ -519,7 +520,7 @@ async def test_backfill_writes_only_the_missing_type(
 
 async def test_no_tag_task_starts_after_stop(ingest, model) -> None:
     await ingest.stop()
-    await ingest._tag(uuid.uuid4(), uuid.uuid4(), "a.md", {"blocks": [{"t": "x"}]})
+    ingest._tag(uuid.uuid4(), uuid.uuid4(), ["x"])
     assert not ingest._tag_tasks
     model.assert_not_called()
 

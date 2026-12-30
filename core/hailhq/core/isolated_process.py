@@ -53,7 +53,7 @@ async def run_isolated(
 
 
 # A file over this may be read with more memory (``knowledge.decode``).
-LARGE_FILE_BYTES = 25 * 1024**2
+LARGE_FILE_BYTES = 10 * 1024**2
 # Large files are read one at a time in a process, whoever asks: each may use
 # more memory, and live calls run beside it. One
 # semaphore per event loop (tests run several loops; the API runs one).

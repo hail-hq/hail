@@ -54,6 +54,7 @@ Component versions cut alongside this release:
 - Texts: when you have no credits yet, the error says how to send a free trial text to your own phone.
 - Texts and emails: after your agent books an appointment, its next replies remember it and stand by the time.
 - Knowledge base: add PDFs and Word files as large as your plan's storage from the console, like manuals full of photos, and PDFs with stray accent marks are read.
+- Knowledge base: files of any length are read to the end, like manuals with thousands of pages and spreadsheets with hundreds of thousands of rows.
 
 ## [0.78.0] (2026-12-29)
 

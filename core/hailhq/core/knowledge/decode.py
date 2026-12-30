@@ -2,10 +2,10 @@
 
 Run by ``hailhq.core.knowledge.ingest`` through ``run_isolated``
 (``core/hailhq/core/isolated_process.py``): ``python -m
-hailhq.core.knowledge.decode <content_type> <path>``: a large file is read from
-disk, never held in memory whole. The
-child has no credentials, sets its own CPU and memory limits, and is killed
-when its time is up. It writes JSON on stdout:
+hailhq.core.knowledge.decode <content_type> <path> <output path>``: a large
+file is read from disk, never held in memory whole. The child has no
+credentials, sets its own CPU and memory limits, and is killed when its time
+is up. It writes JSON to the output path, which ``cut`` reads:
 
 * prose: ``{"blocks": [{"t": text, "p": page or null, "h": heading}]}``;
   a table in prose (a Markdown table, a Word table) is one block with
@@ -13,10 +13,13 @@ when its time is up. It writes JSON on stdout:
 * tables (CSV, Excel): ``{"tables": [{"name": sheet name or null,
   "header": [column names], "rows": [{"r": row number, "c": [cells]}]}]}``
 
-A file it cannot read gives ``{"error": reason}`` instead, a short reason
-the worker shows the customer (exit status 0, so ``run_isolated`` passes it
-on); a crash or a kill gives nothing. Every decoded size
-is capped (``MAX_TEXT_BYTES``), so a zip bomb or a huge PDF stops early.
+On stdout: ``{}``, or ``{"formulas_without_value": count}``. A file it cannot
+read gives ``{"error": reason}`` there, a short reason the worker shows the
+customer (exit status 0, so ``run_isolated`` passes it on); a crash or a kill
+gives nothing. Every decoded size is capped (``MAX_TEXT_BYTES``), so a zip
+bomb stops early. There is no cap on pages, rows or sheets: what a file may
+hold is the plan's storage and the workspace's pieces, and these caps only
+protect the server.
 
 * PDF: pypdfium2 (PDFium), text only. A PDF with almost no text (a scan)
   is refused: there is no OCR in v1.
@@ -43,8 +46,10 @@ that touches credentials or the network.
 
 from __future__ import annotations
 
+import contextlib
 import csv
 import datetime
+import errno
 import io
 import json
 import math
@@ -64,37 +69,43 @@ try:
 except ImportError:  # pragma: no cover - not on Linux/macOS
     resource = None
 
-__all__ = ["DecodeError", "decode"]
+__all__ = [
+    "DecodeError",
+    "cpu_seconds",
+    "decode",
+    "limit_process",
+    "memory_limit",
+    "report_full_disk",
+]
 
 DOCX = "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
 XLSX = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
-# The most text one file may give, in UTF-8 bytes.
-MAX_TEXT_BYTES = 8 * 1024 * 1024
-MAX_PDF_PAGES = 2000
-MAX_DOCX_XML_BYTES = 32 * 1024 * 1024
-MAX_ZIP_ENTRIES = 2000
-# Each photo of a Word file is a part; only its text part is ever read.
-MAX_DOCX_ENTRIES = 50_000
+# The most text one file may give, in UTF-8 bytes: more than a CSV of the
+# largest size gives (each comma becomes " | ").
+MAX_TEXT_BYTES = 64 * 1024 * 1024
+MAX_DOCX_XML_BYTES = 256 * 1024 * 1024
+# Each photo of a Word or Excel file is a part.
+MAX_ZIP_ENTRIES = 50_000
 # PDFium keeps what it read of each page until the document closes, so a large
 # PDF is opened again after about this many bytes of it. A damaged one is slow
 # to open (its whole index is rebuilt), so opening takes at most this much CPU
 # time in all.
 _BYTES_PER_OPEN = 50 * 1024**2
 _OPEN_SECONDS = 15
-# Data rows of one file, all of its tables together.
-MAX_CSV_ROWS = 100_000
-# Unpacked XML of every part of an Excel package together.
-MAX_XLSX_XML_BYTES = 64 * 1024 * 1024
-MAX_SHEETS = 50
+# Every part of an Excel package together, unpacked.
+MAX_XLSX_XML_BYTES = 512 * 1024 * 1024
 MAX_CSV_COLUMNS = 100
 MAX_CELL_CHARS = 300
 MAX_CARD_CHARS = 2000
 # A PDF needs at least this much text per page on average, or it is a scan.
 MIN_PDF_CHARS_PER_PAGE = 20
-_CPU_SECONDS = 30
-_LARGE_CPU_SECONDS = 150
+# CPU time grows with the file's size, up to a cap (``cpu_seconds``).
+_CPU_SECONDS = 60
+_CPU_SECONDS_PER_MB = 6
+_MAX_CPU_SECONDS = 240
 _MEMORY_BYTES = 1024**3
-# A file over 25 MB gets more room: the PDF reader keeps parts it has read.
+# A large file (``LARGE_FILE_BYTES``) gets more room: the PDF reader keeps parts
+# it has read, and a table of a million short rows takes many times its size.
 # A small file never does: a small one that needs it is packed to unpack huge.
 _LARGE_MEMORY_BYTES = 1536 * 1024**2
 
@@ -186,8 +197,6 @@ def _pdf(raw: bytes | str, budget: _Budget):
     pdf = _open_pdf(raw)
     try:
         pages = len(pdf)
-        if pages > MAX_PDF_PAGES:
-            raise DecodeError(f"the PDF has more than {MAX_PDF_PAGES} pages")
         size = len(raw) if isinstance(raw, bytes) else os.path.getsize(raw)
         step = _pages_per_open(pages, size, time.process_time() - before)
         blocks = []
@@ -224,7 +233,7 @@ def _docx(raw: bytes | str, budget: _Budget):
         raise DecodeError("the DOCX file could not be opened") from None
     with archive:
         infos = archive.infolist()
-        if len(infos) > MAX_DOCX_ENTRIES:
+        if len(infos) > MAX_ZIP_ENTRIES:
             raise DecodeError("the DOCX file has too many parts")
         try:
             info = archive.getinfo("word/document.xml")
@@ -240,33 +249,51 @@ def _docx(raw: bytes | str, budget: _Budget):
     # Entities need a DOCTYPE (always upper case in XML): none is allowed.
     if b"<!DOCTYPE" in xml or b"<!ENTITY" in xml:
         raise DecodeError("the Word document has unsupported XML declarations")
+    blocks: list[dict] = []
     try:
-        root = ElementTree.fromstring(xml)
+        for part in _docx_body(xml):
+            blocks.extend(_docx_part(part, budget))
     except ElementTree.ParseError:
         raise DecodeError("the Word document could not be read") from None
-    body = root.find(f"{_W}body")
-    blocks: list[dict] = []
-    if body is not None:
-        for kind, node in _docx_blocks(body):
-            if kind == "p":
-                text = _docx_text(node).strip()
-                if text:
-                    style = node.find(f"{_W}pPr/{_W}pStyle")
-                    name = (style.get(f"{_W}val") or "") if style is not None else ""
-                    heading = name.lower().startswith(("heading", "title"))
-                    blocks.append({"t": budget.take(text), "p": None, "h": heading})
-            else:
-                columns = _docx_columns(node)
-                lines = []
-                for row in _unwrapped(node, "tr"):
-                    cells = _docx_row(row, columns)
-                    if cells:
-                        # Counted row by row: a file that declares a very
-                        # wide table stops at the cap, not after it.
-                        lines.append(budget.take(" | ".join(cells)))
-                if lines:
-                    table = "\n".join(lines)
-                    blocks.append({"t": table, "p": None, "h": False, "tb": True})
+    return blocks
+
+
+def _docx_body(xml: bytes):
+    """The body's children, one at a time, each dropped once read: a long
+    document's whole tree would take many times its size in memory."""
+    path = []
+    for event, node in ElementTree.iterparse(io.BytesIO(xml), ("start", "end")):
+        if event == "start":
+            path.append(node)
+            continue
+        path.pop()
+        if len(path) == 2 and path[1].tag == f"{_W}body":
+            yield node
+            path[1].clear()
+
+
+def _docx_part(part, budget: _Budget) -> list[dict]:
+    blocks = []
+    for kind, node in _docx_blocks([part]):
+        if kind == "p":
+            text = _docx_text(node).strip()
+            if text:
+                style = node.find(f"{_W}pPr/{_W}pStyle")
+                name = (style.get(f"{_W}val") or "") if style is not None else ""
+                heading = name.lower().startswith(("heading", "title"))
+                blocks.append({"t": budget.take(text), "p": None, "h": heading})
+        else:
+            columns = _docx_columns(node)
+            lines = []
+            for row in _unwrapped(node, "tr"):
+                cells = _docx_row(row, columns)
+                if cells:
+                    # Counted row by row: a file that declares a very
+                    # wide table stops at the cap, not after it.
+                    lines.append(budget.take(" | ".join(cells)))
+            if lines:
+                table = "\n".join(lines)
+                blocks.append({"t": table, "p": None, "h": False, "tb": True})
     return blocks
 
 
@@ -382,20 +409,7 @@ def _cell(value) -> str:
     return " ".join(text.replace("|", "/").split())[:MAX_CELL_CHARS]
 
 
-class _Rows:
-    """The data rows of one file, all of its tables together."""
-
-    def __init__(self, kind: str) -> None:
-        self.kind = kind
-        self.count = 0
-
-    def add(self) -> None:
-        self.count += 1
-        if self.count > MAX_CSV_ROWS:
-            raise DecodeError(f"the {self.kind} file has more than {MAX_CSV_ROWS} rows")
-
-
-def _table(name: str | None, lines, budget: _Budget, counter: _Rows) -> dict | None:
+def _table(name: str | None, lines, budget: _Budget) -> dict | None:
     """A table from ``lines`` ((row number, raw cells) pairs, in order): the
     first line with a value is the header, empty lines are left out, and a
     table with no data row under its header is None. A title line above the
@@ -413,7 +427,6 @@ def _table(name: str | None, lines, budget: _Budget, counter: _Rows) -> dict | N
             header = cells
             budget.take(" | ".join(header))
             continue
-        counter.add()
         budget.take(" | ".join(cells))
         rows.append({"r": number, "c": cells})
     if header is None or not rows:
@@ -430,7 +443,7 @@ def _csv(raw: bytes, budget: _Budget) -> list[dict]:
         dialect = csv.excel
     reader = csv.reader(io.StringIO(text), dialect)
     try:
-        table = _table(None, enumerate(reader, start=1), budget, _Rows("CSV"))
+        table = _table(None, enumerate(reader, start=1), budget)
     except csv.Error:
         raise DecodeError("the CSV file could not be read") from None
     if table is None:
@@ -519,13 +532,9 @@ def _xlsx(raw: bytes, budget: _Budget) -> tuple[list[dict], int]:
         )
     except Exception:
         raise DecodeError("the Excel file could not be read") from None
-    counter = _Rows("Excel")
     tables = []
     try:
-        sheets = book.worksheets
-        if len(sheets) > MAX_SHEETS:
-            raise DecodeError(f"the Excel file has more than {MAX_SHEETS} sheets")
-        for sheet in sheets:
+        for sheet in book.worksheets:
             if getattr(sheet, "sheet_state", "visible") != "visible":
                 continue
             # Read-only mode stops at the size the sheet declares, which some
@@ -539,7 +548,6 @@ def _xlsx(raw: bytes, budget: _Budget) -> tuple[list[dict], int]:
                 " ".join(str(sheet.title).split())[:MAX_CELL_CHARS] or None,
                 lines,
                 budget,
-                counter,
             )
             if table is not None:
                 tables.append(table)
@@ -591,25 +599,54 @@ def memory_limit(size: int) -> int:
     return _LARGE_MEMORY_BYTES if size > LARGE_FILE_BYTES else _MEMORY_BYTES
 
 
-def main() -> None:
-    content_type = sys.argv[1] if len(sys.argv) > 1 else ""
-    path = sys.argv[2]
+def cpu_seconds(size: int) -> int:
+    """The CPU time a file of ``size`` bytes may take."""
+    return min(_CPU_SECONDS + _CPU_SECONDS_PER_MB * (size // 1024**2), _MAX_CPU_SECONDS)
+
+
+def limit_process(path: str) -> None:
+    """Limits this child for the file at ``path``, and lets live calls on
+    the same server go first."""
+    size = os.path.getsize(path)
     try:
+        os.nice(10)
         if resource is not None:
-            size = os.path.getsize(path)
-            cpu = _LARGE_CPU_SECONDS if size > LARGE_FILE_BYTES else _CPU_SECONDS
+            cpu = cpu_seconds(size)
             resource.setrlimit(resource.RLIMIT_CPU, (cpu, cpu))
             if sys.platform == "linux":
                 memory = memory_limit(size)
                 resource.setrlimit(resource.RLIMIT_AS, (memory, memory))
     except (ValueError, OSError):
         pass
+
+
+@contextlib.contextmanager
+def report_full_disk():
+    """A disk that takes no more is this server's, not the file's: said on
+    stdout, so the file waits."""
+    try:
+        yield
+    except OSError as exc:
+        if exc.errno not in (errno.ENOSPC, errno.EDQUOT):
+            raise
+        sys.stdout.write(json.dumps({"disk": exc.errno}))
+
+
+def main() -> None:
+    content_type, path, out = sys.argv[1:4]
+    limit_process(path)
     try:
         result = decode(content_type, path)
     except DecodeError as exc:
         sys.stdout.write(json.dumps({"error": str(exc)}))
         return
-    sys.stdout.write(json.dumps(result, ensure_ascii=False))
+    unsaved = result.pop("formulas_without_value", 0)
+    with report_full_disk():
+        with open(out, "w", encoding="utf-8") as file:
+            json.dump(result, file, ensure_ascii=False)
+        sys.stdout.write(
+            json.dumps({"formulas_without_value": unsaved} if unsaved else {})
+        )
 
 
 if __name__ == "__main__":
