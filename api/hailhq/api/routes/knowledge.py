@@ -47,10 +47,11 @@ from hailhq.api.ratelimit import GENERAL_RATE_LIMITED_RESPONSES
 from hailhq.core.db import background_context, get_session, session_scope
 from hailhq.core.file_uploads import (
     KNOWLEDGE_FILE_TYPES,
-    KNOWLEDGE_MAX_FILE_BYTES,
     delete_upload_objects,
+    knowledge_max_bytes,
     matches_declared_type,
 )
+from hailhq.core.isolated_process import large_file_slot
 from hailhq.core.knowledge.access import (
     STORAGE_FULL,
     WORKSPACE_FULL,
@@ -265,14 +266,18 @@ async def lock_upload(db: AsyncSession, *where) -> FileUpload | None:
 
 
 async def ensure_room(
-    db: AsyncSession, org: UUID, limits: OrganizationKnowledge, size_bytes: int
+    db: AsyncSession,
+    org: UUID,
+    limits: OrganizationKnowledge,
+    size_bytes: int,
+    content_type: str,
 ) -> int:
     """Refuse a new file of ``size_bytes`` the workspace has no room for;
     returns its file limit. 413 over the file limit; 409 when it holds its
     limit of documents, its plan's storage, or Hail's knowledge storage is full. The one place
     for every limit a new document is checked against: ``add_document``
     and ``POST /knowledge/uploads``. Under the workspace's knowledge lock."""
-    limit = min(KNOWLEDGE_MAX_FILE_BYTES, limits.max_file_bytes)
+    limit = min(knowledge_max_bytes(content_type), limits.max_file_bytes)
     if size_bytes > limit:
         raise HTTPException(
             status_code=http_status.HTTP_413_CONTENT_TOO_LARGE,
@@ -323,7 +328,7 @@ async def add_document(
             status_code=http_status.HTTP_409_CONFLICT,
             detail="this upload is already a knowledge document",
         )
-    await ensure_room(db, org, limits, upload.size_bytes or 0)
+    await ensure_room(db, org, limits, upload.size_bytes or 0, upload.content_type)
     held = await knowledge_limits(db, org) is None
     doc = KnowledgeDocument(
         organization_id=org,
@@ -806,23 +811,25 @@ async def find_knowledge_document_tags(
             except TimeoutError as exc:
                 raise _Busy from exc
             try:
-                try:
-                    data = await s3.fetch_raw(
-                        stored.s3_key, max_bytes=stored.size_bytes
-                    )
-                except ClientError as exc:
-                    code = str(exc.response.get("Error", {}).get("Code", ""))
-                    if code in {"NoSuchKey", "404", "NotFound"}:
-                        raise FileRefused("gone") from exc
-                    raise
-                except ValueError as exc:
-                    raise FileRefused("size") from exc
-                if len(data) != stored.size_bytes or not matches_declared_type(
-                    data, stored.content_type
-                ):
-                    raise FileRefused("not the file")
-                decoded = await decode_file(stored.content_type, data)
-                del data
+                # The worker may be reading a large file now.
+                async with large_file_slot(stored.size_bytes, _DECODE_WAIT_S):
+                    try:
+                        data = await s3.fetch_raw(
+                            stored.s3_key, max_bytes=stored.size_bytes
+                        )
+                    except ClientError as exc:
+                        code = str(exc.response.get("Error", {}).get("Code", ""))
+                        if code in {"NoSuchKey", "404", "NotFound"}:
+                            raise FileRefused("gone") from exc
+                        raise
+                    except ValueError as exc:
+                        raise FileRefused("size") from exc
+                    if len(data) != stored.size_bytes or not matches_declared_type(
+                        data, stored.content_type
+                    ):
+                        raise FileRefused("not the file")
+                    decoded = await decode_file(stored.content_type, data)
+                    del data
                 # Still under the slot: the decoded file is the large part.
                 parts = await asyncio.to_thread(
                     tag_parts, stored.name, decoded, full=True
@@ -830,7 +837,7 @@ async def find_knowledge_document_tags(
                 del decoded
             finally:
                 slot.release()
-        except _Busy as exc:
+        except (_Busy, TimeoutError) as exc:
             raise unavailable from exc
         except FileRefused as exc:
             if str(exc).startswith("reading the file took too long"):

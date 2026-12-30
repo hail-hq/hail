@@ -53,6 +53,7 @@ from xml.etree import ElementTree
 
 import openpyxl
 import pypdfium2 as pdfium
+from hailhq.core.isolated_process import LARGE_FILE_BYTES
 
 try:
     import resource
@@ -80,6 +81,9 @@ MAX_CARD_CHARS = 2000
 MIN_PDF_CHARS_PER_PAGE = 20
 _CPU_SECONDS = 30
 _MEMORY_BYTES = 1024**3
+# A PDF over 25 MB gets room for its bytes and the PDF reader's own copy too.
+# A small file never does: a small one that needs it is packed to unpack huge.
+_LARGE_MEMORY_BYTES = 1536 * 1024**2
 
 _W = "{http://schemas.openxmlformats.org/wordprocessingml/2006/main}"
 
@@ -547,16 +551,23 @@ def decode(content_type: str, raw: bytes) -> dict:
     return {"blocks": blocks}
 
 
+def memory_limit(size: int) -> int:
+    """The memory a file of ``size`` bytes may be read in."""
+    return _LARGE_MEMORY_BYTES if size > LARGE_FILE_BYTES else _MEMORY_BYTES
+
+
 def main() -> None:
+    content_type = sys.argv[1] if len(sys.argv) > 1 else ""
+    # Already in the parent's memory, and at most the largest file.
+    raw = sys.stdin.buffer.read()
     try:
         if resource is not None:
             resource.setrlimit(resource.RLIMIT_CPU, (_CPU_SECONDS, _CPU_SECONDS))
             if sys.platform == "linux":
-                resource.setrlimit(resource.RLIMIT_AS, (_MEMORY_BYTES, _MEMORY_BYTES))
+                memory = memory_limit(len(raw))
+                resource.setrlimit(resource.RLIMIT_AS, (memory, memory))
     except (ValueError, OSError):
         pass
-    content_type = sys.argv[1] if len(sys.argv) > 1 else ""
-    raw = sys.stdin.buffer.read()
     try:
         result = decode(content_type, raw)
     except DecodeError as exc:

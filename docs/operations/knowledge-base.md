@@ -12,14 +12,14 @@ psql "${DATABASE_URL/postgresql+psycopg:/postgresql:}" -c \
   "INSERT INTO organization_knowledge (organization_id) VALUES ('<org-uuid>');"
 ```
 
-A staff row's defaults: 10 documents, 20 MB per file (`20971520`), 1,000 pieces, no total size. Raise one:
+A staff row's defaults: 10 documents, 100 MB per PDF (`104857600`), 25 MB for the other types, 1,000 pieces, no total size. Raise one:
 
 ```bash
 psql "${DATABASE_URL/postgresql+psycopg:/postgresql:}" -c \
   "UPDATE organization_knowledge SET max_documents = 50, updated_at = now() WHERE organization_id = '<org-uuid>';"
 ```
 
-Allowed ranges (CHECK constraints): documents 1 to 1,000, file bytes up to 25 MB, pieces up to 100,000. One file gives at most 1,500 pieces whatever the workspace limit. The workspace total can be higher. Over 5,000 pieces, calls search in SQL instead of memory.
+Allowed ranges (CHECK constraints): documents 1 to 1,000, file bytes up to 100 MB (a PDF; the other types stay at 25 MB; an upload link, `POST /v1/uploads`, takes 25 MB: its body is read into memory; the console and `POST /v1/knowledge/uploads` send larger files straight to storage), pieces up to 100,000. One file gives at most 1,500 pieces whatever the workspace limit. The workspace total can be higher. Over 5,000 pieces, calls search in SQL instead of memory.
 
 Turn a staff row off (agents stop using it at once; search answers 403; new files are held; listing, reading and deleting still work). A plan row turns off when the plan ends: the plan sync writes it again while the plan is active.
 
@@ -39,7 +39,7 @@ If it fails, run the same command again before turning the workspace on; it is s
 
 ## Files added before a plan (held)
 
-People set up their agent before they pay, so a workspace with no `organization_knowledge` row can still upload and add files. Each one is a `knowledge_documents` row with `status = 'held'`: stored in the bucket, never read, no pieces, no tags, no search. The limits are the smallest plan's that includes the knowledge base (Pro): 20 MB a file, 100 MB in all, 1,000 documents (`held_limits` in [`access.py`](../../core/hailhq/core/knowledge/access.py), mirrored from the billing site's `KNOWLEDGE_*` in `lib/plans.ts`; change both together).
+A workspace with no `organization_knowledge` row can still upload and add files. Each one is a `knowledge_documents` row with `status = 'held'`: stored in the bucket, never read, no pieces, no tags, no search. The limits are the smallest plan's that includes the knowledge base (Pro): 100 MB a PDF, 25 MB for the other types, 100 MB in all, 1,000 documents (`held_limits` in [`access.py`](../../core/hailhq/core/knowledge/access.py), mirrored from the billing site's `KNOWLEDGE_*` in `lib/plans.ts`; change both together).
 
 - **Read on plan.** Every ingest worker tick moves the held files of workspaces that have a row now to `pending` (`released_at` set), so a plan sync or a staff row starts the reading with no other step. The "not read in time" day counts from `released_at`. A file claimed while the row is gone (a plan stopped before the read) goes back to `held`, with no try used. A released file is checked against the row's own limits when it is claimed: a staff or self-hosted row smaller than Pro keeps the files in the order they were added, as far as its limits go, and fails the rest with the limit they pass.
 - **30 days.** On Hail's cloud (billing on), the worker deletes a held file 30 days after it was added, if it was never queued for reading (`released_at` NULL; a file put back to `held` keeps it set, so a turn-off keeps it) if the workspace still has no row and no open plan (`HELD_KEEP`, `delete_expired_held`): its objects, then its upload row and document, under the workspace's knowledge lock, checked again under it. A file whose object delete fails stays whole (logged) and is tried again next tick. Each call takes at most 25 files per workspace (`HELD_DELETE_BATCH`), oldest first, so the plan sync never waits long on the lock. A plan's file held again waits for the plan-end delete instead, through a failed payment's hold (`plan_end_pending`). A self-hosted Hail keeps held files until its operator turns the knowledge base on or someone deletes them.

@@ -106,7 +106,7 @@ from botocore.exceptions import BotoCoreError, ClientError
 from hailhq.core.db import key_lock
 from hailhq.core.file_uploads import matches_declared_type
 from hailhq.core.internal_webhook import quotes_enabled
-from hailhq.core.isolated_process import run_isolated
+from hailhq.core.isolated_process import large_file_slot, run_isolated
 from hailhq.core.knowledge import tagger
 from hailhq.core.knowledge.access import (
     HELD_KEEP,
@@ -879,27 +879,32 @@ class KnowledgeIngestWorker:
         if limits is None:
             raise _Held
 
-        try:
-            data = await self._get_s3().fetch_raw(row.s3_key, max_bytes=row.size_bytes)
-            if len(data) != row.size_bytes:
-                raise ValueError("size mismatch")
-        except ValueError:
-            raise FileRefused(
-                "the stored file is not the one uploaded; upload it again"
-            )
-        except ClientError as exc:
-            code = str(exc.response.get("Error", {}).get("Code", ""))
-            if code in _GONE:
-                raise FileRefused("the stored file is gone; upload it again") from exc
-            if code in _DENIED:
-                raise
-            raise _Unavailable(f"bucket ({code or 'error'})") from exc
-        except (BotoCoreError, OSError) as exc:
-            raise _Unavailable(f"bucket ({type(exc).__name__})") from exc
-        if not data or not matches_declared_type(data, row.content_type):
-            raise FileRefused(f"the file does not look like {row.content_type}")
-        decoded = await decode_file(row.content_type, data)
-        del data
+        async with large_file_slot(row.size_bytes):
+            try:
+                data = await self._get_s3().fetch_raw(
+                    row.s3_key, max_bytes=row.size_bytes
+                )
+                if len(data) != row.size_bytes:
+                    raise ValueError("size mismatch")
+            except ValueError:
+                raise FileRefused(
+                    "the stored file is not the one uploaded; upload it again"
+                )
+            except ClientError as exc:
+                code = str(exc.response.get("Error", {}).get("Code", ""))
+                if code in _GONE:
+                    raise FileRefused(
+                        "the stored file is gone; upload it again"
+                    ) from exc
+                if code in _DENIED:
+                    raise
+                raise _Unavailable(f"bucket ({code or 'error'})") from exc
+            except (BotoCoreError, OSError) as exc:
+                raise _Unavailable(f"bucket ({type(exc).__name__})") from exc
+            if not data or not matches_declared_type(data, row.content_type):
+                raise FileRefused(f"the file does not look like {row.content_type}")
+            decoded = await decode_file(row.content_type, data)
+            del data
 
         # Cutting 8 MB of text counts tokens many times: off the event loop.
         if decoded.get("formulas_without_value"):

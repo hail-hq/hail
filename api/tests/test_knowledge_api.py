@@ -41,6 +41,7 @@ from .conftest import insert_org_and_key
 from .test_auth_jwt import _configure_env, _install_test_jwks
 
 _MD = b"# Warranty\n\nThe NS-5000 inverter has a ten year warranty.\n"
+_PDF = "application/pdf"
 _XLSX = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
 
 
@@ -920,7 +921,7 @@ async def test_off_workspace_adds_held_documents(
     searched; the smallest plan's file limit applies."""
     org, _, plain = org_and_key
     link = (await _link(client, plain)).json()
-    assert link["max_bytes"] == 20 * 1024 * 1024
+    assert link["max_bytes"] == 25 * 1024 * 1024
     upload_id = await _upload(client, plain)
     resp = await client.post(
         "/v1/knowledge/documents",
@@ -957,12 +958,14 @@ async def test_held_documents_take_the_smallest_plan_limits(
     org, _, _ = org_and_key
     limits = held_limits(org)
     assert (
-        await knowledge_routes.ensure_room(async_session, org, limits, 20 * 1024 * 1024)
-        == 20 * 1024 * 1024
+        await knowledge_routes.ensure_room(
+            async_session, org, limits, 100 * 1024 * 1024, _PDF
+        )
+        == 100 * 1024 * 1024
     )
     with pytest.raises(HTTPException) as too_large:
         await knowledge_routes.ensure_room(
-            async_session, org, limits, 20 * 1024 * 1024 + 1
+            async_session, org, limits, 100 * 1024 * 1024 + 1, _PDF
         )
     assert too_large.value.status_code == 413
     for _ in range(5):
@@ -979,7 +982,7 @@ async def test_held_documents_take_the_smallest_plan_limits(
         )
     await async_session.commit()
     with pytest.raises(HTTPException) as full:
-        await knowledge_routes.ensure_room(async_session, org, limits, 1)
+        await knowledge_routes.ensure_room(async_session, org, limits, 1, _PDF)
     assert full.value.status_code == 409
     # Never added to the session: no knowledge base row appears.
     await async_session.rollback()

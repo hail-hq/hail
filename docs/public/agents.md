@@ -576,7 +576,7 @@ curl -s "$HAIL_API_URL/v1/uploads" \
   -H "Authorization: Bearer $HAIL_API_KEY" \
   -H "Content-Type: application/json" \
   -d '{"purpose": "knowledge_document", "filename": "manual.pdf", "content_type": "application/pdf"}'
-# → {"id": "<upload_id>", "upload_url": "<api>/v1/uploads/<upload_id>?token=...", "max_bytes": 20971520, ...}
+# → {"id": "<upload_id>", "upload_url": "<api>/v1/uploads/<upload_id>?token=...", "max_bytes": 26214400, ...}
 
 # 2. Send the bytes.
 curl --silent --show-error --globoff --upload-file manual.pdf '<upload_url>'

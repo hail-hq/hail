@@ -3,6 +3,7 @@ Postgres with pgvector."""
 
 from __future__ import annotations
 
+import asyncio
 import builtins
 import logging
 import time
@@ -410,6 +411,20 @@ async def test_held_document_is_read_once_the_knowledge_base_is_on(
     await worker.tick()
     assert await status_of(async_session, doc_id) == "ready"
     assert await pieces_of(async_session, org)
+
+
+async def test_a_file_with_a_mark_apart_from_its_letter_is_read(
+    async_session, worker, s3
+) -> None:
+    """PDFs can write an accent as its own character. The piece is stored,
+    also one that holds nothing but such marks."""
+    org = uuid.uuid4()
+    async_session.add(OrganizationKnowledge(organization_id=org))
+    for body in ("Pump A \u0303 manual.".encode(), "\u00a8 \u02dc".encode()):
+        doc_id = await add_document(async_session, s3, org, body, enable=False)
+        for _ in range(3):
+            await worker.tick()
+        assert await status_of(async_session, doc_id) == "ready", body
 
 
 async def test_released_files_keep_the_workspace_limits(
@@ -2037,3 +2052,29 @@ async def test_cap_check_takes_the_global_lock(
     await add_document(async_session, s3, uuid.uuid4(), NORTHGATE_MANUAL.encode())
     await worker.tick()
     assert calls == ["lock:knowledge:global-cap", "storage_full"]
+
+
+@pytest.mark.parametrize(("size", "at_once"), [(26 * 1024 * 1024, 1), (1000, 3)])
+async def test_large_files_are_held_and_read_one_at_a_time(size, at_once) -> None:
+    running = most = 0
+
+    async def read() -> None:
+        nonlocal running, most
+        async with ingest_module.large_file_slot(size):
+            running += 1
+            most = max(most, running)
+            await asyncio.sleep(0.01)
+            running -= 1
+
+    await asyncio.gather(*(read() for _ in range(3)))
+    assert most == at_once
+
+
+async def test_a_request_does_not_wait_long_for_the_large_file_slot() -> None:
+    size = 26 * 1024 * 1024
+    async with ingest_module.large_file_slot(size):
+        with pytest.raises(TimeoutError):
+            async with ingest_module.large_file_slot(size, 0.01):
+                raise AssertionError("two large files at once")
+    async with ingest_module.large_file_slot(size, 0.01):
+        pass
