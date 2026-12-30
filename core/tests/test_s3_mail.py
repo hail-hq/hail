@@ -196,6 +196,21 @@ def test_fetch_raw_rejects_large_content_length_without_reading():
     body.close.assert_called_once()
 
 
+def test_fetch_file_streams_exactly_the_stored_size(tmp_path):
+    stub = MagicMock()
+    client = S3MailClient(client=stub, bucket="hail-inbound")
+    path = tmp_path / "file"
+    stub.get_object.return_value = {"Body": io.BytesIO(b"abcdef"), "ContentLength": 6}
+    asyncio.run(client.fetch_file("file", str(path), size=6))
+    assert path.read_bytes() == b"abcdef"
+    for size in (5, 7):
+        body = io.BytesIO(b"abcdef")
+        stub.get_object.return_value = {"Body": body}
+        with pytest.raises(ValueError, match="size"):
+            asyncio.run(client.fetch_file("file", str(path), size=size))
+        assert body.closed
+
+
 def _real_client(region: str = "eu-central-1"):
     from unittest.mock import patch
 

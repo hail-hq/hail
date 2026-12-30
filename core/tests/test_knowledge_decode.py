@@ -438,31 +438,30 @@ def test_text_size_is_capped(monkeypatch: pytest.MonkeyPatch) -> None:
         decode("text/plain", ("word " * 100).encode())
 
 
-async def test_child_process_reads_and_reports_errors() -> None:
-    out = await run_isolated(
-        "hailhq.core.knowledge.decode",
-        "text/plain",
-        stdin=b"Hello there.",
-        timeout_s=30,
-        max_output=1024 * 1024,
+async def test_child_process_reads_and_reports_errors(tmp_path) -> None:
+    async def read(content_type: str, data: bytes) -> dict:
+        path = tmp_path / "file"
+        path.write_bytes(data)
+        out = await run_isolated(
+            "hailhq.core.knowledge.decode",
+            content_type,
+            str(path),
+            stdin=b"",
+            timeout_s=30,
+            max_output=1024 * 1024,
+        )
+        return json.loads(out)
+
+    assert (await read("text/plain", b"Hello there."))["blocks"][0]["t"] == (
+        "Hello there."
     )
-    assert json.loads(out)["blocks"][0]["t"] == "Hello there."
-    out = await run_isolated(
-        "hailhq.core.knowledge.decode",
-        "image/png",
-        stdin=b"x",
-        timeout_s=30,
-        max_output=1024 * 1024,
-    )
-    assert json.loads(out) == {"error": "this file type cannot be read"}
-    out = await run_isolated(
-        "hailhq.core.knowledge.decode",
-        XLSX,
-        stdin=_workbook({"Sheet": [["Serial"], ["SNTEST00017"]]}),
-        timeout_s=30,
-        max_output=1024 * 1024,
-    )
-    assert json.loads(out)["tables"][0]["rows"] == [{"r": 2, "c": ["SNTEST00017"]}]
+    assert await read("image/png", b"x") == {"error": "this file type cannot be read"}
+    word = make_docx("<w:p><w:r><w:t>Hello there.</w:t></w:r></w:p>")
+    assert (await read(DOCX, word))["blocks"][0]["t"] == "Hello there."
+    sheet = _workbook({"Sheet": [["Serial"], ["SNTEST00017"]]})
+    assert (await read(XLSX, sheet))["tables"][0]["rows"] == [
+        {"r": 2, "c": ["SNTEST00017"]}
+    ]
 
 
 def test_docx_reads_through_content_controls_and_nested_tables() -> None:

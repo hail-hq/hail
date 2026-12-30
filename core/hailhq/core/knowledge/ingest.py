@@ -100,11 +100,12 @@ import time
 from collections.abc import Callable
 from contextlib import AbstractAsyncContextManager
 from datetime import datetime, timedelta, timezone
+from tempfile import TemporaryDirectory
 from uuid import UUID
 
 from botocore.exceptions import BotoCoreError, ClientError
 from hailhq.core.db import key_lock
-from hailhq.core.file_uploads import matches_declared_type
+from hailhq.core.file_uploads import file_matches_type
 from hailhq.core.internal_webhook import quotes_enabled
 from hailhq.core.isolated_process import large_file_slot, run_isolated
 from hailhq.core.knowledge import tagger
@@ -120,6 +121,7 @@ from hailhq.core.knowledge.access import (
     delete_org_knowledge,
     documents_full_detail,
     ended_plan_knowledge_due,
+    file_limit,
     knowledge_limits,
     knowledge_lock,
     log_failure,
@@ -164,6 +166,7 @@ __all__ = [
     "FileRefused",
     "KnowledgeIngestWorker",
     "decode_file",
+    "read_stored_file",
 ]
 
 logger = logging.getLogger(__name__)
@@ -178,18 +181,17 @@ _DENIED = frozenset({"AccessDenied", "403"})
 # A document still not read this long after it was added (or released from
 # held) fails, whatever held it up (an outage that never counted a try).
 STALE_AFTER = timedelta(days=1)
-_SPENT = "the file could not be processed; delete it and upload it again"
-_STALE = "the file was not read in time; delete it and add it again"
+_SPENT = "the file could not be read"
+_DAMAGED = "the file is damaged, so it does not open"
+_GONE_REASON = "the file is no longer stored"
 LEASE = timedelta(minutes=15)
 # Wall-clock limit of one decode. The child also has a 30 s CPU limit.
 DECODE_SECONDS = 60.0
 # Most pieces one file may give, whatever the workspace limit, so one file
-# never holds the embedding pass for long. Text (PDF, Word, plain text):
-# 1,500. A table (CSV, Excel): the largest table decode takes
-# (``decode.MAX_CSV_ROWS``, 100,000 rows) at ``ROWS_PER_PIECE`` rows a
-# piece, which is 4 embedding ticks (``EMBED_PER_TICK``).
-MAX_DOCUMENT_PIECES = 1500
-MAX_TABLE_DOCUMENT_PIECES = 4000
+# never holds the embedding pass for long: 4 ticks (``EMBED_PER_TICK``).
+# About the longest PDF decode takes (``decode.MAX_PDF_PAGES``), and the
+# largest table (``decode.MAX_CSV_ROWS``) at ``ROWS_PER_PIECE`` rows a piece.
+MAX_DOCUMENT_PIECES = 4000
 # Pieces embedded in one tick at most; the rest wait for the next tick.
 EMBED_PER_TICK = 1000
 # Waits after an embedding API failure: doubling from the first to the last.
@@ -737,7 +739,7 @@ class KnowledgeIngestWorker:
                         < now - STALE_AFTER
                     )
                     & (KnowledgeDocument.piece_count == 0),
-                    _STALE,
+                    _SPENT,
                 ),
             ):
                 await db.execute(
@@ -881,30 +883,20 @@ class KnowledgeIngestWorker:
 
         async with large_file_slot(row.size_bytes):
             try:
-                data = await self._get_s3().fetch_raw(
-                    row.s3_key, max_bytes=row.size_bytes
+                decoded = await read_stored_file(
+                    self._get_s3(), row.s3_key, row.size_bytes, row.content_type
                 )
-                if len(data) != row.size_bytes:
-                    raise ValueError("size mismatch")
             except ValueError:
-                raise FileRefused(
-                    "the stored file is not the one uploaded; upload it again"
-                )
+                raise FileRefused(_SPENT)
             except ClientError as exc:
                 code = str(exc.response.get("Error", {}).get("Code", ""))
                 if code in _GONE:
-                    raise FileRefused(
-                        "the stored file is gone; upload it again"
-                    ) from exc
+                    raise FileRefused(_GONE_REASON) from exc
                 if code in _DENIED:
                     raise
                 raise _Unavailable(f"bucket ({code or 'error'})") from exc
             except (BotoCoreError, OSError) as exc:
                 raise _Unavailable(f"bucket ({type(exc).__name__})") from exc
-            if not data or not matches_declared_type(data, row.content_type):
-                raise FileRefused(f"the file does not look like {row.content_type}")
-            decoded = await decode_file(row.content_type, data)
-            del data
 
         # Cutting 8 MB of text counts tokens many times: off the event loop.
         if decoded.get("formulas_without_value"):
@@ -914,18 +906,14 @@ class KnowledgeIngestWorker:
                 document_id,
                 decoded["formulas_without_value"],
             )
-        per_file = (
-            MAX_TABLE_DOCUMENT_PIECES if "tables" in decoded else MAX_DOCUMENT_PIECES
-        )
-        cap = min(limits.max_pieces, per_file)
+        cap = min(limits.max_pieces, MAX_DOCUMENT_PIECES)
         chunks = await asyncio.to_thread(_chunks, decoded, cap)
         if not chunks:
             raise FileRefused("the file has no text")
         if len(chunks) > cap:
             if cap < limits.max_pieces:
                 raise FileRefused(
-                    f"one file gives at most {cap} pieces; split it into "
-                    "smaller files"
+                    f"the file has more text than one file may hold ({cap} pieces)"
                 )
             raise FileRefused(_too_many(limits))
         if await self._store(document_id, attempt, org_id, chunks):
@@ -1064,15 +1052,30 @@ class KnowledgeIngestWorker:
         return True
 
 
-async def decode_file(content_type: str, data: bytes) -> dict:
+async def read_stored_file(
+    s3: S3MailClient, key: str, size: int, content_type: str
+) -> dict:
+    """The text of a stored knowledge file (``decode``). The file goes to
+    disk and is read there, so its size costs no memory. ``ValueError`` when
+    storage holds another size, ``FileRefused`` when it cannot be read. Used
+    by the worker, the whole-file tag search and the tag backfill."""
+    with TemporaryDirectory(prefix="hail-knowledge-") as folder:
+        path = f"{folder}/file"
+        await s3.fetch_file(key, path, size=size)
+        if not await asyncio.to_thread(file_matches_type, path, content_type):
+            raise FileRefused(_DAMAGED)
+        return await decode_file(content_type, path)
+
+
+async def decode_file(content_type: str, path: str) -> dict:
     """The file's text (``decode``) from a credential-free child process.
-    ``FileRefused`` with a reason for the customer when it cannot be read.
-    Used by the worker, the whole-file tag search and the tag backfill."""
+    ``FileRefused`` with a reason for the customer when it cannot be read."""
     try:
         out = await run_isolated(
             "hailhq.core.knowledge.decode",
             content_type,
-            stdin=data,
+            path,
+            stdin=b"",
             timeout_s=DECODE_SECONDS,
             max_output=MAX_TEXT_BYTES * 2 + 1024 * 1024,
         )
@@ -1127,11 +1130,11 @@ async def _check_released(
     on with smaller ones (a staff or self-hosted row) keeps its files in
     the order they were added, as far as its limits go, and the rest are
     refused with the limit they pass (``FileRefused``)."""
-    if row.size_bytes > limits.max_file_bytes:
+    limit = file_limit(limits, row.content_type)
+    if row.size_bytes > limit:
         raise FileRefused(
             f"the file is larger than the workspace's limit of "
-            f"{limits.max_file_bytes // (1024 * 1024)} MB a file; split it"
-            f"{ask_for_more(limits)}"
+            f"{limit // (1024 * 1024)} MB a file{ask_for_more(limits)}"
         )
     before = (
         await db.execute(
@@ -1158,12 +1161,9 @@ def _too_many(limits: OrganizationKnowledge, held: int = 0) -> str:
     if held:
         return (
             f"the workspace holds {held} pieces and this file would pass its "
-            f"limit of {limit}; delete a document{more}"
+            f"limit of {limit}{more}"
         )
-    return (
-        f"the file gives more than {limit} pieces, the workspace's limit; "
-        f"split it{more}"
-    )
+    return f"the file gives more than {limit} pieces, the workspace's limit" f"{more}"
 
 
 def _chunks(decoded: dict, max_pieces: int) -> list[Chunk]:

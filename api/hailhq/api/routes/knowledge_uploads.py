@@ -67,12 +67,11 @@ from hailhq.core.file_uploads import (
     XLSX_TYPE,
     delete_upload_objects,
     is_xlsx_package,
-    knowledge_max_bytes,
     matches_declared_type,
     object_key,
     object_prefix,
 )
-from hailhq.core.knowledge.access import knowledge_lock, upload_limits
+from hailhq.core.knowledge.access import file_limit, knowledge_lock, upload_limits
 from hailhq.core.models import FileUpload
 from hailhq.core.s3_mail import S3MailClient
 from hailhq.core.schemas import (
@@ -448,7 +447,7 @@ async def complete_knowledge_upload(
         raise _expired()
     key, content_type, declared = row.s3_key, row.content_type, row.size_bytes or 0
     limits = await upload_limits(db, org)
-    limit = min(knowledge_max_bytes(content_type), limits.max_file_bytes)
+    limit = file_limit(limits, content_type)
     # No lock or transaction is held during the storage calls.
     await db.rollback()
 

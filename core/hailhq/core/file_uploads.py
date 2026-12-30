@@ -103,13 +103,12 @@ KNOWLEDGE_FILE_TYPES: tuple[str, ...] = (
     XLSX_TYPE,
     *KNOWLEDGE_TEXT_TYPES,
 )
-# The largest knowledge file any workspace may hold: a PDF, as printed
-# manuals with photos often pass 50 MB. A workspace's own limit
-# (organization_knowledge.max_file_bytes) is at most this.
-KNOWLEDGE_MAX_FILE_BYTES = 100 * 1024 * 1024
-# The other types. Word and Excel files are ZIP packages, whose directory is
-# read into memory to check them, and text this long never fits the piece
-# limit.
+# The largest knowledge file: a PDF or Word file, as printed manuals are
+# mostly photos. It is read from disk, never held in memory whole. A plan's
+# storage is reached first (``access.file_limit``).
+KNOWLEDGE_MAX_FILE_BYTES = 1024 * 1024 * 1024
+# The other types. An Excel file's ZIP directory is read into memory to check
+# it, and text this long is over what one file may give.
 KNOWLEDGE_MAX_OTHER_BYTES = 25 * 1024 * 1024
 # The largest knowledge file an upload link takes: the link's PUT body is
 # read into memory (api routes/uploads.py), like an email attachment. A
@@ -172,7 +171,7 @@ _OPC_PART_CASE = str.maketrans(string.ascii_uppercase, string.ascii_lowercase)
 def knowledge_max_bytes(content_type: str) -> int:
     """The largest knowledge file of this type, before a workspace's own
     limit."""
-    if content_type == "application/pdf":
+    if content_type in ("application/pdf", DOCX_TYPE):
         return KNOWLEDGE_MAX_FILE_BYTES
     return KNOWLEDGE_MAX_OTHER_BYTES
 
@@ -334,6 +333,14 @@ def matches_declared_type(content: bytes, content_type: str) -> bool:
     if content_type == "image/png":
         return content.startswith(b"\x89PNG\r\n\x1a\n")
     return False
+
+
+def file_matches_type(path: str, content_type: str) -> bool:
+    """``matches_declared_type`` for a file on disk, whatever its size."""
+    with open(path, "rb") as file:
+        if content_type == XLSX_TYPE:
+            return is_xlsx_package(file)
+        return matches_declared_type(file.read(64 * 1024), content_type)
 
 
 def valid_content_type(value: str) -> bool:
@@ -611,6 +618,7 @@ __all__ = [
     "delete_org_verification_uploads",
     "delete_upload_objects",
     "discard_stored_files",
+    "file_matches_type",
     "hash_token",
     "is_xlsx_package",
     "keep_verification_files",

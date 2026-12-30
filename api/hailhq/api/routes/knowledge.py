@@ -48,14 +48,13 @@ from hailhq.core.db import background_context, get_session, session_scope
 from hailhq.core.file_uploads import (
     KNOWLEDGE_FILE_TYPES,
     delete_upload_objects,
-    knowledge_max_bytes,
-    matches_declared_type,
 )
 from hailhq.core.isolated_process import large_file_slot
 from hailhq.core.knowledge.access import (
     STORAGE_FULL,
     WORKSPACE_FULL,
     documents_full_detail,
+    file_limit,
     knowledge_limits,
     knowledge_lock,
     knowledge_off_detail,
@@ -64,7 +63,7 @@ from hailhq.core.knowledge.access import (
     upload_limits,
     workspace_full,
 )
-from hailhq.core.knowledge.ingest import FileRefused, decode_file
+from hailhq.core.knowledge.ingest import FileRefused, read_stored_file
 from hailhq.core.knowledge.passages import CodeSearch, reply_pieces
 from hailhq.core.knowledge.tagger import (
     DAILY_TAG_CALLS,
@@ -277,7 +276,7 @@ async def ensure_room(
     limit of documents, its plan's storage, or Hail's knowledge storage is full. The one place
     for every limit a new document is checked against: ``add_document``
     and ``POST /knowledge/uploads``. Under the workspace's knowledge lock."""
-    limit = min(knowledge_max_bytes(content_type), limits.max_file_bytes)
+    limit = file_limit(limits, content_type)
     if size_bytes > limit:
         raise HTTPException(
             status_code=http_status.HTTP_413_CONTENT_TOO_LARGE,
@@ -814,8 +813,11 @@ async def find_knowledge_document_tags(
                 # The worker may be reading a large file now.
                 async with large_file_slot(stored.size_bytes, _DECODE_WAIT_S):
                     try:
-                        data = await s3.fetch_raw(
-                            stored.s3_key, max_bytes=stored.size_bytes
+                        decoded = await read_stored_file(
+                            s3,
+                            stored.s3_key,
+                            stored.size_bytes,
+                            stored.content_type,
                         )
                     except ClientError as exc:
                         code = str(exc.response.get("Error", {}).get("Code", ""))
@@ -824,12 +826,6 @@ async def find_knowledge_document_tags(
                         raise
                     except ValueError as exc:
                         raise FileRefused("size") from exc
-                    if len(data) != stored.size_bytes or not matches_declared_type(
-                        data, stored.content_type
-                    ):
-                        raise FileRefused("not the file")
-                    decoded = await decode_file(stored.content_type, data)
-                    del data
                 # Still under the slot: the decoded file is the large part.
                 parts = await asyncio.to_thread(
                     tag_parts, stored.name, decoded, full=True
@@ -845,7 +841,7 @@ async def find_knowledge_document_tags(
                 raise unavailable from exc
             raise HTTPException(
                 status_code=http_status.HTTP_409_CONFLICT,
-                detail="the stored file could not be read; delete it and upload it again",
+                detail="the stored file could not be read",
             ) from exc
         except Exception as exc:
             logger.warning(
@@ -857,14 +853,14 @@ async def find_knowledge_document_tags(
         if not parts:
             raise HTTPException(
                 status_code=http_status.HTTP_409_CONFLICT,
-                detail="the file has no text; upload a file with text in it",
+                detail="the file has no text, so there are no tags in it",
             )
         if len(parts) > DAILY_TAG_CALLS - WORKER_RESERVE:
             raise HTTPException(
                 status_code=http_status.HTTP_409_CONFLICT,
                 detail=(
-                    "this file is too large to read in full; split it into "
-                    "smaller files and upload those"
+                    "this file is too large to read in full; its automatic "
+                    "tags come from its first pages"
                 ),
             )
         async with session_scope() as counter:

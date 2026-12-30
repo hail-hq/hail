@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 from datetime import datetime, timezone
+from pathlib import Path
 from unittest.mock import AsyncMock
 from urllib.parse import urlsplit
 from uuid import UUID, uuid4
@@ -748,6 +749,15 @@ async def _ready(session, doc_id) -> None:
     await session.commit()
 
 
+def _writes(data: bytes):
+    """Stands in for ``S3MailClient.fetch_file``."""
+
+    async def fetch_file(key: str, path: str, *, size: int) -> None:
+        Path(path).write_bytes(data)
+
+    return fetch_file
+
+
 async def test_find_tags_in_the_whole_file_replaces_automatic_tags(
     client, async_session, org_and_key, s3, tag_model
 ) -> None:
@@ -758,7 +768,7 @@ async def test_find_tags_in_the_whole_file_replaces_automatic_tags(
     path = f"/v1/knowledge/documents/{doc['id']}/tags/find"
     assert (await client.post(path, headers=_auth(plain))).status_code == 409
     await _ready(async_session, UUID(doc["id"]))
-    s3.fetch_raw = AsyncMock(return_value=_MD)
+    s3.fetch_file = _writes(_MD)
 
     response = await client.post(path, headers=_auth(plain))
     assert response.status_code == 202, response.text
@@ -785,14 +795,14 @@ async def test_find_tags_refuses_members_a_switched_off_base_and_a_used_day(
     await _turn_on(async_session, org)
     doc = await _add_document(client, plain, await _stored_upload(async_session, org))
     await _ready(async_session, UUID(doc["id"]))
-    s3.fetch_raw = AsyncMock(return_value=_MD)
+    s3.fetch_file = _writes(_MD)
     path = f"/v1/knowledge/documents/{doc['id']}/tags/find"
 
     monkeypatch.setattr(tagger_module, "DAILY_TAG_CALLS", 0)
     assert (await client.post(path, headers=_auth(plain))).status_code == 429
     monkeypatch.setattr(tagger_module, "DAILY_TAG_CALLS", 1000)
 
-    # More parts than a day can take: split the file.
+    # More parts than a day can take.
     daily, reserve = knowledge_routes.DAILY_TAG_CALLS, knowledge_routes.WORKER_RESERVE
     monkeypatch.setattr(knowledge_routes, "DAILY_TAG_CALLS", 1)
     monkeypatch.setattr(knowledge_routes, "WORKER_RESERVE", 1)
@@ -961,13 +971,15 @@ async def test_held_documents_take_the_smallest_plan_limits(
         await knowledge_routes.ensure_room(
             async_session, org, limits, 100 * 1024 * 1024, _PDF
         )
-        == 100 * 1024 * 1024
+        == 1024 * 1024 * 1024
     )
-    with pytest.raises(HTTPException) as too_large:
+    # A file may fill the plan's storage: past that, the storage is full.
+    with pytest.raises(HTTPException) as no_room:
         await knowledge_routes.ensure_room(
             async_session, org, limits, 100 * 1024 * 1024 + 1, _PDF
         )
-    assert too_large.value.status_code == 413
+    assert no_room.value.status_code == 409
+    assert "knowledge base is full" in no_room.value.detail
     for _ in range(5):
         upload = await _stored_upload(async_session, org)
         async_session.add(

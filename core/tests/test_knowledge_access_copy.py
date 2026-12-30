@@ -36,7 +36,7 @@ def test_plan_row_full_only_deletes(monkeypatch: pytest.MonkeyPatch) -> None:
     # A plan row already has the highest document count any plan gives.
     monkeypatch.setattr(access, "quotes_enabled", lambda: True)
     detail = access.documents_full_detail(_limits("plan"))
-    assert detail.endswith("delete one to add another")
+    assert detail.endswith("documents")
     assert "support" not in detail
 
 

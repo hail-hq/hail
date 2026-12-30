@@ -68,6 +68,30 @@ class S3MailClient:
 
         return await asyncio.to_thread(_do)
 
+    async def fetch_file(self, key: str, path: str, *, size: int) -> None:
+        """Stream an object of exactly ``size`` bytes to the file ``path``, so
+        a large one never sits in memory. ``ValueError`` on another size."""
+
+        def _do() -> None:
+            resp = self._client.get_object(Bucket=self._bucket, Key=key)
+            body = resp["Body"]
+            try:
+                if resp.get("ContentLength", size) != size:
+                    raise ValueError("Object does not match the expected storage size")
+                with open(path, "wb") as file:
+                    written = 0
+                    while chunk := body.read(_INSPECTION_CHUNK_BYTES):
+                        written += len(chunk)
+                        if written > size:
+                            break
+                        file.write(chunk)
+                if written != size:
+                    raise ValueError("Object does not match the expected storage size")
+            finally:
+                body.close()
+
+        await asyncio.to_thread(_do)
+
     async def inspect_file(
         self, key: str, *, size: int, inspect: Callable[[BinaryIO], _T]
     ) -> _T:

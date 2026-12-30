@@ -3,14 +3,18 @@ Postgres with pgvector."""
 
 from __future__ import annotations
 
+import ast
 import asyncio
 import builtins
+import inspect
 import logging
+import re
 import time
 import uuid
 from contextlib import asynccontextmanager
 from datetime import datetime, timedelta, timezone
 from decimal import Decimal
+from pathlib import Path
 
 import numpy as np
 import pytest
@@ -18,6 +22,7 @@ from botocore.exceptions import ClientError
 from hailhq.core.config import settings
 from hailhq.core.file_uploads import object_key
 from hailhq.core.knowledge import access as access_module
+from hailhq.core.knowledge import decode as decode_module
 from hailhq.core.knowledge import ingest as ingest_module
 from hailhq.core.knowledge.access import (
     PLAN_END_GRACE,
@@ -77,6 +82,12 @@ class FakeS3:
         if max_bytes is not None and len(data) > max_bytes:
             raise ValueError("Object exceeds the storage read limit")
         return data
+
+    async def fetch_file(self, key: str, path: str, *, size: int) -> None:
+        data = await self.fetch_raw(key, max_bytes=size)
+        if len(data) != size:
+            raise ValueError("Object does not match the expected storage size")
+        Path(path).write_bytes(data)
 
     async def delete_prefix(
         self, prefix: str, *, keep: str | None = None, keep_under=()
@@ -295,7 +306,7 @@ async def test_wrong_type_is_refused(async_session, worker, s3) -> None:
     await worker.tick()
     doc = await async_session.get(KnowledgeDocument, doc_id)
     await async_session.refresh(doc)
-    assert doc.status == "failed" and "does not look like" in doc.error
+    assert doc.status == "failed" and "damaged" in doc.error
 
 
 async def test_bucket_error_waits_without_using_a_try(
@@ -338,7 +349,7 @@ async def test_other_errors_use_tries_then_fail(
     # The last try fails the document at once.
     await worker.tick()
     await async_session.refresh(doc)
-    assert doc.status == "failed" and "upload it again" in doc.error
+    assert doc.status == "failed" and doc.error == "the file could not be read"
 
 
 async def test_many_spent_documents_fail_in_one_tick(async_session, worker, s3) -> None:
@@ -518,7 +529,7 @@ async def test_released_file_still_fails_a_day_after_release(
     await worker.tick()
     async_session.expire_all()
     doc = await async_session.get(KnowledgeDocument, doc_id)
-    assert doc.status == "failed" and "in time" in doc.error
+    assert doc.status == "failed" and doc.error == "the file could not be read"
 
 
 @pytest.mark.parametrize(
@@ -1285,7 +1296,7 @@ async def test_missing_object_fails_at_once(async_session, worker, s3) -> None:
     await worker.tick()
     doc = await async_session.get(KnowledgeDocument, doc_id)
     await async_session.refresh(doc)
-    assert doc.status == "failed" and "gone" in doc.error
+    assert doc.status == "failed" and doc.error == "the file is no longer stored"
 
 
 @pytest.mark.parametrize("stored", [b"Hello", b"Hello there!!"])
@@ -1297,7 +1308,7 @@ async def test_stored_size_must_match(async_session, worker, s3, stored) -> None
     await worker.tick()
     doc = await async_session.get(KnowledgeDocument, doc_id)
     await async_session.refresh(doc)
-    assert doc.status == "failed" and "not the one uploaded" in doc.error
+    assert doc.status == "failed" and doc.error == "the file could not be read"
 
 
 async def test_stale_pending_document_fails(async_session, worker, s3) -> None:
@@ -1308,7 +1319,7 @@ async def test_stale_pending_document_fails(async_session, worker, s3) -> None:
     await async_session.commit()
     await worker.tick()
     await async_session.refresh(doc)
-    assert doc.status == "failed" and "in time" in doc.error
+    assert doc.status == "failed" and doc.error == "the file could not be read"
 
 
 async def test_stale_counts_from_the_upload_even_after_waits(
@@ -1325,7 +1336,7 @@ async def test_stale_counts_from_the_upload_even_after_waits(
     await async_session.commit()
     await worker.tick()
     await async_session.refresh(doc)
-    assert doc.status == "failed" and "in time" in doc.error
+    assert doc.status == "failed" and doc.error == "the file could not be read"
 
 
 async def test_a_file_put_back_to_be_read_again_is_read_not_failed(
@@ -1347,33 +1358,36 @@ async def test_a_file_put_back_to_be_read_again_is_read_not_failed(
     assert doc.status == "ready" and doc.error is None
 
 
+@pytest.mark.parametrize("kind", ["text/csv", "text/markdown"])
 async def test_one_file_has_its_own_piece_cap(
-    async_session, worker, s3, monkeypatch
-) -> None:
-    # A table has the table cap; the text cap does not apply to it.
-    monkeypatch.setattr(ingest_module, "MAX_TABLE_DOCUMENT_PIECES", 2)
-    monkeypatch.setattr(ingest_module, "MAX_DOCUMENT_PIECES", 1000)
-    org = uuid.uuid4()
-    rows = "Part\n" + "\n".join(f"P-{i}" for i in range(100))
-    doc_id = await add_document(async_session, s3, org, rows.encode(), "text/csv")
-    await worker.tick()
-    doc = await async_session.get(KnowledgeDocument, doc_id)
-    await async_session.refresh(doc)
-    assert doc.status == "failed" and "one file gives at most 2" in doc.error
-
-
-async def test_text_files_keep_the_lower_piece_cap(
-    async_session, worker, s3, monkeypatch
+    async_session, worker, s3, monkeypatch, kind
 ) -> None:
     monkeypatch.setattr(ingest_module, "MAX_DOCUMENT_PIECES", 2)
-    monkeypatch.setattr(ingest_module, "MAX_TABLE_DOCUMENT_PIECES", 1000)
     org = uuid.uuid4()
-    text = "\n\n".join(f"# Part {i}\n\n" + ("Words here. " * 400) for i in range(6))
-    doc_id = await add_document(async_session, s3, org, text.encode())
+    data = (
+        "Part\n" + "\n".join(f"P-{i}" for i in range(100))
+        if kind == "text/csv"
+        else "\n\n".join(f"# Part {i}\n\n" + "Words here. " * 400 for i in range(6))
+    )
+    doc_id = await add_document(async_session, s3, org, data.encode(), kind)
     await worker.tick()
     doc = await async_session.get(KnowledgeDocument, doc_id)
     await async_session.refresh(doc)
-    assert doc.status == "failed" and "one file gives at most 2" in doc.error
+    assert doc.status == "failed" and "one file may hold (2 pieces)" in doc.error
+
+
+def test_no_reason_gives_the_customer_work() -> None:
+    """A file that cannot be used says what is true of it. Hail retries and
+    makes room; it never tells a person to edit, split or send a file again."""
+    for module in (ingest_module, decode_module, access_module):
+        for node in ast.walk(ast.parse(inspect.getsource(module))):
+            if isinstance(node, ast.Constant) and isinstance(node.value, str):
+                if "\n" in node.value:
+                    continue  # docstrings and SQL
+                assert not re.search(
+                    r"split it|smaller files|(upload|add) it again|delete (it|a|one)\b",
+                    node.value,
+                ), node.value
 
 
 async def test_failed_bucket_delete_turns_off_and_keeps_rows(async_session, s3) -> None:

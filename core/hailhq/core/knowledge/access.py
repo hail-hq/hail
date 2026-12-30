@@ -58,6 +58,7 @@ from hailhq.core.db import key_lock, session_scope
 from hailhq.core.file_uploads import (
     KNOWLEDGE_DOCUMENTS_PREFIX,
     delete_upload_objects,
+    knowledge_max_bytes,
     object_prefix,
 )
 from hailhq.core.internal_webhook import quotes_enabled
@@ -105,6 +106,7 @@ __all__ = [
     "delete_expired_held",
     "delete_org_knowledge",
     "ended_plan_knowledge_due",
+    "file_limit",
     "held_limits",
     "involves_database",
     "knowledge_bytes",
@@ -169,14 +171,25 @@ def ask_for_more(limits: OrganizationKnowledge) -> str:
 def documents_full_detail(limits: OrganizationKnowledge) -> str:
     """The 409 detail when a workspace holds its most documents."""
     return (
-        f"the workspace holds its limit of {limits.max_documents} documents; "
-        f"delete one to add another{ask_for_more(limits)}"
+        f"the workspace holds its limit of {limits.max_documents} documents"
+        f"{ask_for_more(limits)}"
     )
 
 
+def file_limit(limits: OrganizationKnowledge, content_type: str) -> int:
+    """The largest file of this type the workspace may add. A plan sells
+    storage, so a file may be as large as the plan's storage: there is no
+    second, smaller limit to run into. A staff or self-hosted row keeps its
+    own ``max_file_bytes``."""
+    largest = knowledge_max_bytes(content_type)
+    if limits.source == "plan" and limits.max_total_bytes is not None:
+        return largest
+    return min(largest, limits.max_file_bytes)
+
+
 WORKSPACE_FULL = (
-    "this workspace's knowledge base is full; delete a document to add "
-    "another, or move to a plan with more knowledge storage"
+    "this workspace's knowledge base is full; a plan with more knowledge "
+    "storage makes room"
 )
 STORAGE_FULL = (
     "Hail's knowledge storage is full for now; no new documents can be "

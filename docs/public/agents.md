@@ -627,7 +627,7 @@ A web page can send the file straight to storage, without the bytes passing thro
 | CSV      | `text/csv`                                                                | Up to 25 rows a piece, with column names |
 | Excel    | `application/vnd.openxmlformats-officedocument.spreadsheetml.sheet`       | Each visible sheet like a CSV            |
 
-How much your knowledge base holds depends on your plan ([pricing](https://hail.so/pricing)). Split a very long file into smaller files. A piece is about 300 to 500 words of text, or up to 25 rows of a table.
+How much your knowledge base holds depends on your plan ([pricing](https://hail.so/pricing)). A PDF or Word file can be as large as the storage your plan includes. A piece is about 300 to 500 words of text, or up to 25 rows of a table.
 
 ### What the agent does with it
 
