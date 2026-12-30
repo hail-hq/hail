@@ -35,7 +35,8 @@ CodeKind = Literal["trial", "number"]
 # person in all their workspaces, or from every workspace of the limit's kind.
 CodeScope = Literal["phone", "sender_phone", "workspace", "person", "all"]
 
-# The longest a person who asks for code after code waits for the next one.
+# How long a person who asks for a few codes in a row waits at most for the
+# next one. Only the limits per day and for all workspaces wait longer.
 CODE_WAIT = timedelta(minutes=3)
 _HOUR = timedelta(hours=1)
 _DAY = timedelta(days=1)
@@ -59,16 +60,16 @@ CODE_LIMITS: tuple[_Limit, ...] = (
     # one person, with any number of workspaces, cannot use it up and stop
     # the codes of the phone's owner.
     _Limit("sender_phone", None, CODE_WAIT, 3),
-    _Limit("sender_phone", None, _DAY, 15),
+    _Limit("sender_phone", None, _DAY, 10),
     # One phone, from every workspace.
     _Limit("phone", None, CODE_WAIT, 5),
-    _Limit("phone", None, _DAY, 20),
+    _Limit("phone", None, _DAY, 15),
     # A workspace trying Hail checks its own phone or two. A person counts
     # the same in all their workspaces, so new workspaces add no codes.
     _Limit("workspace", "trial", CODE_WAIT, 5),
-    _Limit("workspace", "trial", _DAY, 20),
+    _Limit("workspace", "trial", _DAY, 10),
     _Limit("person", "trial", CODE_WAIT, 5),
-    _Limit("person", "trial", _DAY, 20),
+    _Limit("person", "trial", _DAY, 10),
     # A customer's workspace checks its team's phones.
     _Limit("workspace", "number", CODE_WAIT, 20),
     _Limit("workspace", "number", _DAY, 60),

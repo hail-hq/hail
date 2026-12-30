@@ -614,7 +614,7 @@ async def test_a_welcome_call_phone_code_is_free(client, async_session, sms_mock
     assert (await _start(client, plain, OTHER_FR_PHONE)).status_code == 201
 
 
-def test_asking_again_and_again_waits_three_minutes_at_most():
+def test_a_few_codes_in_a_row_wait_three_minutes_at_most():
     """Every scope a person fills by asking again has a short window that
     fills well before its limit per day."""
     assert free_codes.CODE_WAIT == timedelta(minutes=3)
@@ -624,7 +624,7 @@ def test_asking_again_and_again_waits_three_minutes_at_most():
         assert limit.window in (_WAIT, _DAY)
         assert (
             _size(limit.scope, limit.kind, _DAY)
-            >= _size(limit.scope, limit.kind, _WAIT) * 3
+            >= _size(limit.scope, limit.kind, _WAIT) * 2
         )
 
 

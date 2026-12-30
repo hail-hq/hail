@@ -108,10 +108,16 @@ TRIAL_HINT = (
 CODE_TTL = timedelta(minutes=10)
 MAX_CODE_TRIES = 5
 CODE_WINDOW = timedelta(hours=24)
-# Codes one workspace may ask for, and one phone may get: a few at once, then
-# the next within ``CODE_WAIT``. The one per day stops a script.
+# Codes one workspace may ask for: a few at once, then the next within
+# ``CODE_WAIT``. The one per day stops a script.
 CODE_SEND_LIMITS: tuple[tuple[timedelta, int], ...] = (
     (CODE_WAIT, 3),
+    (CODE_WINDOW, 10),
+)
+# Codes one phone may get, from every workspace. Larger, so one workspace
+# cannot use it up and stop the codes of the phone's owner.
+PHONE_CODE_SEND_LIMITS: tuple[tuple[timedelta, int], ...] = (
+    (CODE_WAIT, 5),
     (CODE_WINDOW, 15),
 )
 # Why a text from the trial number cannot go out (``trial_refusal_reason``).
@@ -160,7 +166,7 @@ class PhoneTaken(Exception):
 
 class CodeBudgetExceeded(Exception):
     """The workspace asked for, or the phone got, the most codes one of
-    ``CODE_SEND_LIMITS`` allows. ``per_phone`` picks which one the copy names."""
+    its limits allows. ``per_phone`` picks which one the copy names."""
 
     def __init__(self, retry_after: timedelta, *, per_phone: bool) -> None:
         if per_phone:
@@ -516,11 +522,13 @@ async def is_verified_trial_phone(
     return found.first() is not None
 
 
-def _code_wait(sent: list[datetime], now: datetime) -> timedelta | None:
-    """How long until one more code fits every one of ``CODE_SEND_LIMITS``
-    after the codes in ``sent``. None: it fits now."""
+def _code_wait(
+    sent: list[datetime], limits: tuple[tuple[timedelta, int], ...], now: datetime
+) -> timedelta | None:
+    """How long until one more code fits every one of ``limits`` after the
+    codes in ``sent``. None: it fits now."""
     waits = []
-    for window, size in CODE_SEND_LIMITS:
+    for window, size in limits:
         times = sorted(at for at in sent if at > now - window)
         if len(times) >= size:
             # The code that must leave the window for one more to fit.
@@ -586,7 +594,9 @@ async def start_phone_proof(
         for e in (row.code_send_log if row is not None else [])
         if datetime.fromisoformat(e["at"]) > cutoff
     ]
-    wait = _code_wait([datetime.fromisoformat(e["at"]) for e in log], now)
+    wait = _code_wait(
+        [datetime.fromisoformat(e["at"]) for e in log], CODE_SEND_LIMITS, now
+    )
     if wait is not None:
         raise CodeBudgetExceeded(wait, per_phone=False)
 
@@ -611,7 +621,7 @@ async def start_phone_proof(
             },
         )
     ).all()
-    wait = _code_wait([r.at for r in at_rows], now)
+    wait = _code_wait([r.at for r in at_rows], PHONE_CODE_SEND_LIMITS, now)
     if wait is not None:
         raise CodeBudgetExceeded(wait, per_phone=True)
 
