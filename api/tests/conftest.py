@@ -350,8 +350,8 @@ async def org_and_key(
 async def free_org_and_key(
     async_session: AsyncSession,  # noqa: F811 (re-used as a fixture parameter name)
 ) -> tuple[uuid.UUID, ApiKey, str]:
-    """A workspace that never paid: only one of those gets free trial calls,
-    texts and emails."""
+    """A workspace that never paid: only one of those gets free trial calls
+    and emails."""
     return await insert_org_and_key(async_session, initial_credit_cents=0)
 
 

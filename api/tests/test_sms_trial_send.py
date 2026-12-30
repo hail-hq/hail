@@ -116,7 +116,7 @@ def _trial_sends(sms_mock) -> list:
         ("not_verified_phone", True),
         ("pending_phone", True),
         ("other_workspace_phone", True),
-        ("cap_used_25", False),
+        ("cap_used", False),
         ("explicit_own_unregistered_from", True),
         ("feature_off", False),
     ],
@@ -139,7 +139,7 @@ async def test_trial_send_refused(
         )
         await verify_trial_phone(async_session, other_id, PHONE)
         await verify_trial_phone(async_session, org_id, OTHER_PHONE)
-    elif case == "cap_used_25":
+    elif case == "cap_used":
         await verify_trial_phone(async_session, org_id)
         await seed_trial_texts(async_session, org_id, SMS_TRIAL_LIMIT)
     elif case == "explicit_own_unregistered_from":
@@ -373,7 +373,7 @@ async def test_sends_pick_a_ready_trial_number(
 @pytest.mark.parametrize(
     "case,msg",
     [
-        ("cap_used_25", "No trial texts left."),
+        ("cap_used", "No trial texts left."),
         ("not_verified_phone", "Trial texts go only to your verified trial phone."),
         ("no_trial_phone", "Trial texts go only to your verified trial phone."),
         ("feature_off", "Trial texting is not available."),
@@ -389,7 +389,7 @@ async def test_from_trial_number_refusal_names_the_reason(
     payload = _payload(**{"from": TRIAL_E164})
     if case != "no_trial_phone":
         await verify_trial_phone(async_session, org_id)
-    if case == "cap_used_25":
+    if case == "cap_used":
         await seed_trial_texts(async_session, org_id, SMS_TRIAL_LIMIT)
     elif case == "not_verified_phone":
         payload = _payload(to=OTHER_PHONE, **{"from": TRIAL_E164})

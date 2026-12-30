@@ -1006,7 +1006,8 @@ SAMPLE_TEXT_MAX_MICROS = 500_000
 # The longest reply the model writes: a text and an email alike.
 _REPLY_CHARS = {"text message": 300, "email": 900}
 # The longest customer message in it. With these two, the longest test run
-# text fits a workspace's trial texts in any script (``SMS_TRIAL_LIMIT``).
+# text fits a workspace's trial texts in any alphabet (``SMS_TRIAL_LIMIT``). One
+# made mostly of emoji can need more: it is skipped.
 _CUSTOMER_CHARS = {"text message": 160, "email": 300}
 # A send claimed this long ago with no outcome failed (never sent again).
 _SENDING_LEASE = timedelta(minutes=10)

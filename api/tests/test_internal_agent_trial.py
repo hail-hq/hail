@@ -324,7 +324,7 @@ async def _outbound(s, org) -> list[Sms]:
         "not_verified_phone",
         "pending_phone",
         "other_workspace_phone",
-        "cap_used_25",
+        "cap_used",
         "feature_off",
     ],
 )
@@ -341,7 +341,7 @@ async def test_agent_trial_refused(
         await verify_trial_phone(async_session, org, PHONE, status="pending")
     elif case == "other_workspace_phone":
         await verify_trial_phone(async_session, uuid.uuid4(), PHONE)
-    elif case == "cap_used_25":
+    elif case == "cap_used":
         await verify_trial_phone(async_session, org, PHONE)
         await seed_trial_texts(async_session, org, SMS_TRIAL_LIMIT)
     elif case == "feature_off":
@@ -619,7 +619,7 @@ async def test_handover_number_that_cannot_reach_texts_the_verified_phone(
     assert sms_mock.send_sms.await_args.kwargs["from_e164"] == TRIAL_E164
 
 
-@pytest.mark.parametrize("case", ["not_verified_phone", "cap_used_25", "feature_off"])
+@pytest.mark.parametrize("case", ["not_verified_phone", "cap_used", "feature_off"])
 async def test_handover_voice_only_number_still_skips_other_contacts(
     client, async_session, sms_mock, monkeypatch, case
 ):
@@ -629,7 +629,7 @@ async def test_handover_voice_only_number_still_skips_other_contacts(
     await async_session.commit()
     await verify_trial_phone(async_session, org, PHONE)
     to = OTHER_PHONE if case == "not_verified_phone" else PHONE
-    if case == "cap_used_25":
+    if case == "cap_used":
         await seed_trial_texts(async_session, org, SMS_TRIAL_LIMIT)
     if case == "feature_off":
         await set_sms_trial(async_session, ready=False)
@@ -639,7 +639,7 @@ async def test_handover_voice_only_number_still_skips_other_contacts(
 
     assert await send(client) == {"sms": "skipped:number_cannot_text"}
     sms_mock.send_sms.assert_not_awaited()
-    if case != "cap_used_25":
+    if case != "cap_used":
         # Returned before the gates: the send caps logged nothing.
         logs = (
             (
