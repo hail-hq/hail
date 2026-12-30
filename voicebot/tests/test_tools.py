@@ -1202,17 +1202,38 @@ async def test_a_run_only_hold_beside_a_transfer_keeps_the_transfer_held():
     assert reply.allow_interruptions is False
 
 
-async def test_a_run_only_hold_beside_a_send_lets_go_when_the_send_ends(monkeypatch):
+@pytest.mark.parametrize("send_first", [False, True])
+async def test_a_run_only_hold_beside_a_send_lasts_until_both_end(
+    monkeypatch, send_first
+):
     monkeypatch.setattr(tools_mod, "SLOW_TOOL_QUIET_SECONDS", 0.02)
     session, reply = QuietSession(), Reply()
-    send = _spec(name="send_email", tier="outbound_send", execute=_slow(0.2))
-    await asyncio.gather(
-        _make_handler(send, _tctx())({}, ReplyRunContext(session, reply)),
-        _make_handler(_run_only(_slow(0.1)), _tctx())(
-            {}, ReplyRunContext(session, reply)
-        ),
+    send_ends, run_ends = asyncio.Event(), asyncio.Event()
+
+    def until(event):
+        async def execute(_ctx, _args):
+            await event.wait()
+            return "done"
+
+        return execute
+
+    def start(spec):
+        handler = _make_handler(spec, _tctx())
+        return asyncio.ensure_future(handler({}, ReplyRunContext(session, reply)))
+
+    send = start(
+        _spec(name="send_email", tier="outbound_send", execute=until(send_ends))
     )
-    assert reply.allow_interruptions is True
+    while not tools_mod.still_working(session):
+        await asyncio.sleep(0.01)
+    run = start(_run_only(until(run_ends)))
+    await asyncio.sleep(0.01)
+    order = [(send_ends, send), (run_ends, run)]
+    for last, (event, task) in enumerate(order if send_first else order[::-1]):
+        assert reply.allow_interruptions is False
+        event.set()
+        await task
+        assert reply.allow_interruptions is bool(last)
 
 
 async def test_a_slow_file_read_counts_toward_the_quiet(monkeypatch):

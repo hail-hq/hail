@@ -45,8 +45,6 @@ PAUSE_SECONDS = 1.0
 _POLL_SECONDS = 0.2
 # Closer to the end than this, the note is skipped: the goodbye is next.
 SOFT_END_MIN_SECONDS = 10.0
-# In a menu, the note is given up after this many failed model requests.
-MENU_NOTE_FAILURES = 3
 
 
 def call_limit_seconds(metadata: dict[str, Any]) -> int:
@@ -226,7 +224,7 @@ async def warn_before_end(
         moved = asyncio.ensure_future(limit.wait_moved())
         try:
             deadline = limit.limit_seconds
-            menu_told, failed = False, 0
+            menu_told = False
             while limit.limit_seconds == deadline and await _wait_for_pause(
                 session, limit, can_note
             ):
@@ -242,11 +240,9 @@ async def warn_before_end(
                 handle = session.generate_reply(instructions=menu_end_note(left))
                 await handle
                 # The next announcement can cut that turn off: then again at
-                # the next pause.
-                if handle.interrupted:
-                    continue
-                failed += handle.exception() is not None
-                menu_told = handle.exception() is None or failed >= MENU_NOTE_FAILURES
+                # the next pause. Never again after a failed model request:
+                # LiveKit and arm_byo_llm_giveup count those, and end the call.
+                menu_told = not handle.interrupted
             await moved
         finally:
             moved.cancel()

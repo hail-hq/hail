@@ -440,7 +440,8 @@ def _release_interruptions(session: Any, reply: Any, holds: bool) -> None:
             # interrupted again, as ``still_working`` no longer guards the
             # caller's turn.
             held.holds = False
-            if reply not in _KEEP_HELD:
+            # A tool still held for its own run lets go when it ends.
+            if reply not in _KEEP_HELD and reply not in _RUN_HELD:
                 # A handle interrupted meanwhile takes no change.
                 with contextlib.suppress(RuntimeError):
                     reply.allow_interruptions = held.restore

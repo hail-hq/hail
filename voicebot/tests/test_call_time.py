@@ -459,36 +459,27 @@ def test_a_calls_own_limit_wins(monkeypatch):
 
 class MenuSession(QuietSession):
     """A call in a phone menu's queue. ``cut_off`` turns are interrupted by
-    the next announcement, ``failed`` ones after them by a model error;
-    ``on_reply`` runs in the others."""
+    the next announcement; ``on_reply`` runs in the others."""
 
-    def __init__(
-        self, *, cut_off: int = 0, failed: int = 0, on_reply=lambda: None
-    ) -> None:
+    def __init__(self, *, cut_off: int = 0, on_reply=lambda: None) -> None:
         super().__init__()
         self.cut_off = cut_off
-        self.failed = failed
         self.on_reply = on_reply
 
     def generate_reply(self, *, instructions: str):
         super().generate_reply(instructions=instructions)
         interrupted = len(self.replies) <= self.cut_off
-        failed = not interrupted and len(self.replies) <= self.cut_off + self.failed
-        if not interrupted and not failed:
+        if not interrupted:
             self.on_reply()
         handle = asyncio.get_running_loop().create_future()
         handle.set_result(None)
-        return _Handle(handle, interrupted, RuntimeError("model") if failed else None)
+        return _Handle(handle, interrupted)
 
 
 class _Handle:
-    def __init__(self, done, interrupted: bool, error) -> None:
+    def __init__(self, done, interrupted: bool) -> None:
         self._done = done
         self.interrupted = interrupted
-        self._error = error
-
-    def exception(self):
-        return self._error
 
     def __await__(self):
         return self._done.__await__()
@@ -504,35 +495,19 @@ async def _stop(task) -> None:
     await asyncio.gather(task, return_exceptions=True)
 
 
-@pytest.mark.parametrize("cut_off,failed", [(0, 0), (2, 0), (0, 2), (4, 2)])
-async def test_a_queue_gets_the_note_until_a_turn_goes_through(
-    monkeypatch, cut_off, failed
-):
+@pytest.mark.parametrize("cut_off", [0, 2])
+async def test_a_queue_gets_the_note_until_a_turn_is_not_cut_off(monkeypatch, cut_off):
     """Nobody has answered yet, and the limit is near: the agent can add
-    time. An announcement that cuts its turn off, or a failed model request,
-    does not lose the note."""
+    time. An announcement that cuts its turn off does not lose the note."""
     _lead(monkeypatch, 5)
     limit = CallLimit(6, {})
-    session = MenuSession(
-        cut_off=cut_off, failed=failed, on_reply=lambda: limit.set_limit(600)
-    )
+    session = MenuSession(cut_off=cut_off, on_reply=lambda: limit.set_limit(600))
     task = await _run_note(session, limit, in_menu=lambda: True)
     try:
         await _before_the_end(limit, lambda: limit.limit_seconds == 600)
         await asyncio.sleep(0.2)
-        assert len(session.replies) == cut_off + failed + 1
+        assert len(session.replies) == cut_off + 1
         assert all("no person has answered yet" in r for r in session.replies)
-    finally:
-        await _stop(task)
-
-
-async def test_a_model_that_keeps_failing_is_not_asked_without_end(monkeypatch):
-    _lead(monkeypatch, 5)
-    session = MenuSession(failed=100)
-    task = await _run_note(session, CallLimit(6, {}), in_menu=lambda: True)
-    try:
-        await asyncio.sleep(1.5)
-        assert len(session.replies) == call_time.MENU_NOTE_FAILURES
     finally:
         await _stop(task)
 
