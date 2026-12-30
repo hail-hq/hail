@@ -593,7 +593,9 @@ async def _claim_due(claimed: list[UUID]) -> _Dial | bool | None:
         # A sample only rings through a line within its cost per minute.
         costly: tuple[UUID, ...] = ()
         if row.kind == "sample":
-            over = await lines_over_cost(db, row.phone_e164)
+            over = await lines_over_cost(
+                db, row.phone_e164, left=await _free_left(db, row)
+            )
             if over is None:
                 row.status = "refused"
                 await db.commit()
@@ -1336,9 +1338,12 @@ async def _reserve_segments(
     segments: int,
 ) -> bool:
     """Count the text's segments toward the workspace's free texts and the
-    daily limit on free texts abroad, when they fit both. Locks as a
-    code text does: the workspace, then the cost lock, released by the commit
-    that saves the count."""
+    daily limit on free texts abroad, when they fit both. Locks the row, then
+    the workspace, as ``_claim_due`` does (the other order could deadlock with
+    it), then the cost lock. The commit that saves the count releases them."""
+    await db.execute(
+        select(WelcomeCall.id).where(WelcomeCall.id == row_id).with_for_update()
+    )
     await org_lock(db, org_id)
     if not await sample_text_fits(db, org_id, user_id, phone, sender, segments):
         await db.rollback()

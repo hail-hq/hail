@@ -3512,7 +3512,7 @@ type CallTrialResponse struct {
 	// CallsUsed Free trial calls the workspace used.
 	CallsUsed int `json:"calls_used"`
 
-	// InProgress True while one of its trial calls is still going.
+	// InProgress True while a trial call must wait for another free call of the workspace to end.
 	InProgress bool `json:"in_progress"`
 
 	// Phones Phones in E.164 the workspace verified with a code: the only phones a trial call can reach.

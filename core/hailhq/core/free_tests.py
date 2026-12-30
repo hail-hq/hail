@@ -214,12 +214,18 @@ async def free_calls_left(
     )
 
 
-async def lines_over_cost(db: AsyncSession, phone: str) -> tuple[UUID, ...] | None:
+async def lines_over_cost(
+    db: AsyncSession, phone: str, *, left: FreeCallsLeft | None = None
+) -> tuple[UUID, ...] | None:
     """The pool lines that must not place a free call to ``phone``: their
     carrier's rate for a minute to it is above
     ``SAMPLE_CALL_MAX_MINUTE_MICROS`` or not known (a line type the numbering
     plan cannot tell counts at its country's highest rate), or the carrier
-    cannot call its country. None when every line is left out."""
+    cannot call its country. None when every line is left out.
+
+    With ``left``, also the lines too dear for what is left of the free calls,
+    while another line can still place one: carriers' rates to one phone can
+    differ many times over."""
     lines = (
         await db.execute(
             select(PhoneNumber.id, PhoneNumber.provider, PhoneNumber.e164).where(
@@ -231,6 +237,7 @@ async def lines_over_cost(db: AsyncSession, phone: str) -> tuple[UUID, ...] | No
     ).all()
     country = country_of(phone)
     out: list[UUID] = []
+    too_dear: list[UUID] = []
     for line_id, provider, e164 in lines:
         try:
             allowed = country is not None and await calls_allowed(provider, country)
@@ -240,8 +247,14 @@ async def lines_over_cost(db: AsyncSession, phone: str) -> tuple[UUID, ...] | No
             allowed, cost = False, None
         if not allowed or cost is None or cost > SAMPLE_CALL_MAX_MINUTE_MICROS:
             out.append(line_id)
+        elif left is not None and not left.phone_seconds(
+            await minute_micros(provider, e164, phone), at_most=MIN_PHONE_SECONDS
+        ):
+            too_dear.append(line_id)
     if lines and len(out) == len(lines):
         return None
+    if len(out) + len(too_dear) < len(lines):
+        out += too_dear
     return tuple(out)
 
 

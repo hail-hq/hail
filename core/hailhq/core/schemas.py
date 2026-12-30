@@ -919,7 +919,10 @@ class CallTrialResponse(BaseModel):
         )
     )
     in_progress: bool = Field(
-        description="True while one of its trial calls is still going."
+        description=(
+            "True while a trial call must wait for another free call of the "
+            "workspace to end."
+        )
     )
     phones: list[str] = Field(
         description=(

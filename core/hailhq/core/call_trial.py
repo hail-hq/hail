@@ -252,7 +252,18 @@ async def trial_status(db: AsyncSession, organization_id: UUID) -> dict:
     free = await free_calls_left(db, organization_id, datetime.now(UTC))
     if free.used_up or await has_paid(db, organization_id):
         calls_left = 0
-    phones = [p for p in await proved_phones(db, organization_id) if in_sold_country(p)]
+    # Another free call (a browser conversation, a test run call) may hold what
+    # is left: a trial call waits for its end too (``none_left``).
+    held = free.live and (
+        free.seconds < MIN_PHONE_SECONDS
+        or (free.rate is not None and free.micros < free.rate)
+    )
+    # The same two checks as ``trial_call_refusal``.
+    phones = [
+        p
+        for p in await proved_phones(db, organization_id)
+        if in_sold_country(p) and await lines_over_cost(db, p) is not None
+    ]
     # A phone with no trial calls left never gets one, wait or not.
     open_phones = [
         p for p in phones if await _phone_trial_calls(db, p) < CALL_TRIAL_LIMIT
@@ -260,7 +271,7 @@ async def trial_status(db: AsyncSession, organization_id: UUID) -> dict:
     return {
         "calls_used": used,
         "calls_left": calls_left,
-        "in_progress": await _live_trial_calls(db, organization_id) > 0,
+        "in_progress": held or await _live_trial_calls(db, organization_id) > 0,
         "phones": phones,
         "retry_after_seconds": await undialed_wait(db, organization_id, open_phones),
     }

@@ -848,7 +848,12 @@ async def create_call(
             )
     if from_number is None:
         # A trial call never goes through a line that costs too much.
-        costly = await lines_over_cost(db, body.to) if trial else ()
+        costly: tuple[UUID, ...] | None = ()
+        if trial:
+            left = await free_calls_left(
+                db, principal.organization_id, datetime.now(timezone.utc)
+            )
+            costly = await lines_over_cost(db, body.to, left=left)
         if costly is None:
             await _refuse_no_number(db, principal, idem, TrialRefusal.COUNTRY)
         # Only a number that can call: an SMS-only pool number cannot.

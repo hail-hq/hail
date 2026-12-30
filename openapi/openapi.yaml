@@ -11701,7 +11701,7 @@ components:
         in_progress:
           type: boolean
           title: In Progress
-          description: True while one of its trial calls is still going.
+          description: True while a trial call must wait for another free call of the workspace to end.
         phones:
           items:
             type: string

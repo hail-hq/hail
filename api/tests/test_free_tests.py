@@ -181,6 +181,29 @@ async def test_a_live_talk_makes_the_test_run_wait(async_session, livekit_mock) 
     assert call.max_duration_seconds == rules.MAX_DURATION_SECONDS
 
 
+async def test_the_trial_status_says_when_another_free_call_holds_the_rest(
+    client, async_session, livekit_mock
+) -> None:
+    """GET /calls/trial and POST /calls agree: both wait for a live talk."""
+    await _lines(async_session)
+    org, _, plain = await insert_org_and_key(async_session, initial_credit_cents=0)
+    agent = await _agent(async_session, org)
+    await _prove(async_session, org)
+    headers = {"Authorization": f"Bearer {plain}"}
+    talk = await _talk(async_session, agent)
+    trial = (await client.get("/calls/trial", headers=headers)).json()
+    assert trial["calls_left"] > 0 and trial["in_progress"] is True
+    body = {"to": PHONE, "system_prompt": "Say hi.", "recipient_consent": True}
+    refused = await client.post("/calls", json=body, headers=headers)
+    assert refused.status_code == 429, refused.text
+
+    await _ended(async_session, talk.call.id, 30)
+    trial = (await client.get("/calls/trial", headers=headers)).json()
+    assert trial["in_progress"] is False
+    placed = await client.post("/calls", json=body, headers=headers)
+    assert placed.status_code == 201, placed.text
+
+
 async def test_a_test_run_call_makes_a_talk_wait(async_session, livekit_mock) -> None:
     await _lines(async_session)
     agent = await _agent(async_session, uuid.uuid4())
@@ -243,6 +266,48 @@ async def test_a_phone_above_the_minute_cost_gets_no_trial_call(
     )
     assert resp.status_code == 422, resp.text
     livekit_mock.dispatch_agent.assert_not_awaited()
+    # GET /calls/trial does not offer it either.
+    trial = await client.get(
+        "/calls/trial", headers={"Authorization": f"Bearer {plain}"}
+    )
+    assert trial.json()["phones"] == []
+
+
+@pytest.mark.parametrize("dear_first", [True, False])
+async def test_a_line_too_dear_for_the_rest_leaves_the_call_to_another(
+    async_session, livekit_mock, monkeypatch, dear_first
+) -> None:
+    """The rest pays for a minute on one line and not on the other."""
+    lines = [await _pool(async_session), await _pool(async_session, SPARE_POOL_E164)]
+    dear, cheap = lines if dear_first else lines[::-1]
+    rates = {dear.e164: 400_000, cheap.e164: 50_000}
+    for name in ("worst_minute_micros", "call_minute_micros"):
+        monkeypatch.setattr(free_tests, name, lambda _p, line, _to: rates[line])
+    agent = await _agent(async_session, uuid.uuid4())
+    async_session.add(
+        Call(
+            organization_id=agent.organization_id,
+            provider=dear.provider,
+            from_number_id=dear.id,
+            from_e164=dear.e164,
+            to_e164=PHONE,
+            direction="outbound",
+            status="completed",
+            end_reason="normal_hangup",
+            voice_config={},
+            max_duration_seconds=60,
+            answered_at=datetime.now(timezone.utc) - timedelta(seconds=90),
+            ended_at=datetime.now(timezone.utc) - timedelta(seconds=60),
+            metadata_={"call_trial": "dialed"},
+        )
+    )
+    await async_session.commit()
+    row = await _sample_row(async_session, agent=agent, steps=["agent"])
+    assert await worker.dial_next(livekit_mock)
+    row = await _reload(async_session, row)
+    assert row.status == "calling"
+    call = await async_session.get(Call, row.last_call_id)
+    assert call.from_e164 == cheap.e164
 
 
 async def test_a_workspace_that_paid_gets_no_free_test(

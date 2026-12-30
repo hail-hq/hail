@@ -935,6 +935,8 @@ async def test_own_sender_id_abroad_comes_before_the_trial(
         assert resp.json()["from_e164"] == "Northgate"
     else:
         assert resp.status_code == 402, resp.text
+        # Nor does the refusal offer one.
+        assert sms_trial.TRIAL_HINT not in resp.json()["detail"]
     status = (await jwt_client.get("/v1/sms/trial")).json()
     assert status["texts_used"] == 0
     # So the console offers no trial there.
