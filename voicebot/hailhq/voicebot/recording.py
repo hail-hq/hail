@@ -993,7 +993,9 @@ async def _mark_ready(
             call_id,
             recording_status="ready",
             recording_started_at=started_at,
-            recording_partial=partial,
+            # Already partial: an earlier process recorded the start and died.
+            recording_partial=partial
+            or (call.metadata_ or {}).get("recording_partial") is True,
             recording_channels=CHANNELS,
             recording_speakers=speakers,
             recording_waveform=waveform,

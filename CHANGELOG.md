@@ -11,6 +11,7 @@ All notable changes to Hail are documented here. The format is based on [Keep a 
 
 ### Fixed
 
+- Calls: when the server that runs a call stops mid-call, the caller stays on the line and the agent carries on from the same point.
 - Integrations: searching for a tool is faster.
 - Texts: when you have no credits yet, the error says how to send a free trial text to your own phone.
 - Texts and emails: after your agent books an appointment, its next replies remember it and stand by the time.

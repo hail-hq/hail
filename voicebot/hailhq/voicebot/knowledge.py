@@ -385,6 +385,12 @@ class CallKnowledge:
             and (self._index is not None or self._in_sql)
         )
 
+    async def loaded(self, timeout: float) -> None:
+        """Wait, at most ``timeout`` seconds, until the documents are loaded.
+        The load goes on after that. Never raises for a failed load."""
+        if self._task is not None:
+            await asyncio.wait({self._task}, timeout=timeout)
+
     async def _mark_priced(self) -> None:
         """Mark the stored call as answering from documents
         (CALL_META_DOCUMENTS), so it is priced for them. Usually set at call

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import dataclasses
 import uuid
 from types import SimpleNamespace
 
@@ -20,6 +21,7 @@ from hailhq.voicebot.forward_ring import (
 )
 from hailhq.voicebot.leg_tracker import LegTracker
 from hailhq.voicebot.ring_room import close_ring_rooms
+from hailhq.voicebot.sip_legs import ALLOWED_SECONDS_ATTRIBUTE
 from livekit import rtc
 from livekit.api import SipCallError
 
@@ -797,3 +799,20 @@ async def test_a_winner_who_hangs_up_while_moving_in_is_not_joined(world):
     result, state = await _ring(ctx, world, _node(A), approved=(A,))
     assert result.outcome == "failed"
     assert state["forward"]["bridged"] is None
+
+
+async def test_each_leg_carries_its_own_allowed_time(world, monkeypatch):
+    """Two targets of one ring can cost different amounts a minute: a process
+    that takes the call over reads the limit from the leg that is connected."""
+    monkeypatch.setitem(ROUTES, A, dataclasses.replace(ROUTES[A], max_seconds=250))
+    monkeypatch.setitem(ROUTES, B, dataclasses.replace(ROUTES[B], max_seconds=None))
+    ctx = _ctx()
+    world.keys = {forward_identity(CALL_ID, 1): 0}
+    await _ring(ctx, world, _node(A, B), approved=(A, B), handover_seconds=1800)
+    allowed = {
+        c.args[0]
+        .sip_call_to: c.args[0]
+        .participant_attributes[ALLOWED_SECONDS_ATTRIBUTE]
+        for c in ctx.api.sip.create_sip_participant.await_args_list
+    }
+    assert allowed == {ROUTES[A].to_e164: "250", ROUTES[B].to_e164: "1800"}
