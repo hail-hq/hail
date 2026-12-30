@@ -192,16 +192,21 @@ async def test_signing_renews_an_upload_up_to_one_hour(
     )
 
 
-async def test_a_whole_file_put_gets_the_hour_when_it_is_signed(
+async def test_a_large_whole_file_put_gets_the_hour_when_it_is_signed(
     client, async_session, org_and_key, s3
 ) -> None:
     org, _, plain = org_and_key
     await _turn_on(async_session, org)
-    up = (await _reserve(client, plain)).json()
-    assert (await _sign(client, plain, up["id"], method="PUT")).status_code == 200
-    async_session.expire_all()
-    row = await async_session.get(FileUpload, UUID(up["id"]))
-    assert row.link_expires_at - row.created_at == timedelta(hours=1)
+    for size, minutes in ((60 * 1024 * 1024, 60), (1000, 15)):
+        up = (
+            await _reserve(client, plain, size=size, content_type="application/pdf")
+        ).json()
+        signed = await _sign(client, plain, up["id"], method="PUT")
+        assert signed.status_code == 200
+        async_session.expire_all()
+        row = await async_session.get(FileUpload, UUID(up["id"]))
+        left = row.link_expires_at - row.created_at - timedelta(minutes=minutes)
+        assert abs(left) < timedelta(seconds=10)
 
 
 async def test_direct_uploads_take_files_an_upload_link_cannot(

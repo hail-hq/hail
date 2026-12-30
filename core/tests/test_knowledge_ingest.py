@@ -2055,20 +2055,26 @@ async def test_cap_check_takes_the_global_lock(
 
 
 @pytest.mark.parametrize(("size", "at_once"), [(26 * 1024 * 1024, 1), (1000, 3)])
-async def test_large_files_are_read_one_at_a_time(monkeypatch, size, at_once) -> None:
+async def test_large_files_are_held_and_read_one_at_a_time(size, at_once) -> None:
     running = most = 0
 
-    async def fake(*args, **kwargs) -> bytes:
+    async def read() -> None:
         nonlocal running, most
-        running += 1
-        most = max(most, running)
-        await asyncio.sleep(0.01)
-        running -= 1
-        return b'{"blocks": []}'
+        async with ingest_module.large_file_slot(size):
+            running += 1
+            most = max(most, running)
+            await asyncio.sleep(0.01)
+            running -= 1
 
-    monkeypatch.setattr(ingest_module, "run_isolated", fake)
-    data = bytes(size)
-    await asyncio.gather(
-        *(ingest_module.decode_file("application/pdf", data) for _ in range(3))
-    )
+    await asyncio.gather(*(read() for _ in range(3)))
     assert most == at_once
+
+
+async def test_a_request_does_not_wait_long_for_the_large_file_slot() -> None:
+    size = 26 * 1024 * 1024
+    async with ingest_module.large_file_slot(size):
+        with pytest.raises(TimeoutError):
+            async with ingest_module.large_file_slot(size, 0.01):
+                raise AssertionError("two large files at once")
+    async with ingest_module.large_file_slot(size, 0.01):
+        pass

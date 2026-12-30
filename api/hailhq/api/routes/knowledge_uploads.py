@@ -60,6 +60,7 @@ from hailhq.api.routes.knowledge import (
 from hailhq.core.db import get_session, key_lock
 from hailhq.core.file_uploads import (
     DIRECT_UPLOAD_TTL,
+    KNOWLEDGE_LINK_MAX_BYTES,
     LINK_SWEEP_GRACE,
     LINK_TTL,
     MAX_PENDING_LINKS,
@@ -286,7 +287,7 @@ async def sign_knowledge_upload(
     `size_bytes`; each part exactly 5 MiB (5242880 bytes), the last part
     the rest: storage refuses any other size. The URL works for 5 minutes
     at most. Signing also renews the upload: 15 more minutes, up to one
-    hour after it started (the full hour for a whole-file `PUT`).
+    hour after it started (the full hour for a whole-file `PUT` over 25 MB).
     """
     if s3 is None:
         raise _unavailable()
@@ -309,8 +310,12 @@ async def sign_knowledge_upload(
     key, content_type, size, is_open, expires, created, db_now = found
     if not is_open:
         raise _expired()
-    whole = body.method == "PUT" and body.s3_upload_id is None
-    # A whole-file PUT is signed once, so it gets all its time at once.
+    # A whole-file PUT is signed once, so a large one gets all its time at once.
+    whole = (
+        body.method == "PUT"
+        and body.s3_upload_id is None
+        and (size or 0) > KNOWLEDGE_LINK_MAX_BYTES
+    )
     renewed = created + DIRECT_UPLOAD_TTL
     if not whole:
         renewed = min(db_now + LINK_TTL, renewed)

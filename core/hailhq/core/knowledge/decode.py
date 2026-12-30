@@ -53,6 +53,7 @@ from xml.etree import ElementTree
 
 import openpyxl
 import pypdfium2 as pdfium
+from hailhq.core.isolated_process import LARGE_FILE_BYTES
 
 try:
     import resource
@@ -82,7 +83,6 @@ _CPU_SECONDS = 30
 _MEMORY_BYTES = 1024**3
 # A PDF over 25 MB gets room for its bytes and the PDF reader's own copy too.
 # A small file never does: a small one that needs it is packed to unpack huge.
-LARGE_FILE_BYTES = 25 * 1024**2
 _LARGE_MEMORY_BYTES = 1536 * 1024**2
 
 _W = "{http://schemas.openxmlformats.org/wordprocessingml/2006/main}"

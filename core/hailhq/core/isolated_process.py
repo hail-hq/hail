@@ -12,10 +12,13 @@ document reader.
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import os
 import sys
+import weakref
+from collections.abc import AsyncIterator
 
-__all__ = ["run_isolated"]
+__all__ = ["LARGE_FILE_BYTES", "large_file_slot", "run_isolated"]
 
 
 async def run_isolated(
@@ -47,3 +50,31 @@ async def run_isolated(
         if process.returncode is None:
             process.kill()
             await process.wait()
+
+
+# A file over this may be read with more memory (``knowledge.decode``).
+LARGE_FILE_BYTES = 25 * 1024**2
+# Large files are read one at a time in a process, whoever asks: each may use
+# more memory, and live calls run beside it. One
+# semaphore per event loop (tests run several loops; the API runs one).
+_large_slots: weakref.WeakKeyDictionary[
+    asyncio.AbstractEventLoop, asyncio.Semaphore
+] = weakref.WeakKeyDictionary()
+
+
+@contextlib.asynccontextmanager
+async def large_file_slot(
+    size_bytes: int, wait_s: float | None = None
+) -> AsyncIterator[None]:
+    """Hold this from the download to the end of its read. A file that
+    is not large waits for nothing. ``TimeoutError`` when the slot is not
+    free within ``wait_s``."""
+    if size_bytes <= LARGE_FILE_BYTES:
+        yield
+        return
+    slot = _large_slots.setdefault(asyncio.get_running_loop(), asyncio.Semaphore(1))
+    await asyncio.wait_for(slot.acquire(), wait_s)
+    try:
+        yield
+    finally:
+        slot.release()

@@ -94,11 +94,9 @@ file names or text: only ids, counts and exception types.
 from __future__ import annotations
 
 import asyncio
-import contextlib
 import json
 import logging
 import time
-import weakref
 from collections.abc import Callable
 from contextlib import AbstractAsyncContextManager
 from datetime import datetime, timedelta, timezone
@@ -108,7 +106,7 @@ from botocore.exceptions import BotoCoreError, ClientError
 from hailhq.core.db import key_lock
 from hailhq.core.file_uploads import matches_declared_type
 from hailhq.core.internal_webhook import quotes_enabled
-from hailhq.core.isolated_process import run_isolated
+from hailhq.core.isolated_process import large_file_slot, run_isolated
 from hailhq.core.knowledge import tagger
 from hailhq.core.knowledge.access import (
     HELD_KEEP,
@@ -130,7 +128,7 @@ from hailhq.core.knowledge.access import (
     plan_end_pending,
     storage_full,
 )
-from hailhq.core.knowledge.decode import LARGE_FILE_BYTES, MAX_TEXT_BYTES
+from hailhq.core.knowledge.decode import MAX_TEXT_BYTES
 from hailhq.core.knowledge.embed import (
     BATCH,
     Embedder,
@@ -881,27 +879,32 @@ class KnowledgeIngestWorker:
         if limits is None:
             raise _Held
 
-        try:
-            data = await self._get_s3().fetch_raw(row.s3_key, max_bytes=row.size_bytes)
-            if len(data) != row.size_bytes:
-                raise ValueError("size mismatch")
-        except ValueError:
-            raise FileRefused(
-                "the stored file is not the one uploaded; upload it again"
-            )
-        except ClientError as exc:
-            code = str(exc.response.get("Error", {}).get("Code", ""))
-            if code in _GONE:
-                raise FileRefused("the stored file is gone; upload it again") from exc
-            if code in _DENIED:
-                raise
-            raise _Unavailable(f"bucket ({code or 'error'})") from exc
-        except (BotoCoreError, OSError) as exc:
-            raise _Unavailable(f"bucket ({type(exc).__name__})") from exc
-        if not data or not matches_declared_type(data, row.content_type):
-            raise FileRefused(f"the file does not look like {row.content_type}")
-        decoded = await decode_file(row.content_type, data)
-        del data
+        async with large_file_slot(row.size_bytes):
+            try:
+                data = await self._get_s3().fetch_raw(
+                    row.s3_key, max_bytes=row.size_bytes
+                )
+                if len(data) != row.size_bytes:
+                    raise ValueError("size mismatch")
+            except ValueError:
+                raise FileRefused(
+                    "the stored file is not the one uploaded; upload it again"
+                )
+            except ClientError as exc:
+                code = str(exc.response.get("Error", {}).get("Code", ""))
+                if code in _GONE:
+                    raise FileRefused(
+                        "the stored file is gone; upload it again"
+                    ) from exc
+                if code in _DENIED:
+                    raise
+                raise _Unavailable(f"bucket ({code or 'error'})") from exc
+            except (BotoCoreError, OSError) as exc:
+                raise _Unavailable(f"bucket ({type(exc).__name__})") from exc
+            if not data or not matches_declared_type(data, row.content_type):
+                raise FileRefused(f"the file does not look like {row.content_type}")
+            decoded = await decode_file(row.content_type, data)
+            del data
 
         # Cutting 8 MB of text counts tokens many times: off the event loop.
         if decoded.get("formulas_without_value"):
@@ -1061,31 +1064,18 @@ class KnowledgeIngestWorker:
         return True
 
 
-# Large files are read one at a time in a process, whoever asks: each may use
-# more memory (``decode.memory_limit``), and live calls run beside it. One
-# semaphore per event loop (tests run several loops; the API runs one).
-_large_slots: weakref.WeakKeyDictionary[
-    asyncio.AbstractEventLoop, asyncio.Semaphore
-] = weakref.WeakKeyDictionary()
-
-
 async def decode_file(content_type: str, data: bytes) -> dict:
     """The file's text (``decode``) from a credential-free child process.
     ``FileRefused`` with a reason for the customer when it cannot be read.
     Used by the worker, the whole-file tag search and the tag backfill."""
     try:
-        async with (
-            _large_slots.setdefault(asyncio.get_running_loop(), asyncio.Semaphore(1))
-            if len(data) > LARGE_FILE_BYTES
-            else contextlib.nullcontext()
-        ):
-            out = await run_isolated(
-                "hailhq.core.knowledge.decode",
-                content_type,
-                stdin=data,
-                timeout_s=DECODE_SECONDS,
-                max_output=MAX_TEXT_BYTES * 2 + 1024 * 1024,
-            )
+        out = await run_isolated(
+            "hailhq.core.knowledge.decode",
+            content_type,
+            stdin=data,
+            timeout_s=DECODE_SECONDS,
+            max_output=MAX_TEXT_BYTES * 2 + 1024 * 1024,
+        )
     except TimeoutError:
         raise FileRefused("reading the file took too long") from None
     except ValueError:

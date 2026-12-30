@@ -7182,7 +7182,7 @@ paths:
 
         at most. Signing also renews the upload: 15 more minutes, up to one
 
-        hour after it started (the full hour for a whole-file `PUT`)."
+        hour after it started (the full hour for a whole-file `PUT` over 25 MB)."
       operationId: sign_knowledge_upload
       parameters:
         - name: upload_id

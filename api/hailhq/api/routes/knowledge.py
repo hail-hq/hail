@@ -51,6 +51,7 @@ from hailhq.core.file_uploads import (
     knowledge_max_bytes,
     matches_declared_type,
 )
+from hailhq.core.isolated_process import large_file_slot
 from hailhq.core.knowledge.access import (
     STORAGE_FULL,
     WORKSPACE_FULL,
@@ -810,23 +811,25 @@ async def find_knowledge_document_tags(
             except TimeoutError as exc:
                 raise _Busy from exc
             try:
-                try:
-                    data = await s3.fetch_raw(
-                        stored.s3_key, max_bytes=stored.size_bytes
-                    )
-                except ClientError as exc:
-                    code = str(exc.response.get("Error", {}).get("Code", ""))
-                    if code in {"NoSuchKey", "404", "NotFound"}:
-                        raise FileRefused("gone") from exc
-                    raise
-                except ValueError as exc:
-                    raise FileRefused("size") from exc
-                if len(data) != stored.size_bytes or not matches_declared_type(
-                    data, stored.content_type
-                ):
-                    raise FileRefused("not the file")
-                decoded = await decode_file(stored.content_type, data)
-                del data
+                # The worker may be reading a large file now.
+                async with large_file_slot(stored.size_bytes, _DECODE_WAIT_S):
+                    try:
+                        data = await s3.fetch_raw(
+                            stored.s3_key, max_bytes=stored.size_bytes
+                        )
+                    except ClientError as exc:
+                        code = str(exc.response.get("Error", {}).get("Code", ""))
+                        if code in {"NoSuchKey", "404", "NotFound"}:
+                            raise FileRefused("gone") from exc
+                        raise
+                    except ValueError as exc:
+                        raise FileRefused("size") from exc
+                    if len(data) != stored.size_bytes or not matches_declared_type(
+                        data, stored.content_type
+                    ):
+                        raise FileRefused("not the file")
+                    decoded = await decode_file(stored.content_type, data)
+                    del data
                 # Still under the slot: the decoded file is the large part.
                 parts = await asyncio.to_thread(
                     tag_parts, stored.name, decoded, full=True
@@ -834,7 +837,7 @@ async def find_knowledge_document_tags(
                 del decoded
             finally:
                 slot.release()
-        except _Busy as exc:
+        except (_Busy, TimeoutError) as exc:
             raise unavailable from exc
         except FileRefused as exc:
             if str(exc).startswith("reading the file took too long"):
