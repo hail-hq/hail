@@ -970,7 +970,9 @@ paths:
 
         organization may hold at most 50 unused, unexpired links. For a
 
-        `knowledge_document`, `max_bytes` is the workspace's file limit.
+        `knowledge_document`, `max_bytes` is the largest file this link takes.
+
+        Send a larger one with `POST /v1/knowledge/uploads`.
 
 
         For `sms_evidence` the PUT also answers with `url`, the public link for
@@ -7092,7 +7094,7 @@ paths:
 
         send the file, and call `POST /v1/knowledge/uploads/{id}/complete`.
 
-        Sign requests until `expires_at` (15 minutes). Without a browser, use
+        Sign requests until `expires_at` (one hour). Without a browser, use
 
         an upload link (`POST /v1/uploads`) instead."
       operationId: create_knowledge_upload

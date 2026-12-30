@@ -175,7 +175,11 @@ def terms(text: str) -> list[str]:
             else:
                 out.extend(run[i : i + 2] for i in range(len(run) - 1))
         else:
-            out.append(_fold(match.group("word"))[:_MAX_WORD_CHARS])
+            # A mark on its own (a PDF can write an accent apart from its
+            # letter) folds to nothing, and Postgres refuses an empty lexeme.
+            word = _fold(match.group("word"))[:_MAX_WORD_CHARS]
+            if word:
+                out.append(word)
     out.extend(_id_terms(text))
     return out
 

@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import asyncio
 from contextlib import asynccontextmanager
-from datetime import timedelta
+from datetime import datetime, timedelta, timezone
 from io import BytesIO
 from typing import Any
 from uuid import UUID, uuid4
@@ -156,10 +156,44 @@ async def test_reserve_picks_the_key_under_the_org_folder(
     body = resp.json()
     assert body["key"].startswith(f"knowledge-documents/{org}/{body['id']}.")
     assert body["content_type"] == "text/markdown"
-    assert body["max_bytes"] == 20 * 1024 * 1024
+    assert body["max_bytes"] == 25 * 1024 * 1024
     row = await async_session.get(FileUpload, UUID(body["id"]))
     assert row.uploaded_at is None and row.token_hash is None
-    assert row.link_expires_at is not None and row.size_bytes == len(_MD)
+    assert row.size_bytes == len(_MD)
+    # Long enough for the largest file on a slow connection.
+    left = row.link_expires_at - datetime.now(timezone.utc)
+    assert timedelta(minutes=55) < left <= timedelta(minutes=61)
+
+
+async def test_direct_uploads_take_files_an_upload_link_cannot(
+    client, async_session, org_and_key, s3
+) -> None:
+    org, _, plain = org_and_key
+    await _turn_on(async_session, org)
+    size = 100 * 1024 * 1024
+    up = await _reserve(client, plain, size=size, content_type="application/pdf")
+    assert up.status_code == 201, up.text
+    # The last of its 5 MiB parts.
+    part = {"method": "PUT", "s3_upload_id": "mp", "part_number": 20}
+    assert (await _sign(client, plain, up.json()["id"], **part)).status_code == 200
+    over = await _reserve(client, plain, size=size + 1, content_type="application/pdf")
+    assert over.status_code == 413
+    # Only a PDF may be this large.
+    for other in (_XLSX, "text/csv"):
+        refused = await _reserve(client, plain, size=size // 4 + 1, content_type=other)
+        assert refused.status_code == 413
+        assert refused.json()["detail"].endswith(f"than {size // 4} bytes")
+    link = await client.post(
+        "/v1/uploads",
+        json={
+            "purpose": "knowledge_document",
+            "filename": "manual.pdf",
+            "content_type": "application/pdf",
+        },
+        headers=_auth(plain),
+    )
+    assert link.status_code == 201, link.text
+    assert link.json()["max_bytes"] == 25 * 1024 * 1024
 
 
 async def test_xlsx_direct_upload_keeps_the_original_and_queues_ingest(
@@ -192,7 +226,7 @@ async def test_reserve_checks_access_type_and_limits(
     org, _, plain = org_and_key
     # Off: reserved under the held limits (the file is held once added).
     assert (await _reserve(client, plain)).status_code == 201
-    assert (await _reserve(client, plain, size=21 * 1024 * 1024)).status_code == 413
+    assert (await _reserve(client, plain, size=26 * 1024 * 1024)).status_code == 413
     await _turn_on(async_session, org, max_file_bytes=100, max_documents=1)
     assert (await _reserve(client, plain, size=101)).status_code == 413
     assert (await _reserve(client, plain, size=30 * 1024 * 1024)).status_code == 413

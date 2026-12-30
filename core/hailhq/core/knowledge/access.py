@@ -189,7 +189,7 @@ STORAGE_FULL = (
 # them (hail-website ``lib/plans.ts``, ``KNOWLEDGE_*``). Change both
 # together.
 _HELD_MAX_DOCUMENTS = 1000
-_HELD_MAX_FILE_BYTES = 20 * 1024 * 1024
+_HELD_MAX_FILE_BYTES = 100 * 1024 * 1024
 _HELD_MAX_PIECES = 100_000
 _HELD_MAX_TOTAL_BYTES = 100 * 1024 * 1024
 # On Hail's cloud, a held file is deleted this long after it was held

@@ -3751,7 +3751,7 @@ class OrganizationKnowledge(Base):
         Integer, server_default=text("10"), nullable=False
     )
     max_file_bytes: Mapped[int] = mapped_column(
-        Integer, server_default=text("20971520"), nullable=False
+        Integer, server_default=text("104857600"), nullable=False
     )
     max_pieces: Mapped[int] = mapped_column(
         Integer, server_default=text("1000"), nullable=False
@@ -3786,10 +3786,9 @@ class OrganizationKnowledge(Base):
             "max_documents BETWEEN 1 AND 1000",
             name="organization_knowledge_documents_check",
         ),
-        # The upload body is read into memory (routes/uploads.py), so a file
-        # stays at most 25 MB, like an email attachment.
+        # At most ``KNOWLEDGE_MAX_FILE_BYTES``.
         CheckConstraint(
-            "max_file_bytes BETWEEN 1 AND 26214400",
+            "max_file_bytes BETWEEN 1 AND 104857600",
             name="organization_knowledge_file_bytes_check",
         ),
         CheckConstraint(

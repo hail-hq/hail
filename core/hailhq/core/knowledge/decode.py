@@ -79,7 +79,9 @@ MAX_CARD_CHARS = 2000
 # A PDF needs at least this much text per page on average, or it is a scan.
 MIN_PDF_CHARS_PER_PAGE = 20
 _CPU_SECONDS = 30
-_MEMORY_BYTES = 1024**3
+# Room for the largest file (``KNOWLEDGE_MAX_FILE_BYTES``) several times over:
+# its bytes, the PDF reader's own copy, and the text.
+_MEMORY_BYTES = 1536 * 1024**2
 
 _W = "{http://schemas.openxmlformats.org/wordprocessingml/2006/main}"
 

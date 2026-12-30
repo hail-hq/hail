@@ -412,6 +412,20 @@ async def test_held_document_is_read_once_the_knowledge_base_is_on(
     assert await pieces_of(async_session, org)
 
 
+async def test_a_file_with_a_mark_apart_from_its_letter_is_read(
+    async_session, worker, s3
+) -> None:
+    """PDFs can write an accent as its own character. The piece is stored,
+    also one that holds nothing but such marks."""
+    org = uuid.uuid4()
+    async_session.add(OrganizationKnowledge(organization_id=org))
+    for body in ("Pump A \u0303 manual.".encode(), "\u00a8 \u02dc".encode()):
+        doc_id = await add_document(async_session, s3, org, body, enable=False)
+        for _ in range(3):
+            await worker.tick()
+        assert await status_of(async_session, doc_id) == "ready", body
+
+
 async def test_released_files_keep_the_workspace_limits(
     async_session, worker, s3
 ) -> None:

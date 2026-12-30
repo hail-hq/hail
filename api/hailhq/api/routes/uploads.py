@@ -51,7 +51,7 @@ from hailhq.core.config import settings
 from hailhq.core.db import get_session, key_lock
 from hailhq.core.file_uploads import (
     EVIDENCE_PURPOSE,
-    KNOWLEDGE_MAX_FILE_BYTES,
+    KNOWLEDGE_LINK_MAX_BYTES,
     LINK_SWEEP_GRACE,
     LINK_TTL,
     MAX_PENDING_LINKS,
@@ -207,7 +207,8 @@ async def create_file_upload(
 
     The PUT answers with `size_bytes` and `sha256` of what was stored. An
     organization may hold at most 50 unused, unexpired links. For a
-    `knowledge_document`, `max_bytes` is the workspace's file limit.
+    `knowledge_document`, `max_bytes` is the largest file this link takes.
+    Send a larger one with `POST /v1/knowledge/uploads`.
 
     For `sms_evidence` the PUT also answers with `url`, the public link for
     an `*_evidence_url` field of a US texting registration. It works like
@@ -281,8 +282,8 @@ async def create_file_upload(
 
 
 async def _knowledge_file_limit(db: AsyncSession, org: UUID) -> int:
-    """The largest knowledge file the workspace may send (``held_limits``
-    while its knowledge base is off), 409 when Hail's knowledge storage is
+    """The largest knowledge file the workspace may send through a link
+    (``held_limits`` while its knowledge base is off), 409 when Hail's knowledge storage is
     full. Under the workspace's knowledge lock, held until the caller
     commits."""
     await knowledge_lock(db, org)
@@ -295,7 +296,7 @@ async def _knowledge_file_limit(db: AsyncSession, org: UUID) -> int:
         raise HTTPException(
             status_code=http_status.HTTP_409_CONFLICT, detail=WORKSPACE_FULL
         )
-    return min(KNOWLEDGE_MAX_FILE_BYTES, limits.max_file_bytes)
+    return min(KNOWLEDGE_LINK_MAX_BYTES, limits.max_file_bytes)
 
 
 def _server_full() -> bool:

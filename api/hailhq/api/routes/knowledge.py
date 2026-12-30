@@ -47,8 +47,8 @@ from hailhq.api.ratelimit import GENERAL_RATE_LIMITED_RESPONSES
 from hailhq.core.db import background_context, get_session, session_scope
 from hailhq.core.file_uploads import (
     KNOWLEDGE_FILE_TYPES,
-    KNOWLEDGE_MAX_FILE_BYTES,
     delete_upload_objects,
+    knowledge_max_bytes,
     matches_declared_type,
 )
 from hailhq.core.knowledge.access import (
@@ -265,14 +265,18 @@ async def lock_upload(db: AsyncSession, *where) -> FileUpload | None:
 
 
 async def ensure_room(
-    db: AsyncSession, org: UUID, limits: OrganizationKnowledge, size_bytes: int
+    db: AsyncSession,
+    org: UUID,
+    limits: OrganizationKnowledge,
+    size_bytes: int,
+    content_type: str,
 ) -> int:
     """Refuse a new file of ``size_bytes`` the workspace has no room for;
     returns its file limit. 413 over the file limit; 409 when it holds its
     limit of documents, its plan's storage, or Hail's knowledge storage is full. The one place
     for every limit a new document is checked against: ``add_document``
     and ``POST /knowledge/uploads``. Under the workspace's knowledge lock."""
-    limit = min(KNOWLEDGE_MAX_FILE_BYTES, limits.max_file_bytes)
+    limit = min(knowledge_max_bytes(content_type), limits.max_file_bytes)
     if size_bytes > limit:
         raise HTTPException(
             status_code=http_status.HTTP_413_CONTENT_TOO_LARGE,
@@ -323,7 +327,7 @@ async def add_document(
             status_code=http_status.HTTP_409_CONFLICT,
             detail="this upload is already a knowledge document",
         )
-    await ensure_room(db, org, limits, upload.size_bytes or 0)
+    await ensure_room(db, org, limits, upload.size_bytes or 0, upload.content_type)
     held = await knowledge_limits(db, org) is None
     doc = KnowledgeDocument(
         organization_id=org,

@@ -59,13 +59,13 @@ from hailhq.api.routes.knowledge import (
 )
 from hailhq.core.db import get_session, key_lock
 from hailhq.core.file_uploads import (
-    KNOWLEDGE_MAX_FILE_BYTES,
+    DIRECT_UPLOAD_TTL,
     LINK_SWEEP_GRACE,
-    LINK_TTL,
     MAX_PENDING_LINKS,
     XLSX_TYPE,
     delete_upload_objects,
     is_xlsx_package,
+    knowledge_max_bytes,
     matches_declared_type,
     object_key,
     object_prefix,
@@ -195,7 +195,7 @@ async def create_knowledge_upload(
 
     Then sign each storage request with `POST /v1/knowledge/uploads/{id}/sign`,
     send the file, and call `POST /v1/knowledge/uploads/{id}/complete`.
-    Sign requests until `expires_at` (15 minutes). Without a browser, use
+    Sign requests until `expires_at` (one hour). Without a browser, use
     an upload link (`POST /v1/uploads`) instead.
     """
     if s3 is None:
@@ -204,7 +204,7 @@ async def create_knowledge_upload(
     # Same lock order as POST /uploads: knowledge, then upload links.
     await knowledge_lock(db, org)
     limits = await upload_limits(db, org)
-    limit = await ensure_room(db, org, limits, body.size_bytes)
+    limit = await ensure_room(db, org, limits, body.size_bytes, body.content_type)
     await key_lock(db, f"upload-links:{org}")
     pending = (
         await db.execute(
@@ -235,7 +235,7 @@ async def create_knowledge_upload(
         # The declared size until /complete stores the real one.
         size_bytes=body.size_bytes,
         s3_key=f"{object_key('knowledge_document', org, upload_id)}.{uuid4().hex}",
-        link_expires_at=func.statement_timestamp() + LINK_TTL,
+        link_expires_at=func.statement_timestamp() + DIRECT_UPLOAD_TTL,
     )
     db.add(row)
     await db.commit()
@@ -421,7 +421,7 @@ async def complete_knowledge_upload(
         raise _expired()
     key, content_type, declared = row.s3_key, row.content_type, row.size_bytes or 0
     limits = await upload_limits(db, org)
-    limit = min(KNOWLEDGE_MAX_FILE_BYTES, limits.max_file_bytes)
+    limit = min(knowledge_max_bytes(content_type), limits.max_file_bytes)
     # No lock or transaction is held during the storage calls.
     await db.rollback()
 

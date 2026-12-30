@@ -103,13 +103,24 @@ KNOWLEDGE_FILE_TYPES: tuple[str, ...] = (
     XLSX_TYPE,
     *KNOWLEDGE_TEXT_TYPES,
 )
-# The largest knowledge file any workspace may hold: the body of an upload
-# is read into memory, like an email attachment. A workspace's own limit
+# The largest knowledge file any workspace may hold: a PDF, as printed
+# manuals with photos often pass 50 MB. A workspace's own limit
 # (organization_knowledge.max_file_bytes) is at most this.
-KNOWLEDGE_MAX_FILE_BYTES = 25 * 1024 * 1024
+KNOWLEDGE_MAX_FILE_BYTES = 100 * 1024 * 1024
+# The other types. Word and Excel files are ZIP packages, whose directory is
+# read into memory to check them, and text this long never fits the piece
+# limit.
+KNOWLEDGE_MAX_OTHER_BYTES = 25 * 1024 * 1024
+# The largest knowledge file an upload link takes: the link's PUT body is
+# read into memory (api routes/uploads.py), like an email attachment. A
+# larger file goes straight to storage (``POST /knowledge/uploads``).
+KNOWLEDGE_LINK_MAX_BYTES = 25 * 1024 * 1024
 
 # How long an upload link works, and how many unused ones an org may hold.
 LINK_TTL = timedelta(minutes=15)
+# How long a direct upload may take (``POST /knowledge/uploads``): the
+# largest file on a slow connection. Each signed URL still works for minutes.
+DIRECT_UPLOAD_TTL = timedelta(hours=1)
 MAX_PENDING_LINKS = 50
 # The link sweep waits this long past a link's expiry, so a PUT whose body
 # arrived in time can still write S3 and mark the link used.
@@ -157,6 +168,14 @@ _MAX_XLSX_METADATA_BYTES = 1024 * 1024
 _OPC_PART_CASE = str.maketrans(string.ascii_uppercase, string.ascii_lowercase)
 
 
+def knowledge_max_bytes(content_type: str) -> int:
+    """The largest knowledge file of this type, before a workspace's own
+    limit."""
+    if content_type == "application/pdf":
+        return KNOWLEDGE_MAX_FILE_BYTES
+    return KNOWLEDGE_MAX_OTHER_BYTES
+
+
 def max_bytes(purpose: str) -> int:
     """The size limit of one file of this purpose."""
     if purpose in ("verification_document", KEPT_PURPOSE):
@@ -164,8 +183,8 @@ def max_bytes(purpose: str) -> int:
     if purpose == EVIDENCE_PURPOSE:
         return MAX_EVIDENCE_BYTES
     if purpose == "knowledge_document":
-        # The ceiling; a workspace's own limit is checked on top of it.
-        return KNOWLEDGE_MAX_FILE_BYTES
+        # Through an upload link; a workspace's own limit is checked on top.
+        return KNOWLEDGE_LINK_MAX_BYTES
     return MAX_EMAIL_ATTACHMENT_BYTES
 
 
@@ -207,7 +226,11 @@ def _xlsx_metadata(archive: ZipFile, name: str) -> ElementTree.Element:
         raise ValueError("Missing or duplicate XLSX metadata part")
     if (
         not 0 < part.file_size <= _MAX_XLSX_METADATA_BYTES
-        or part.compress_type not in (ZIP_STORED, ZIP_DEFLATED)
+        or part.compress_type
+        not in (
+            ZIP_STORED,
+            ZIP_DEFLATED,
+        )
     ):
         raise ValueError("Invalid XLSX metadata size or compression")
     with archive.open(part) as member:
@@ -567,7 +590,9 @@ __all__ = [
     "KEPT_PURPOSE",
     "KNOWLEDGE_DOCUMENTS_PREFIX",
     "KNOWLEDGE_FILE_TYPES",
+    "KNOWLEDGE_LINK_MAX_BYTES",
     "KNOWLEDGE_MAX_FILE_BYTES",
+    "KNOWLEDGE_MAX_OTHER_BYTES",
     "KNOWLEDGE_TEXT_TYPES",
     "LINK_SWEEP_GRACE",
     "LINK_TTL",
@@ -589,6 +614,7 @@ __all__ = [
     "is_xlsx_package",
     "keep_verification_files",
     "kept_filename",
+    "knowledge_max_bytes",
     "matches_declared_type",
     "max_bytes",
     "new_token",
