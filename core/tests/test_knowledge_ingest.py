@@ -1443,6 +1443,31 @@ async def test_writing_the_pieces_holds_no_lock_others_wait_on(
     assert len(await pieces_of(async_session, org)) == 1
 
 
+async def test_writing_the_pieces_leaves_the_large_file_slot_free(
+    async_session, worker, s3, monkeypatch
+) -> None:
+    """A whole-file tag search of another large file does not wait for it."""
+    monkeypatch.setattr("hailhq.core.isolated_process.LARGE_FILE_BYTES", 1)
+    real = worker._store
+    free: list[bool] = []
+
+    async def store(*args):
+        try:
+            async with ingest_module.large_file_slot(2, 0.2):
+                free.append(True)
+        except TimeoutError:
+            free.append(False)
+        return await real(*args)
+
+    monkeypatch.setattr(ingest_module, "LARGE_FILE_BYTES", 1)
+    monkeypatch.setattr(worker, "_store", store)
+    org = uuid.uuid4()
+    await add_document(async_session, s3, org, b"Hello there.")
+    await worker.tick()
+    assert free == [True]
+    assert len(await pieces_of(async_session, org)) == 1
+
+
 async def test_a_failed_write_gives_its_room_back(
     async_session, worker, s3, monkeypatch
 ) -> None:
@@ -1455,6 +1480,21 @@ async def test_a_failed_write_gives_its_room_back(
     doc = await async_session.get(KnowledgeDocument, doc_id)
     await async_session.refresh(doc)
     assert (doc.status, doc.stored_bytes) == ("pending", 0)
+
+
+async def test_a_crashed_write_gives_its_room_back_when_the_file_is_refused(
+    async_session, worker, s3
+) -> None:
+    """A worker killed while it wrote the pieces leaves its room taken: the
+    next claim gives it back, also when that try refuses the file."""
+    doc_id = await add_document(async_session, s3, uuid.uuid4(), b"   ")
+    doc = await async_session.get(KnowledgeDocument, doc_id)
+    doc.status, doc.attempts, doc.stored_bytes = "processing", 1, 5_000_000
+    doc.claimed_at = datetime.now(timezone.utc) - ingest_module.LEASE * 2
+    await async_session.commit()
+    await worker.tick()
+    await async_session.refresh(doc)
+    assert (doc.status, doc.stored_bytes) == ("failed", 0)
 
 
 async def test_a_disk_filled_by_the_read_makes_the_file_wait(

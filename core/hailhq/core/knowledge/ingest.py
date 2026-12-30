@@ -274,6 +274,15 @@ def _claimable(now: datetime):
     )
 
 
+def _written_bytes():
+    """``stored_bytes`` without the room a crashed worker took for pieces it
+    never wrote."""
+    return case(
+        (KnowledgeDocument.piece_count == 0, 0),
+        else_=KnowledgeDocument.stored_bytes,
+    )
+
+
 class KnowledgeIngestWorker:
     def __init__(
         self,
@@ -780,12 +789,7 @@ class KnowledgeIngestWorker:
                         status="failed",
                         error=error,
                         claimed_at=None,
-                        # The room a crashed worker took for pieces it never
-                        # wrote.
-                        stored_bytes=case(
-                            (KnowledgeDocument.piece_count == 0, 0),
-                            else_=KnowledgeDocument.stored_bytes,
-                        ),
+                        stored_bytes=_written_bytes(),
                         updated_at=func.now(),
                     )
                 )
@@ -815,6 +819,7 @@ class KnowledgeIngestWorker:
                     attempts=attempt,
                     claimed_at=func.now(),
                     error=None,
+                    stored_bytes=_written_bytes(),
                     updated_at=func.now(),
                 )
             )
@@ -923,34 +928,37 @@ class KnowledgeIngestWorker:
         if limits is None:
             raise _Held
 
-        async with large_file_slot(row.size_bytes), AsyncExitStack() as folder:
-            try:
-                decoded = await folder.enter_async_context(
-                    read_stored_file(
-                        self._get_s3(), row.s3_key, row.size_bytes, row.content_type
+        async with AsyncExitStack() as folder:
+            # Only the read needs the memory: the write below is long too, and
+            # a whole-file tag search does not wait for it.
+            async with large_file_slot(row.size_bytes):
+                try:
+                    decoded = await folder.enter_async_context(
+                        read_stored_file(
+                            self._get_s3(), row.s3_key, row.size_bytes, row.content_type
+                        )
                     )
-                )
-                cut = await cut_file(
-                    decoded,
-                    name=row.name,
-                    max_pieces=limits.max_pieces,
-                    tags="first" if tagger.tagging_configured() else None,
-                )
-            except ValueError:
-                raise FileRefused(_SPENT)
-            except ClientError as exc:
-                code = str(exc.response.get("Error", {}).get("Code", ""))
-                if code in _GONE:
-                    raise FileRefused(_GONE_REASON) from exc
-                if code in _DENIED:
-                    raise
-                raise _Unavailable(f"bucket ({code or 'error'})") from exc
-            except (BotoCoreError, OSError) as exc:
-                if isinstance(exc, OSError) and exc.errno in _DISK_ERRORS:
-                    # This server's disk: the file waits, like for the bucket.
-                    logger.error("knowledge: the disk cannot take a file: %s", exc)
-                    raise _Unavailable("disk") from exc
-                raise _Unavailable(f"bucket ({type(exc).__name__})") from exc
+                    cut = await cut_file(
+                        decoded,
+                        name=row.name,
+                        max_pieces=limits.max_pieces,
+                        tags="first" if tagger.tagging_configured() else None,
+                    )
+                except ValueError:
+                    raise FileRefused(_SPENT)
+                except ClientError as exc:
+                    code = str(exc.response.get("Error", {}).get("Code", ""))
+                    if code in _GONE:
+                        raise FileRefused(_GONE_REASON) from exc
+                    if code in _DENIED:
+                        raise
+                    raise _Unavailable(f"bucket ({code or 'error'})") from exc
+                except (BotoCoreError, OSError) as exc:
+                    if isinstance(exc, OSError) and exc.errno in _DISK_ERRORS:
+                        # This server's disk: the file waits, like for the bucket.
+                        logger.error("knowledge: the disk cannot take a file: %s", exc)
+                        raise _Unavailable("disk") from exc
+                    raise _Unavailable(f"bucket ({type(exc).__name__})") from exc
             if decoded.formulas_without_value:
                 logger.warning(
                     "knowledge: document %s has %d formula cell(s) with no saved "
