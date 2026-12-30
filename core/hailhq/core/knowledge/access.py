@@ -128,7 +128,7 @@ __all__ = [
 logger = logging.getLogger(__name__)
 T = TypeVar("T")
 
-GLOBAL_MAX_BYTES = 300 * 1024 * 1024
+GLOBAL_MAX_BYTES = 1024**3
 # What one piece's vector counts toward ``GLOBAL_MAX_BYTES``: about 3 KB of
 # halfvec(1536) and about as much for its entry in the HNSW index.
 PIECE_VECTOR_BYTES = 6 * 1024

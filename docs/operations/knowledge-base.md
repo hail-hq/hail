@@ -19,7 +19,7 @@ psql "${DATABASE_URL/postgresql+psycopg:/postgresql:}" -c \
   "UPDATE organization_knowledge SET max_documents = 50, updated_at = now() WHERE organization_id = '<org-uuid>';"
 ```
 
-Allowed ranges (CHECK constraints): documents 1 to 1,000, file bytes up to 100 MB (a PDF or Word file; the other types stay at 25 MB; an upload link, `POST /v1/uploads`, takes 25 MB: its body is read into memory; the console and `POST /v1/knowledge/uploads` send larger files straight to storage), pieces up to 100,000. A plan row has no file limit of its own: a PDF or Word file may be as large as the plan's storage, 1 GB at most (`file_limit` in [`access.py`](../../core/hailhq/core/knowledge/access.py)); the worker reads it from disk, a few pages at a time. One file gives at most 4,000 pieces whatever the workspace limit. The workspace total can be higher. Over 5,000 pieces, calls search in SQL instead of memory.
+Allowed ranges (CHECK constraints): documents 1 to 1,000, file bytes up to 100 MB (a PDF or Word file; the other types stay at 25 MB; an upload link, `POST /v1/uploads`, takes 25 MB: its body is read into memory; the console and `POST /v1/knowledge/uploads` send larger files straight to storage), pieces up to 100,000. A row with a storage limit (`max_total_bytes`) has no file limit of its own: a PDF or Word file may be as large as that storage, 1 GB at most (`file_limit` in [`access.py`](../../core/hailhq/core/knowledge/access.py)); the worker reads it from disk, a few pages at a time. One file gives at most 4,000 pieces whatever the workspace limit. The workspace total can be higher. Over 5,000 pieces, calls search in SQL instead of memory.
 
 Turn a staff row off (agents stop using it at once; search answers 403; new files are held; listing, reading and deleting still work). A plan row turns off when the plan ends: the plan sync writes it again while the plan is active.
 
@@ -67,14 +67,14 @@ The same apply sets the mail bucket's CORS rules for the console's direct upload
 
 ## What runs where
 
-| Step                                  | Process                      | Notes                                                                                                          |
-| ------------------------------------- | ---------------------------- | -------------------------------------------------------------------------------------------------------------- |
-| Upload link and PUT                   | API                          | `knowledge-documents/<org>/<id>.<attempt>` in the mail bucket; type sniffed at PUT                             |
-| Direct upload (console)               | Browser to S3, API signs     | Presigned URLs for that key only, 5 min; `/complete` copies, checks and adds the file                          |
-| Ingest (`pending` → `ready`/`failed`) | API, `KnowledgeIngestWorker` | Decode in a child process (no credentials, 30 s CPU, 1 GB, 60 s); chunk; store pieces                          |
-| Embedding pass                        | API, `KnowledgeIngestWorker` | Every tick: pieces with no vector of the configured model, 100 per API request                                 |
-| Search API, text and email replies    | API, voicebot text worker    | SQL: pgvector cosine (HNSW) + idf over `terms`, fused by rank                                                  |
-| Calls                                 | Each call process            | Loads pieces, vectors and serial IDs during the greeting; top 5 pieces per turn, cut to about 7,000 characters |
+| Step                                  | Process                      | Notes                                                                                                                                              |
+| ------------------------------------- | ---------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Upload link and PUT                   | API                          | `knowledge-documents/<org>/<id>.<attempt>` in the mail bucket; type sniffed at PUT                                                                 |
+| Direct upload (console)               | Browser to S3, API signs     | Presigned URLs for that key only, 5 min; `/complete` copies, checks and adds the file                                                              |
+| Ingest (`pending` → `ready`/`failed`) | API, `KnowledgeIngestWorker` | Decode in a child process (no credentials, 30 s CPU, 1 GB, 60 s; a file over 25 MB: 150 s CPU, 180 s; out of time goes again); chunk; store pieces |
+| Embedding pass                        | API, `KnowledgeIngestWorker` | Every tick: pieces with no vector of the configured model, 100 per API request                                                                     |
+| Search API, text and email replies    | API, voicebot text worker    | SQL: pgvector cosine (HNSW) + idf over `terms`, fused by rank                                                                                      |
+| Calls                                 | Each call process            | Loads pieces, vectors and serial IDs during the greeting; top 5 pieces per turn, cut to about 7,000 characters                                     |
 
 Each call turn searches the caller's last 3 sentences said within 60 s, joined (`recent_user_text`). The agent also has `search_knowledge` on calls, texts and email while it answers from the knowledge base: up to 4 variations per tool call, each one search (an embedding request and the hybrid search). Limits are code constants in [`voicebot/hailhq/voicebot/knowledge.py`](../../voicebot/hailhq/voicebot/knowledge.py): 16 queries per caller turn and 60 per call (`TURN_MAX_SEARCHES`, `CALL_MAX_SEARCHES`), 16 per text or email reply (`REPLY_MAX_SEARCHES`). A query repeated in the same call is answered from memory. Past a limit the tool tells the model to answer from what it found. Cost: each tool round is one more model request; each query adds one embedding request of a few dozen tokens.
 
@@ -207,8 +207,8 @@ A message made only of filler words ("okay, thank you", "Sorry?") is not searche
 
 ## Limits and alerts
 
-- All knowledge data together is capped at 300 MB of live data, counted by Hail from the current rows, not the tables' size on disk: each piece's text and search words, plus 6 KB for its vector (about 3 KB of `halfvec(1536)` and as much in the HNSW index, counted whether or not the vector is written yet), plus 256 bytes of row and index overhead. Each document keeps its total in `knowledge_documents.stored_bytes`. Dead rows and table bloat do not count, so replacing vectors (a model change) never moves it. Past it, new links and documents answer 409, and the worker refuses new pieces.
-- The abuse monitor emails `HAIL_SUPPORT_EMAIL` at most once a day while `pg_database_size` is over 200 MB (state in `platform_flags`, key `database_size_alert_day`). Check both:
+- All knowledge data together is capped at 1 GB of live data, counted by Hail from the current rows, not the tables' size on disk: each piece's text and search words, plus 6 KB for its vector (about 3 KB of `halfvec(1536)` and as much in the HNSW index, counted whether or not the vector is written yet), plus 256 bytes of row and index overhead. Each document keeps its total in `knowledge_documents.stored_bytes`. Dead rows and table bloat do not count, so replacing vectors (a model change) never moves it. Past it, new links and documents answer 409, and the worker refuses new pieces.
+- The abuse monitor emails `HAIL_SUPPORT_EMAIL` at most once a day while `pg_database_size` is over 1.5 GB (state in `platform_flags`, key `database_size_alert_day`). Check both:
 
 ```sql
 SELECT pg_size_pretty(pg_database_size(current_database())) AS database,
