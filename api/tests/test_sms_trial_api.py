@@ -273,7 +273,7 @@ async def test_code_text_is_not_an_sms_row_and_not_billed(
 
 
 @pytest.mark.parametrize(
-    "case", ["no_sender", "too_short", "hail_number", "taken", "sixth_code"]
+    "case", ["no_sender", "too_short", "hail_number", "taken", "too_many_codes"]
 )
 async def test_start_maps_errors(
     jwt_client, async_session, monkeypatch, sms_mock, case
@@ -292,7 +292,7 @@ async def test_start_maps_errors(
         )
         await verify_trial_phone(async_session, other_org, PHONE)
     else:
-        for _ in range(5):
+        for _ in range(3):
             ok = await jwt_client.post("/v1/sms/trial/phone", json=START)
             assert ok.status_code == 200, ok.text
     sends = sms_mock.send_sms.call_count
@@ -318,7 +318,8 @@ async def test_start_maps_errors(
         assert resp.status_code == 429, resp.text
         assert int(resp.headers["Retry-After"]) > 0
         assert resp.json()["detail"] == (
-            "Your workspace asked for 5 codes in the last 24 hours. Try again later."
+            "Your workspace asked for many codes in a short time. "
+            "Try again in 3 minutes."
         )
     assert sms_mock.send_sms.call_count == sends
 
@@ -394,7 +395,7 @@ async def test_send_error_counts_toward_the_codes_and_keeps_the_code(
     jwt_client, org_and_key, async_session, monkeypatch, sms_mock, session_factory
 ):
     """A raised send (timeout, connection reset) may still have reached the
-    phone, so it uses one of the 5 codes and that code still works."""
+    phone, so it uses up a code of the limit and that code still works."""
     org_id = org_and_key[0]
     await seed_sms_trial(async_session)
     sent: list[str] = []
@@ -404,17 +405,17 @@ async def test_send_error_counts_toward_the_codes_and_keeps_the_code(
         raise RuntimeError("read timeout")
 
     sms_mock.send_sms.side_effect = _timeout
-    for n in range(1, 6):
+    for n in range(1, 4):
         resp = await jwt_client.post("/v1/sms/trial/phone", json=START)
         assert resp.status_code == 502, resp.text
         assert resp.json()["detail"] == "The code was not sent. Try again."
         assert len((await _row(session_factory, org_id)).code_send_log) == n
     audits = await _audit(session_factory, org_id, "sms.trial.code_sent")
-    assert len(audits) == 5 and audits[0].payload == {"phone": PHONE}
+    assert len(audits) == 3 and audits[0].payload == {"phone": PHONE}
 
     resp = await jwt_client.post("/v1/sms/trial/phone", json=START)
     assert resp.status_code == 429, resp.text
-    assert len(sent) == 5
+    assert len(sent) == 3
 
     code = re.search(r"code is (\d{6})", sent[-1])[1]
     resp = await jwt_client.post("/v1/sms/trial/phone/confirm", json={"code": code})

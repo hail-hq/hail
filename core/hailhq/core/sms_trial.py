@@ -39,7 +39,7 @@ from hailhq.core.carrier_routing import sms_route, sms_route_configured
 from hailhq.core.compliance_gate import is_shared_sms_stopped, is_suppressed
 from hailhq.core.config import settings
 from hailhq.core.db import key_lock, org_lock
-from hailhq.core.free_codes import bounded_lock
+from hailhq.core.free_codes import CODE_WAIT, bounded_lock, wait_words
 from hailhq.core.models import (
     CarrierVerification,
     PhoneNumber,
@@ -107,8 +107,13 @@ TRIAL_HINT = (
 )
 CODE_TTL = timedelta(minutes=10)
 MAX_CODE_TRIES = 5
-MAX_CODE_SENDS_PER_DAY = 5
 CODE_WINDOW = timedelta(hours=24)
+# Codes one workspace may ask for, and one phone may get: a few at once, then
+# the next within ``CODE_WAIT``. The one per day stops a script.
+CODE_SEND_LIMITS: tuple[tuple[timedelta, int], ...] = (
+    (CODE_WAIT, 3),
+    (CODE_WINDOW, 15),
+)
 # Why a text from the trial number cannot go out (``trial_refusal_reason``).
 TRIAL_NOT_AVAILABLE = "Trial texting is not available."
 TRIAL_WRONG_PHONE = "Trial texts go only to your verified trial phone."
@@ -154,20 +159,15 @@ class PhoneTaken(Exception):
 
 
 class CodeBudgetExceeded(Exception):
-    """The workspace asked for, or the phone got, the most codes allowed in
-    ``CODE_WINDOW``. ``per_phone`` picks which one the copy names."""
+    """The workspace asked for, or the phone got, the most codes one of
+    ``CODE_SEND_LIMITS`` allows. ``per_phone`` picks which one the copy names."""
 
     def __init__(self, retry_after: timedelta, *, per_phone: bool) -> None:
         if per_phone:
-            msg = (
-                f"This phone got the maximum of {MAX_CODE_SENDS_PER_DAY} codes "
-                "in the last 24 hours. Try again later."
-            )
+            msg = "This phone got many codes in a short time."
         else:
-            msg = (
-                f"Your workspace asked for {MAX_CODE_SENDS_PER_DAY} codes in the "
-                "last 24 hours. Try again later."
-            )
+            msg = "Your workspace asked for many codes in a short time."
+        msg = f"{msg} Try again in {wait_words(retry_after.total_seconds())}."
         super().__init__(msg)
         self.retry_after = retry_after
         self.per_phone = per_phone
@@ -516,6 +516,18 @@ async def is_verified_trial_phone(
     return found.first() is not None
 
 
+def _code_wait(sent: list[datetime], now: datetime) -> timedelta | None:
+    """How long until one more code fits every one of ``CODE_SEND_LIMITS``
+    after the codes in ``sent``. None: it fits now."""
+    waits = []
+    for window, size in CODE_SEND_LIMITS:
+        times = sorted(at for at in sent if at > now - window)
+        if len(times) >= size:
+            # The code that must leave the window for one more to fit.
+            waits.append(times[-size] + window - now)
+    return max(waits, default=None)
+
+
 async def start_phone_proof(
     db: AsyncSession,
     organization_id: UUID,
@@ -574,9 +586,9 @@ async def start_phone_proof(
         for e in (row.code_send_log if row is not None else [])
         if datetime.fromisoformat(e["at"]) > cutoff
     ]
-    if len(log) >= MAX_CODE_SENDS_PER_DAY:
-        oldest = min(datetime.fromisoformat(e["at"]) for e in log)
-        raise CodeBudgetExceeded(oldest + CODE_WINDOW - now, per_phone=False)
+    wait = _code_wait([datetime.fromisoformat(e["at"]) for e in log], now)
+    if wait is not None:
+        raise CodeBudgetExceeded(wait, per_phone=False)
 
     # Per-phone cap across all workspaces, counting entries left by a
     # workspace that later switched phone. The lock makes the count and the
@@ -599,10 +611,9 @@ async def start_phone_proof(
             },
         )
     ).all()
-    if len(at_rows) >= MAX_CODE_SENDS_PER_DAY:
-        raise CodeBudgetExceeded(
-            min(r.at for r in at_rows) + CODE_WINDOW - now, per_phone=True
-        )
+    wait = _code_wait([r.at for r in at_rows], now)
+    if wait is not None:
+        raise CodeBudgetExceeded(wait, per_phone=True)
 
     code = f"{secrets.randbelow(10**6):06d}"
     sent = {"phone": phone, "at": now.isoformat()}

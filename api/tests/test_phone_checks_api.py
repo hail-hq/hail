@@ -551,9 +551,9 @@ def _size(scope, kind, window):
     )
 
 
-_HOUR, _DAY = timedelta(hours=1), timedelta(days=1)
-_PHONE_HOUR = _size("phone", None, _HOUR)
-_PERSON_HOUR = _size("person", "trial", _HOUR)
+_WAIT, _DAY = free_codes.CODE_WAIT, timedelta(days=1)
+_PHONE_WAIT = _size("phone", None, _WAIT)
+_PERSON_WAIT = _size("person", "trial", _WAIT)
 
 
 def _no_cost_words(text_: str) -> None:
@@ -614,6 +614,20 @@ async def test_a_welcome_call_phone_code_is_free(client, async_session, sms_mock
     assert (await _start(client, plain, OTHER_FR_PHONE)).status_code == 201
 
 
+def test_asking_again_and_again_waits_three_minutes_at_most():
+    """Every scope a person fills by asking again has a short window that
+    fills well before its limit per day."""
+    assert free_codes.CODE_WAIT == timedelta(minutes=3)
+    for limit in free_codes.CODE_LIMITS:
+        if limit.scope == "all":
+            continue
+        assert limit.window in (_WAIT, _DAY)
+        assert (
+            _size(limit.scope, limit.kind, _DAY)
+            >= _size(limit.scope, limit.kind, _WAIT) * 3
+        )
+
+
 def _limit_cases():
     """One case per entry of CODE_LIMITS: who sent the codes that fill it."""
     for limit in free_codes.CODE_LIMITS:
@@ -635,7 +649,7 @@ async def test_every_code_limit_is_a_429_with_when_to_try_again(
         await add_phone_number(async_session, org, e164="+14155551234")
     kind = limit.kind or "trial"
     # Fill the limit just inside its window, from the scope it counts.
-    ago = limit.window - timedelta(minutes=10)
+    ago = limit.window - timedelta(minutes=2)
     fill = {
         "phone": {"phone": FR_PHONE},
         "sender_phone": {"phone": FR_PHONE, "org": org},
@@ -649,15 +663,13 @@ async def test_every_code_limit_is_a_429_with_when_to_try_again(
     assert resp.status_code == 429, resp.text
     scope = "phone" if limit.scope == "sender_phone" else limit.scope
     assert resp.headers["Hail-Error-Code"] == f"code_limit_{scope}"
-    assert 590 <= int(resp.headers["Retry-After"]) <= 601
-    assert "Try again in 10 minutes" in _msg(resp)
+    assert 110 <= int(resp.headers["Retry-After"]) <= 121
+    assert "Try again in 2 minutes" in _msg(resp)
     _no_cost_words(_msg(resp))
     sms_mock.send_sms.assert_not_called()
 
     await async_session.execute(
-        update(FreeCodeSend).values(
-            sent_at=FreeCodeSend.sent_at - timedelta(minutes=11)
-        )
+        update(FreeCodeSend).values(sent_at=FreeCodeSend.sent_at - timedelta(minutes=3))
     )
     await async_session.commit()
     assert (await _start(client, plain, FR_PHONE)).status_code == 201
@@ -668,7 +680,7 @@ async def test_one_person_cannot_stop_a_phones_codes_elsewhere(
 ):
     """A person at their limit for a phone, over two workspaces, is refused
     in both; the phone still gets a code from someone else."""
-    for window in (_HOUR, _DAY):
+    for window in (_WAIT, _DAY):
         assert _size("sender_phone", None, window) < _size("phone", None, window)
     user = str(uuid.uuid4())
     size = _size("sender_phone", None, _DAY)
@@ -724,9 +736,9 @@ async def test_the_limit_with_the_longest_wait_answers(client, async_session, sm
     )
     await _codes_sent(
         async_session,
-        _size("workspace", "trial", _HOUR),
+        _size("workspace", "trial", _WAIT),
         org=org,
-        ago=timedelta(minutes=30),
+        ago=timedelta(minutes=1),
     )
     resp = await _start(client, plain, FR_PHONE)
     assert resp.status_code == 429
@@ -764,7 +776,7 @@ async def test_a_person_keeps_their_count_after_leaving_a_workspace(
     left or deleted still counts."""
     user = str(uuid.uuid4())
     # Sent from a workspace that is gone: no member row, no phone check.
-    await _codes_sent(async_session, _PERSON_HOUR, user=user)
+    await _codes_sent(async_session, _PERSON_WAIT, user=user)
     _, plain = await _no_number_org(async_session, user=user)
     resp = await _start(client, plain, FR_PHONE)
     assert resp.status_code == 429
@@ -789,7 +801,7 @@ async def test_a_limit_found_under_the_lock_refuses_the_code(
     for a code call."""
     org, plain = await _no_number_org(async_session)
     await _pool(async_session)
-    await _codes_sent(async_session, _PHONE_HOUR, phone=FR_PHONE)
+    await _codes_sent(async_session, _PHONE_WAIT, phone=FR_PHONE)
 
     async def room(*_args, **_kwargs):
         return None
@@ -811,7 +823,7 @@ async def test_concurrent_codes_of_one_person_share_one_count(
     """Two workspaces of one person ask at once for the last place: the
     second waits for the first to commit, then counts it."""
     user = uuid.uuid4()
-    await _codes_sent(async_session, _PERSON_HOUR - 1, user=str(user))
+    await _codes_sent(async_session, _PERSON_WAIT - 1, user=str(user))
     now = datetime.now(timezone.utc)
 
     def reserve(db, phone):
@@ -839,7 +851,7 @@ async def test_concurrent_requests_of_one_person_get_one_last_code(
     async_session, session_factory, sms_mock, served_app
 ):
     user = str(uuid.uuid4())
-    await _codes_sent(async_session, _PERSON_HOUR - 1, user=user)
+    await _codes_sent(async_session, _PERSON_WAIT - 1, user=user)
     _, one = await _no_number_org(async_session, user=user)
     _, two = await _no_number_org(async_session, user=user)
     replies = await asyncio.gather(
@@ -948,7 +960,7 @@ async def test_a_refused_code_never_waits_on_the_lock(
     for everyone."""
     monkeypatch.setattr(free_codes, "_LOCK_TIMEOUT", "100ms")
     org, plain = await _no_number_org(async_session)
-    await _codes_sent(async_session, _PHONE_HOUR, phone=FR_PHONE)
+    await _codes_sent(async_session, _PHONE_WAIT, phone=FR_PHONE)
     async with session_factory() as holder:
         await holder.execute(
             text(
@@ -1001,7 +1013,7 @@ async def test_a_code_that_never_left_does_not_count(
     ],
 )
 def test_wait_words(seconds, words):
-    assert phone_check_routes._wait_words(seconds) == words
+    assert free_codes.wait_words(seconds) == words
 
 
 async def test_slow_sender_setup_is_cut_off_and_keeps_nothing(
@@ -1198,15 +1210,16 @@ async def test_too_many_codes_to_one_phone_is_429_with_retry_after(
     client, org_and_key, sms_mock
 ):
     """Codes sent through the route count: past the workspace's limit for the
-    phone in an hour, the next one waits about an hour."""
+    phone, the next one waits 3 minutes at most."""
     _, _, plain = org_and_key
-    size = _size("sender_phone", None, _HOUR)
+    size = _size("sender_phone", None, _WAIT)
     for _ in range(size):
         assert (await _start(client, plain, FR_PHONE)).status_code == 201
     resp = await _start(client, plain, FR_PHONE)
     assert resp.status_code == 429
     assert resp.headers["Hail-Error-Code"] == "code_limit_phone"
-    assert 3500 < int(resp.headers["Retry-After"]) <= 3601
+    assert 100 < int(resp.headers["Retry-After"]) <= 180
+    assert "Try again in" in _msg(resp) and "minutes" in _msg(resp)
     assert sms_mock.send_sms.call_count == size
 
 
