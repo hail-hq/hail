@@ -1157,6 +1157,64 @@ async def test_a_send_ending_beside_a_transfer_keeps_the_transfer_held(
     assert reply.allow_interruptions is False
 
 
+def _run_only(execute):
+    return dataclasses.replace(
+        _spec(name="extend_call", tier="session_control", execute=execute),
+        waits_for_speech=False,
+        uninterruptible=True,
+        held_only_while_running=True,
+    )
+
+
+@pytest.mark.parametrize("fails", [False, True])
+async def test_the_reply_after_a_run_only_hold_can_be_interrupted(fails):
+    """LiveKit skips a person's turn while a held reply is written: extend_call
+    holds only its own run."""
+    reply = Reply()
+    seen = []
+
+    async def execute(_ctx, _args):
+        seen.append(reply.allow_interruptions)
+        await asyncio.sleep(0.01)
+        if fails:
+            raise RuntimeError("api")
+        return "Added 5 minutes."
+
+    handler = _make_handler(_run_only(execute), _tctx())
+    contexts = [ReplyRunContext(QuietSession(), reply) for _ in range(2)]
+    await asyncio.gather(*(handler({}, rc) for rc in contexts))
+    assert seen == [False, False]
+    assert reply.allow_interruptions is True
+
+
+async def test_a_run_only_hold_beside_a_transfer_keeps_the_transfer_held():
+    reply = Reply()
+    transfer = dataclasses.replace(
+        _spec(name="transfer_call", tier="outbound_send", execute=_slow(0.05)),
+        uninterruptible=True,
+    )
+    await asyncio.gather(
+        _make_handler(_run_only(_slow(0.01)), _tctx())(
+            {}, ReplyRunContext(QuietSession(), reply)
+        ),
+        _make_handler(transfer, _tctx())({}, ReplyRunContext(QuietSession(), reply)),
+    )
+    assert reply.allow_interruptions is False
+
+
+async def test_a_run_only_hold_beside_a_send_lets_go_when_the_send_ends(monkeypatch):
+    monkeypatch.setattr(tools_mod, "SLOW_TOOL_QUIET_SECONDS", 0.02)
+    session, reply = QuietSession(), Reply()
+    send = _spec(name="send_email", tier="outbound_send", execute=_slow(0.2))
+    await asyncio.gather(
+        _make_handler(send, _tctx())({}, ReplyRunContext(session, reply)),
+        _make_handler(_run_only(_slow(0.1)), _tctx())(
+            {}, ReplyRunContext(session, reply)
+        ),
+    )
+    assert reply.allow_interruptions is True
+
+
 async def test_a_slow_file_read_counts_toward_the_quiet(monkeypatch):
     monkeypatch.setattr(tools_mod, "SLOW_TOOL_QUIET_SECONDS", 0.05)
 

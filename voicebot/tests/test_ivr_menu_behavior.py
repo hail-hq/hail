@@ -21,6 +21,7 @@ from hailhq.core.providers.llm.thinking import call_thinking
 from hailhq.core.testing.voice_evals import keys_pressed
 from hailhq.voicebot.amd import ivr_navigation_instructions
 from hailhq.voicebot.call_time import menu_end_note
+from livekit.agents.llm import ChatContext
 
 pytestmark = pytest.mark.voice_eval
 
@@ -129,19 +130,20 @@ DEAD_END = [
 async def test_time_is_added_in_a_queue_not_in_a_dead_end(heard, adds) -> None:
     """The note before the time limit, with nobody on the line yet."""
     specs = [m.SPEC for m in (end_call, extend_call, send_dtmf, wait_tool)]
-    system = "\n\n".join(
-        (
-            prompts.build_voice_instructions(REFUND, None),
-            ivr_navigation_instructions(None, [s.name for s in specs]),
-        )
+    # In the order of a real call: the menu rules come after the note.
+    chat = ChatContext.empty()
+    chat.add_message(
+        role="system", content=prompts.build_voice_instructions(REFUND, None)
     )
-    messages = []
     for line in heard:
-        messages += [
-            {"role": "user", "content": line},
-            {"role": "assistant", "content": "..."},
-        ]
-    messages.append({"role": "user", "content": menu_end_note(70)})
+        chat.add_message(role="user", content=line)
+        chat.add_message(role="assistant", content="...")
+    chat.add_message(role="system", content=menu_end_note(70))
+    chat.add_message(
+        role="system",
+        content=ivr_navigation_instructions(None, [s.name for s in specs]),
+    )
+    messages, data = chat.to_provider_format("anthropic")
     model = os.environ["ANTHROPIC_MODEL"]
     thinking = call_thinking(model)
     async with anthropic.AsyncAnthropicBedrock(
@@ -150,7 +152,7 @@ async def test_time_is_added_in_a_queue_not_in_a_dead_end(heard, adds) -> None:
         response = await client.messages.create(
             model=model,
             max_tokens=1500,
-            system=system,
+            system="\n\n".join(data.system_messages or []),
             messages=messages,
             tools=[
                 {

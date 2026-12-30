@@ -301,6 +301,9 @@ _GATES: weakref.WeakKeyDictionary[Any, Callable[[], bool]] = weakref.WeakKeyDict
 # Reply handles an uninterruptible tool (a transfer) holds for good: a send
 # ending beside it never lets the caller interrupt it again.
 _KEEP_HELD: weakref.WeakSet[Any] = weakref.WeakSet()
+# Reply handles held only while such a tool runs (``held_only_while_running``):
+# how many still run, and whether the caller could interrupt before.
+_RUN_HELD: weakref.WeakKeyDictionary[Any, list] = weakref.WeakKeyDictionary()
 # Per session: the "still on it" answers to a caller who spoke during a held
 # tool, dropped when the last held tool ends before they play.
 _ANSWERS: weakref.WeakKeyDictionary[Any, list] = weakref.WeakKeyDictionary()
@@ -451,6 +454,40 @@ def _release_interruptions(session: Any, reply: Any, holds: bool) -> None:
         _SAID_STILL_WORKING.pop(reply, None)
 
 
+def _hold_for_run(context: RunContext, reply: Any) -> None:
+    """Hold interruptions until ``_end_run_hold``."""
+    sends = _HELD.get(reply)
+    before = (
+        sends.restore
+        if sends is not None and sends.holds
+        else reply.allow_interruptions
+    )
+    # Raises when the reply was interrupted meanwhile: nothing is held.
+    context.disallow_interruptions()
+    _RUN_HELD.setdefault(reply, [0, before])[0] += 1
+
+
+def _end_run_hold(reply: Any) -> None:
+    """The last tool held for its run ended: LiveKit skips a turn that ends
+    while a reply that cannot be interrupted is being written, so the reply
+    after the tool must not stay held."""
+    run = _RUN_HELD[reply]
+    run[0] -= 1
+    if run[0] > 0:
+        return
+    del _RUN_HELD[reply]
+    if reply in _KEEP_HELD:
+        return
+    sends = _HELD.get(reply)
+    if sends is not None and sends.holds:
+        # A send beside it still runs: it lets go when it ends.
+        sends.restore = run[1]
+        return
+    # A handle interrupted meanwhile takes no change.
+    with contextlib.suppress(RuntimeError):
+        reply.allow_interruptions = run[1]
+
+
 def _drop_unplayed(session: Any, speech: Any) -> bool:
     """Drop a line that has not started playing; whether it was dropped.
     Another speech playing (a wait message, a "still on it" answer) does
@@ -560,12 +597,21 @@ def _make_handler(spec: ToolSpec, tctx: ToolContext):
         # Every record carries the run's times; a run that reached the tool
         # restarts the clock there (see below).
         started_at = time.time()
+        reply = getattr(context, "speech_handle", None)
+        run_held = False
         try:
-            if spec.uninterruptible:
+            if (
+                spec.uninterruptible
+                and spec.held_only_while_running
+                and reply is not None
+            ):
+                _hold_for_run(context, reply)
+                run_held = True
+            elif spec.uninterruptible:
                 # "Okay, thanks" over "I'm connecting you" must not cancel
                 # the transfer before it dials.
                 context.disallow_interruptions()
-                if (reply := getattr(context, "speech_handle", None)) is not None:
+                if reply is not None:
                     _KEEP_HELD.add(reply)
             # session_control tools (end_call) must not cut off the agent's
             # own goodbye: wait for the pre-tool speech to finish playing.
@@ -655,6 +701,9 @@ def _make_handler(spec: ToolSpec, tctx: ToolContext):
                 context, {"started_at": started_at, "ended_at": time.time()}
             )
             return SPOKEN_TOOL_FAILURE
+        finally:
+            if run_held:
+                _end_run_hold(reply)
 
     return handler
 

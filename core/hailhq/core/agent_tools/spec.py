@@ -175,6 +175,9 @@ class ToolSpec:
     # True when the caller talking over the agent's sentence must not cancel
     # the tool: transfer_call would never start the dial.
     uninterruptible: bool = False
+    # With ``uninterruptible``: only until the tool ends. The reply after it
+    # can be interrupted again, or words said during it get no answer.
+    held_only_while_running: bool = False
     # Said on a call while the tool runs (customer HTTP tools). The voicebot
     # speaks it without waiting for it to finish.
     wait_message: str | None = None
