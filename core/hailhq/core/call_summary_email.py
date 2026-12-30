@@ -199,8 +199,12 @@ def _caller_words(text: str) -> str:
     ).strip()
 
 
-def summary_email_subject(agent_name: str, other_party: str | None) -> str:
+def summary_email_subject(
+    agent_name: str, other_party: str | None, *, browser: bool = False
+) -> str:
     name = _one_line(agent_name)[:_SUBJECT_NAME_CHARS] or "Your agent"
+    if browser:
+        return f"{name}: conversation from the browser"
     who = other_party or "a hidden number"
     return f"{name}: call with {who}"
 
@@ -244,13 +248,18 @@ def summary_email_body(
     duration_seconds: int | None,
     summary: str | None,
     turns: list[dict[str, Any]],
+    browser: bool = False,
 ) -> str:
     """Plain text: who, when, how long, the summary (or how the call
-    started, when no summary could be written), and a link to the call."""
+    started, when no summary could be written), and a link to the call. A
+    ``browser`` conversation has no phone number to name."""
     who = other_party or "a hidden number"
     if other_party_name:
         who = f"{_one_line(other_party_name)}, {who}"
-    lines = [f"{'Caller' if inbound else 'Your agent called'}: {who}"]
+    if browser:
+        lines = ["Someone in your workspace talked to your agent from the browser."]
+    else:
+        lines = [f"{'Caller' if inbound else 'Your agent called'}: {who}"]
     if hail_number:
         lines.append(f"Your number: {hail_number}")
     lines.append(f"When: {_when(hail_number, started_at)}")

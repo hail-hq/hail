@@ -487,11 +487,11 @@ async def test_org_name_comes_from_the_organizations_table(
     )
     await async_session.commit()
     monkeypatch.setattr(inbound_calls, "fetch_organization_name", fail)
-    assert await inbound_calls._organization_name(org) == "Acme Dental"
+    assert await inbound_calls.organization_name(org) == "Acme Dental"
 
 
 async def test_org_name_falls_back_to_hail_so_without_a_row(async_session) -> None:
-    assert await inbound_calls._organization_name(uuid.uuid4()) == "Acme Dental"
+    assert await inbound_calls.organization_name(uuid.uuid4()) == "Acme Dental"
 
 
 async def test_org_name_falls_back_to_hail_so_when_the_db_fails(monkeypatch) -> None:
@@ -499,7 +499,7 @@ async def test_org_name_falls_back_to_hail_so_when_the_db_fails(monkeypatch) -> 
         raise OSError("db down")
 
     monkeypatch.setattr(inbound_calls, "session_scope", broken)
-    assert await inbound_calls._organization_name(uuid.uuid4()) == "Acme Dental"
+    assert await inbound_calls.organization_name(uuid.uuid4()) == "Acme Dental"
 
 
 async def test_pbx_call_answers_with_normalized_caller(async_session) -> None:
@@ -1992,5 +1992,5 @@ def test_an_inbound_agent_follows_the_language_by_its_own_setting(
         organization_id=agent.organization_id,
         follow_caller_language=workspace_follows,
     )
-    md = inbound_calls._agent_metadata(agent, workspace, "Acme Dental", [])
+    md = inbound_calls.agent_metadata(agent, workspace, "Acme Dental", [])
     assert md["follow_caller_language"] is agent_follows

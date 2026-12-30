@@ -13,7 +13,7 @@ from hailhq.core.billing import CALL_META_BILLED, has_funds
 from hailhq.core.handover import country_of
 from hailhq.core.models import Call
 from hailhq.core.plans import PlanUse
-from hailhq.core.schemas import CALL_TRIAL_META
+from hailhq.core.schemas import CALL_TRIAL_META, is_free_talk
 from sqlalchemy.ext.asyncio import AsyncSession
 
 __all__ = [
@@ -40,14 +40,14 @@ FUNDS_RESPONSES: dict[int | str, dict[str, Any]] = {
 
 def call_sends_need_funds(call: Call) -> bool:
     """Whether a text or email sent on or about ``call`` needs funds. A free
-    trial call is not billed, but what its agent sends is. Exempt: calls of
-    the self-hosted shared key and the calls Hail places itself, and a
-    browser trial."""
+    trial call, or a free talk from the browser, is not billed, but what its
+    agent sends is. Exempt: calls of the self-hosted shared key and the calls
+    Hail places itself."""
     meta = call.metadata_ or {}
     return bool(
         meta.get(CALL_META_BILLED)
         or meta.get(CALL_TRIAL_META)
-        or (call.transport == "browser" and not meta.get("browser_trial"))
+        or is_free_talk(call.transport, meta)
     )
 
 

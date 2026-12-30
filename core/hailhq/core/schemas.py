@@ -330,6 +330,20 @@ HELP_DESK_EMAIL_META = "help_desk_email"
 # Call.metadata key of a free trial call (hailhq.core.call_trial), which
 # counts the trial by it; POST /calls rejects it.
 CALL_TRIAL_META = "call_trial"
+# Call.transport of a conversation from the console's browser
+# (hailhq.core.browser_calls), and its provider: no carrier and no numbers.
+BROWSER = "browser"
+# On a browser row only (``is_free_talk``): it runs on the workspace's free
+# minutes, so nothing is billed.
+BROWSER_TRIAL_META = "browser_trial"
+# On a browser row: the person's own confirmed "email" and "sms".
+BROWSER_CONTACTS_META = "browser_contacts"
+
+
+def is_free_talk(transport: str, metadata: dict | None) -> bool:
+    """A browser conversation on the free minutes. Always asks the transport:
+    a phone call's metadata can hold any value under the key."""
+    return transport == BROWSER and (metadata or {}).get(BROWSER_TRIAL_META) is True
 
 
 def caller_hidden_reason(direction: str, metadata: dict | None) -> str | None:
@@ -2828,8 +2842,7 @@ DEPRECATED_PREFIX_FIELDS = {
 }
 
 _PREFIX_RULE = (
-    "must be 1–20 chars of lowercase a–z, 0–9, or '-', "
-    "with no leading or trailing '-'"
+    "must be 1–20 chars of lowercase a–z, 0–9, or '-', with no leading or trailing '-'"
 )
 
 
@@ -5648,7 +5661,7 @@ class KnowledgeUploadResponse(BaseModel):
     max_bytes: int = Field(description="The workspace's file limit in bytes.")
     expires_at: datetime = Field(
         description=(
-            "Sign requests until then. Call `/complete` at most 15 minutes " "later."
+            "Sign requests until then. Call `/complete` at most 15 minutes later."
         )
     )
 

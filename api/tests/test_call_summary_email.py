@@ -173,6 +173,22 @@ async def test_one_email_per_person_and_none_for_others(
     assert len(await _emails(async_session)) == 2
 
 
+async def test_a_browser_conversation_names_no_hidden_number(
+    client, async_session, add_phone_number
+):
+    call, _ = await _seed(async_session, add_phone_number, summary_to=["member"])
+    call.transport = call.provider = "browser"
+    call.direction = "inbound"
+    call.from_number_id = call.to_number_id = None
+    call.from_e164 = call.to_e164 = None
+    await async_session.commit()
+    await _post(client, {"call_id": str(call.id), "summary": "Asked for a callback."})
+    (row,) = await _emails(async_session)
+    assert row.subject.endswith(": conversation from the browser")
+    assert "talked to your agent from the browser" in row.body_text
+    assert "hidden number" not in row.subject + row.body_text
+
+
 @pytest.mark.parametrize(
     "meta, sends",
     [

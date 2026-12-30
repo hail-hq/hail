@@ -161,8 +161,7 @@ async def test_mark_and_move_refuse_a_carrier_that_cannot_confirm(
         await getattr(sms_trial_pool, command)(async_session, E164, apply=True)
 
 
-@pytest.mark.parametrize("how", ["reserved", "browser_sms"])
-async def test_move_refuses_a_number_on_a_live_call(async_session, how):
+async def test_move_refuses_a_number_on_a_live_call(async_session):
     org = await _org(async_session)
     number = await _number(async_session, org=org)
     call = Call(
@@ -172,15 +171,11 @@ async def test_move_refuses_a_number_on_a_live_call(async_session, how):
         to_e164="+14155550142",
         status="in_progress",
         voice_config={},
-        metadata_=(
-            {"browser_sms_number_id": str(number.id)} if how == "browser_sms" else {}
-        ),
     )
     async_session.add(call)
     await async_session.flush()
-    if how == "reserved":
-        number.reserved_call_id = call.id
-        await async_session.flush()
+    number.reserved_call_id = call.id
+    await async_session.flush()
     with pytest.raises(TrialPoolError, match="on a call now"):
         await sms_trial_pool.move(async_session, E164, apply=True)
     call.status = "completed"

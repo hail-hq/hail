@@ -33,6 +33,7 @@ from hailhq.core.agent_tools.spec import (
     ToolSpec,
 )
 from hailhq.core.handover import ON_CALL_LINE
+from hailhq.core.schemas import BROWSER
 from hailhq.core.welcome_calls import sample_step
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -47,6 +48,12 @@ _UNAVAILABLE = Refusal("I can't connect you to anyone right now.")
 _SAMPLE_PASS = (
     "Tell the caller you are passing them to {name} now and say goodbye, "
     "then end the call."
+)
+# The answer in a conversation from the browser. As a plain sentence the model
+# still says that it is connecting the caller.
+_BROWSER_ANSWER = (
+    "Nobody was called and nobody is being connected. Tell the caller this, in "
+    'the language of the conversation, and offer more help: "{spoken}"'
 )
 # Instruction to the agent when the dial ends without a connect.
 _NO_ANSWER = "{name} could not pick up. Tell the caller and offer to take a message."
@@ -172,6 +179,9 @@ def bind(metadata: dict[str, Any]) -> ToolSpec | None:
     # dialed: the agent says it passes the call, and Hail rings the person
     # next with the passed call.
     sample = sample_step(metadata) == "agent"
+    # A conversation from the browser has no phone number to ring from: the
+    # tool's answer says who a phone call would reach.
+    browser = metadata.get("transport") == BROWSER
     on_call = set() if sample else {t["label"] for t in targets if t.get("on_call")}
 
     def _entry(t: dict) -> str:
@@ -281,7 +291,8 @@ def bind(metadata: dict[str, Any]) -> ToolSpec | None:
         if not route.get("ok"):
             ringing[0] = None
             ring_over.set()
-            return Refusal(str(route.get("spoken") or SPOKEN_FALLBACK))
+            spoken = str(route.get("spoken") or SPOKEN_FALLBACK)
+            return Refusal(_BROWSER_ANSWER.format(spoken=spoken) if browser else spoken)
         notice = {
             "tool_invocation_id": invocation_id,
             "call_id": str(ctx.call_id),
@@ -341,15 +352,21 @@ def bind(metadata: dict[str, Any]) -> ToolSpec | None:
         # connecting them and that it is still here while it rings.
         return None
 
+    how = (
+        "The caller talks from the browser, so no phone rings and nobody is "
+        "connected: say nothing before you call this tool, then tell the "
+        "caller what its answer says. Never say that you are connecting them."
+        if browser
+        else "First tell the caller you are connecting them, and that you are "
+        "still here while it rings so they can say stop if they change their "
+        "mind. This tool starts the ring and returns at once; say nothing "
+        "more unless the caller speaks."
+    )
     return dataclasses.replace(
         SPEC,
         description=(
             "Connect the caller to a person on the team when they ask for a "
-            "person or when the note says so. First tell the caller you are "
-            "connecting them, and that you are still here while it rings so "
-            "they can say stop if they change their mind. This tool starts "
-            "the ring and returns at once; say nothing more unless the "
-            f"caller speaks. People: {menu}."
+            f"person or when the note says so. {how} People: {menu}."
         ),
         parameters={
             "type": "object",

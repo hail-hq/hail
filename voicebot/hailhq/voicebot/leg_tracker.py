@@ -27,7 +27,9 @@ def _now() -> datetime:
 class LegTracker:
     """``live_legs`` maps a forward leg's identity to the leg row the ring
     wrote at dial time (``hailhq.core.call_legs.open_live_leg``): that row
-    is updated at call end, not inserted again."""
+    is updated at call end, not inserted again. ``browser_person`` is the
+    identity of the person on a call from the browser: on the line like a
+    phone leg (``any_up``), but no carrier leg (``records``)."""
 
     def __init__(
         self,
@@ -35,7 +37,11 @@ class LegTracker:
         is_handover: Callable[[str], bool],
         is_forward: Callable[[str], bool] = lambda _identity: False,
         live_legs: dict[str, UUID | None] | None = None,
+        *,
+        browser_person: str | None = None,
     ) -> None:
+        self._browser_person = browser_person
+        self._browser_up = False
         self._inbound = inbound
         self._is_handover = is_handover
         self._is_forward = is_forward
@@ -44,6 +50,9 @@ class LegTracker:
 
     def seen(self, participant: rtc.Participant) -> None:
         """A SIP participant joined or its attributes changed."""
+        if self._in_browser(participant):
+            self._browser_up = True
+            return
         if participant.kind != rtc.ParticipantKind.PARTICIPANT_KIND_SIP:
             return
         attrs = participant.attributes or {}
@@ -89,14 +98,26 @@ class LegTracker:
 
     def left(self, participant: rtc.Participant, at: datetime | None = None) -> None:
         """A SIP participant left, now or at ``at`` (a leave noted earlier)."""
+        if self._in_browser(participant):
+            self._browser_up = False
+            return
         leg = self._legs.get(participant.identity)
         if leg is not None and leg["left_at"] is None:
             self.seen(participant)
             leg["left_at"] = at or _now()
 
+    def _in_browser(self, participant: rtc.Participant) -> bool:
+        return (
+            self._browser_person is not None
+            and participant.identity == self._browser_person
+        )
+
     def any_up(self) -> bool:
-        """A phone leg joined and has not left (as far as room events said)."""
-        return any(leg["left_at"] is None for leg in self._legs.values())
+        """A phone leg, or the person in the browser, joined and has not left
+        (as far as room events said)."""
+        return self._browser_up or any(
+            leg["left_at"] is None for leg in self._legs.values()
+        )
 
     def records(self) -> list[LegRecord]:
         """Every leg seen so far. A leg still in the room ends now."""

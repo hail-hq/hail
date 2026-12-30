@@ -25,7 +25,6 @@ import math
 from datetime import timedelta
 from uuid import UUID
 
-from hailhq.core.browser_voice import TRIAL_MS
 from hailhq.core.db import key_lock, org_lock
 from hailhq.core.handover import country_of
 from hailhq.core.models import Call
@@ -40,8 +39,8 @@ logger = logging.getLogger(__name__)
 
 # Trial calls per workspace, ever, and per phone across every workspace.
 CALL_TRIAL_LIMIT = 5
-# The longest a trial call lasts, the same as the browser trial.
-CALL_TRIAL_SECONDS = TRIAL_MS // 1000
+# The longest a trial call lasts.
+CALL_TRIAL_SECONDS = 300
 # Trial calls per hour, of one workspace or to one phone from any workspace,
 # that may end before their dial. They leave the trial unused, but each takes
 # a pool line and a worker, and a broken provider key can cause them at will.

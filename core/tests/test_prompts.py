@@ -355,7 +355,7 @@ def test_voice_prompt_leaves_a_message_at_a_mailbox_and_ends() -> None:
 
 
 def test_every_channel_never_claims_a_named_person() -> None:
-    """Calls (both directions), texts, emails and the browser demo all carry
+    """Calls (both directions), texts and emails all carry
     the rule, before the customer's instructions."""
     built = [
         prompts.build_voice_instructions("Ask about my account.", None),
@@ -366,8 +366,6 @@ def test_every_channel_never_claims_a_named_person() -> None:
     ]
     for text in built:
         assert text.index(prompts.ACTING_FOR) < text.index("my account.")
-    assert prompts.ACTING_FOR in prompts.BROWSER_VOICE_PREAMBLE
-    assert "{acting_for}" not in prompts.BROWSER_VOICE_PREAMBLE
     # The inbound rewrite still finds its sentences.
     assert "placing the call" not in built[1]
     assert "an AI answering for them" in built[1]
@@ -398,7 +396,7 @@ def test_prompt_text_is_pinned() -> None:
         "0bb673f2cf8668f1d9c132c83328a0074bbfe58eff055336a2ac106e0a57d991"
     )
     assert _sha(prompts.VOICE_CONFIGURATION_HELP) == (
-        "cbeaa0b784eb40820ad596462be07be7ec53a9935c249ccde5f40300c0ea6a58"
+        "92fd1000963cb86a7582adf84a9d42f416d22a08829661b7eb331bd1bfcf3a63"
     )
     # The greeting fit and its independent check.
     assert _sha(prompts.greeting_fit_instructions(True)) == (

@@ -14,10 +14,8 @@ from __future__ import annotations
 
 import logging
 from dataclasses import dataclass
-from datetime import datetime, timezone
 from uuid import UUID
 
-from hailhq.core.browser_voice import browser_sms_number
 from hailhq.core.compliance_gate import (
     SHARED_SMS_CHANNEL,
     add_suppression,
@@ -25,9 +23,7 @@ from hailhq.core.compliance_gate import (
     remove_suppression,
 )
 from hailhq.core.config import settings
-from hailhq.core.db import org_lock
 from hailhq.core.models import (
-    Call,
     PhoneNumber,
     Sms,
     SmsEvent,
@@ -40,7 +36,7 @@ from hailhq.core.telemetry_identity import tag_context
 from hailhq.core.text_agent import should_queue_reply
 from hailhq.core.threads import ACTIVE_CALL_SKIP, active_call_for_thread
 from hailhq.core.webhook_fanout import fanout_sms_event
-from sqlalchemy import func, or_, select
+from sqlalchemy import or_, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -143,56 +139,6 @@ async def active_dedicated_number(db: AsyncSession, to_e164: str) -> PhoneNumber
     return (await db.execute(stmt)).scalar_one_or_none()
 
 
-async def active_browser_sms_call(db, number, sender):
-    """Resolve only a live lease and the exact consented external phone.
-
-    Lock order matches browser sends: organization, call, then number.
-    No pool destination is ever resolved by last user or guessed ownership.
-    """
-    if number.is_pool:
-        if number.reserved_call_id is None:
-            return None
-        call = await db.get(Call, number.reserved_call_id)
-    else:
-        call = (
-            await db.execute(
-                select(Call)
-                .where(
-                    Call.transport == "browser",
-                    Call.status == "in_progress",
-                    Call.organization_id == number.organization_id,
-                    Call.metadata_["browser_sms_number_id"].astext == str(number.id),
-                    Call.metadata_["browser_contacts"]["sms"].astext == sender,
-                )
-                .limit(1)
-            )
-        ).scalar_one_or_none()
-    if call is None or call.transport != "browser":
-        return None
-    await org_lock(db, call.organization_id)
-    call = (
-        await db.execute(
-            select(Call)
-            .where(Call.id == call.id)
-            .with_for_update()
-            .execution_options(populate_existing=True)
-        )
-    ).scalar_one()
-    await db.refresh(number, with_for_update=True)
-    if (
-        call.status != "in_progress"
-        or call.metadata_.get("browser_contacts", {}).get("sms") != sender
-    ):
-        return None
-    anchor = call.answered_at or call.requested_at
-    if (
-        datetime.now(timezone.utc) - anchor
-    ).total_seconds() >= call.max_duration_seconds:
-        return None
-    held = await browser_sms_number(db, call)
-    return call if held is not None and held.id == number.id else None
-
-
 # ``suppressions.source`` of an opt-out made by STOP to a trial number.
 TRIAL_STOP_SOURCE = "trial_stop_keyword"
 # ``suppressions.source`` of the platform-wide ``shared_sms`` opt-out a STOP
@@ -276,7 +222,6 @@ async def ingest_inbound_sms(
     provider: SmsProvider | None = None,
 ) -> IngestResult:
     number = await active_dedicated_number(db, to_e164)
-    browser_call = None
     if number is None:
         number = (
             await db.execute(
@@ -294,79 +239,12 @@ async def ingest_inbound_sms(
                 )
             if number.pool_purpose == TRIAL_POOL_PURPOSE:
                 return await _trial_number_keyword(db, from_e164, body, opt_out_type)
-            browser_call = await active_browser_sms_call(db, number, from_e164)
-        if browser_call is None:
-            return IngestResult(sms_id=None, dropped_reason="unknown_number")
+        return IngestResult(sms_id=None, dropped_reason="unknown_number")
     if number.provider != carrier or "sms" not in number.capabilities:
         return IngestResult(sms_id=None, dropped_reason="wrong_carrier_or_capability")
-    if not number.is_pool:
-        browser_call = await active_browser_sms_call(db, number, from_e164)
-    organization_id = (
-        browser_call.organization_id if browser_call else number.organization_id
-    )
+    organization_id = number.organization_id
     if organization_id is None:
         return IngestResult(sms_id=None, dropped_reason="unknown_number")
-    quota_compliance = False
-    if browser_call:
-        body = body[:2000]
-        if not provider_message_sid:
-            return IngestResult(sms_id=None, dropped_reason="missing_message_id")
-        prior = (
-            await db.execute(
-                select(Sms).where(Sms.provider_message_sid == provider_message_sid)
-            )
-        ).scalar_one_or_none()
-        if prior:
-            if (
-                prior.organization_id == organization_id
-                and prior.to_number_id == number.id
-                and prior.metadata_.get("call_id") == str(browser_call.id)
-            ):
-                return IngestResult(sms_id=prior.id)
-            return IngestResult(sms_id=None, dropped_reason="wrong_message_scope")
-        incoming = (
-            select(func.count())
-            .select_from(Sms)
-            .where(Sms.organization_id == organization_id, Sms.direction == "inbound")
-        )
-        incoming = (
-            incoming.where(Sms.metadata_["browser_trial"].as_boolean().is_(True))
-            if browser_call.metadata_.get("browser_trial")
-            else incoming.where(Sms.metadata_["call_id"].astext == str(browser_call.id))
-        )
-        if (await db.execute(incoming)).scalar_one() >= 3:
-            action = _opt_out_action(body, opt_out_type)
-            if action == "START" and not await is_suppressed(
-                db, organization_id, from_e164, "sms"
-            ):
-                action = None
-            if (
-                action is not None
-                and provider is not None
-                and settings.hail_sms_compliance_replies_enabled
-            ):
-                # Store control messages outside the inbox quota so their SID
-                # dedupes webhook retries and each configured acknowledgement
-                # runs once. They never reopen ordinary message capacity.
-                quota_compliance = True
-            else:
-                if action == "STOP":
-                    await add_suppression(
-                        db,
-                        organization_id=organization_id,
-                        recipient=from_e164,
-                        channel="sms",
-                        reason="recipient replied STOP",
-                        source="stop_keyword",
-                    )
-                elif action == "START":
-                    await remove_suppression(
-                        db,
-                        organization_id=organization_id,
-                        recipient=from_e164,
-                        channel="sms",
-                    )
-                return IngestResult(sms_id=None, dropped_reason="browser_inbound_limit")
     # A missing/blank MessageSid must be stored as NULL, not "": the column
     # is UNIQUE-but-nullable, so NULLs coexist while two blank strings would
     # collide and the second genuine message would be swallowed as a "dup".
@@ -395,15 +273,7 @@ async def ingest_inbound_sms(
         body=body,
         provider=carrier,
         provider_message_sid=sid,
-        metadata_=(
-            {
-                "call_id": str(browser_call.id),
-                "browser_trial": bool(browser_call.metadata_.get("browser_trial")),
-                **({"browser_compliance": True} if quota_compliance else {}),
-            }
-            if browser_call
-            else {}
-        ),
+        metadata_={},
     )
     try:
         async with db.begin_nested():
@@ -470,8 +340,8 @@ async def ingest_inbound_sms(
     # opt-in from an opted-out sender are Hail's to answer, never the agent's.
     # The row belongs to the number's text agent (live or not): that is what
     # puts it in the agent's thread.
-    sms.agent_id = browser_call.agent_id if browser_call else number.sms_agent_id
-    if not browser_call and action is None and await should_queue_reply(db, number):
+    sms.agent_id = number.sms_agent_id
+    if action is None and await should_queue_reply(db, number):
         if await active_call_for_thread(
             db, organization_id, number.sms_agent_id, from_e164
         ):

@@ -48,7 +48,7 @@ from hailhq.core.email_sender import from_address_for
 from hailhq.core.handover import caller_extension
 from hailhq.core.models import Agent, Call, Email
 from hailhq.core.providers.email import EmailProvider
-from hailhq.core.schemas import TERMINAL_CALL_STATUSES
+from hailhq.core.schemas import BROWSER, TERMINAL_CALL_STATUSES
 from hailhq.core.threads import is_e164
 from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy import and_, func, or_, select
@@ -157,7 +157,6 @@ async def call_summary_email(
     if (
         call is None
         or call.agent_id is None
-        or call.transport != "phone"
         or call.status not in TERMINAL_CALL_STATUSES
     ):
         return CallSummaryEmailResponse(results={})
@@ -183,11 +182,12 @@ async def call_summary_email(
     # expires the loaded rows.
     inbound = call.direction == "inbound"
     pbx = call.provider == PBX
+    browser = call.transport == BROWSER
     other = _number(call.from_e164 if inbound else call.to_e164, pbx)
     hail_number = call.to_e164 if inbound else call.from_e164
     known = await find_by_phone(db, org, other) if other else None
     turns = await call_transcript(db, call.id)
-    subject = summary_email_subject(agent.name, other)
+    subject = summary_email_subject(agent.name, other, browser=browser)
     text = summary_email_body(
         call_id=call.id,
         inbound=inbound,
@@ -198,6 +198,7 @@ async def call_summary_email(
         duration_seconds=call_duration_seconds(call),
         summary=body.summary,
         turns=turns,
+        browser=browser,
     )
     # Plain values: a rollback below expires the loaded rows.
     call_id = call.id

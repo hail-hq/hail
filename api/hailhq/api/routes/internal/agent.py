@@ -41,17 +41,11 @@ from hailhq.api.agent_email_context import (
     source_files,
 )
 from hailhq.api.audit import write_audit_log
-from hailhq.api.browser_messaging import (
-    email_provider_ready,
-    sms_sender,
-    verified_email,
-)
 from hailhq.api.funds import call_sends_need_funds
 from hailhq.api.numbers import resolve_sms_number, sms_reach_refusal
 from hailhq.api.routes.email_domains import get_email_provider, verified_senders
 from hailhq.api.routes.emails import (
     deliver_email,
-    resolve_hail_mail_sender,
     resolve_sender,
 )
 from hailhq.api.routes.internal.auth import verify_internal_request
@@ -71,7 +65,6 @@ from hailhq.core.agent_tools.send_email import (
 from hailhq.core.agent_tools.send_sms import MAX_BODY_CHARS as SMS_MAX_BODY_CHARS
 from hailhq.core.agent_tools.transfer_call import MAX_REASON_CHARS
 from hailhq.core.billing import CALL_META_BILLED, has_funds
-from hailhq.core.browser_voice import reserve_browser_preview
 from hailhq.core.call_allowance import (
     dial_cap,
 )
@@ -88,7 +81,7 @@ from hailhq.core.compliance_gate import (
 )
 from hailhq.core.config import settings
 from hailhq.core.contact_ids import normalize_contact_id, parse_contact_id
-from hailhq.core.db import get_session, key_lock, org_lock
+from hailhq.core.db import get_session, key_lock
 from hailhq.core.directory import (
     entry_email,
     find_by_phone,
@@ -125,7 +118,6 @@ from hailhq.core.email_agent import (
 from hailhq.core.email_agent import (
     thread_lock_key as email_thread_lock_key,
 )
-from hailhq.core.email_attachment_limits import MAX_EMAIL_ATTACHMENT_BYTES
 from hailhq.core.email_sender import from_address_for
 from hailhq.core.forward_targets import normalize_address
 from hailhq.core.handover import (
@@ -167,7 +159,14 @@ from hailhq.core.plans import PlanUse
 from hailhq.core.provider_config import load_org_provider_configs
 from hailhq.core.providers.email import EmailProvider
 from hailhq.core.providers.email.ses import SES_NOT_ACCEPTED_FAILURES
-from hailhq.core.schemas import CALL_TRIAL_META, EMAIL_ADDR, HELP_DESK_EMAIL_META
+from hailhq.core.schemas import (
+    BROWSER,
+    BROWSER_CONTACTS_META,
+    CALL_TRIAL_META,
+    EMAIL_ADDR,
+    HELP_DESK_EMAIL_META,
+    is_free_talk,
+)
 from hailhq.core.secret_cipher import SecretKeyMissing
 from hailhq.core.sms_reach import destination_label, number_can_text
 from hailhq.core.sms_registration_gate import us_registration_block
@@ -221,8 +220,7 @@ _SPOKEN_CALL_UNAVAILABLE = "This call can no longer send messages."
 _SPOKEN_NOT_ALLOWED = "I'm not able to send that message."
 _SPOKEN_SMS_SENT = "Text message sent to the number on this call."
 _SPOKEN_SMS_SENT_REPLIES = (
-    "Text message sent to the number on this call. When they reply to it,"
-    " you answer."
+    "Text message sent to the number on this call. When they reply to it, you answer."
 )
 _SPOKEN_SMS_FAILED = "I couldn't send the text message."
 # A failed text to the person on a call, whatever the cause: a carrier
@@ -350,9 +348,6 @@ async def _load_call_for_update(db: AsyncSession, call_id: UUID) -> Call | None:
     # in the caller, not a liveness denial that would misreport a send that
     # actually succeeded (or is still in flight). None only means the call
     # row itself doesn't exist.
-    candidate = await db.get(Call, call_id)
-    if candidate is not None and candidate.transport == "browser":
-        await org_lock(db, candidate.organization_id)
     return (
         await db.execute(
             select(Call)
@@ -386,10 +381,17 @@ async def _trial_may_send(db: AsyncSession, org: UUID, to: str) -> bool:
     )
 
 
+def _browser_contacts(call: Call) -> dict[str, str]:
+    """The confirmed email and phone of the person on a call from the
+    browser, read from the database when the call started."""
+    return (call.metadata_ or {}).get(BROWSER_CONTACTS_META) or {}
+
+
 def _other_party(call: Call) -> str | None:
-    """The person on the line: the caller on inbound, the callee on outbound."""
-    if call.transport == "browser":
-        return call.metadata_.get("browser_contacts", {}).get("sms")
+    """The phone of the person on the line: the caller on inbound, the callee
+    on outbound, their own confirmed one on a call from the browser."""
+    if call.transport == BROWSER:
+        return _browser_contacts(call).get("sms")
     return call.from_e164 if call.direction == "inbound" else call.to_e164
 
 
@@ -414,25 +416,6 @@ async def _prior_send(
             )
         )
     ).scalar_one_or_none()
-
-
-async def _record_browser_outcome(db, call_id, invocation_id, message):
-    # Delivery commits before this lock. Preserve any simultaneous finalize
-    # or another tool's metadata when recording the external submission.
-    call = await _load_call_for_update(db, call_id)
-    if call is None or call.transport != "browser":
-        return
-    meta = dict(call.metadata_)
-    meta["browser_actions"] = [
-        (
-            {**action, "status": message.status, "message_id": str(message.id)}
-            if action.get("tool_invocation_id") == str(invocation_id)
-            else action
-        )
-        for action in meta.get("browser_actions", [])
-    ]
-    call.metadata_ = meta
-    await db.commit()
 
 
 def _ambiguous_recipient(name: str) -> AgentSendResponse:
@@ -496,8 +479,7 @@ _SPOKEN_ASK_ADDRESS = (
     ' again with recipient_name "me" and email_address.'
 )
 _SPOKEN_WRITE_FIRST = (
-    " Or give them {address} to write to: their email reaches you, and you"
-    " answer it."
+    " Or give them {address} to write to: their email reaches you, and you answer it."
 )
 # After the ask: the address to write to is the fallback, not a choice
 # offered first (a model offered it instead of asking, and told the caller
@@ -519,8 +501,7 @@ _SPOKEN_ADDRESS_ON_FILE = (
     ' call. Send it there: recipient_name "me", without email_address.'
 )
 _SPOKEN_ADDRESS_ONLY_SELF = (
-    'Not sent: email_address is only for recipient_name "me", the person on'
-    " this call."
+    'Not sent: email_address is only for recipient_name "me", the person on this call.'
 )
 _SPOKEN_ADDRESS_INVALID = (
     "Not sent: that is not a complete email address. Ask them to spell it again."
@@ -626,10 +607,7 @@ async def _email_refusal(
     # Counted under the call row lock (_load_call_for_update) and before the
     # commit that writes the new row, so concurrent sends on one call cannot
     # both take the last slot.
-    if (
-        call.transport != "browser"
-        and await emails_sent_on_call(db, org, call.id) >= MAX_CALL_EMAILS
-    ):
+    if await emails_sent_on_call(db, org, call.id) >= MAX_CALL_EMAILS:
         return _SPOKEN_CALL_EMAIL_LIMIT, {"reason": "call_email_limit"}
     gate = await check_email_allowed(db, org, [])
     if not gate.allowed:
@@ -668,7 +646,7 @@ async def _keep_help_desk_email(
     if not is_self_recipient(recipient_name, on_call=True):
         return None
     call = await db.get(Call, call_id)
-    if call is None or call.transport == "browser" or call.status != "in_progress":
+    if call is None or call.transport == BROWSER or call.status != "in_progress":
         return None
     meta = call.metadata_ if isinstance(call.metadata_, dict) else {}
     kept = meta.get(HELP_DESK_EMAIL_META)
@@ -810,7 +788,7 @@ async def _sms_sent_line(db: AsyncSession, call: Call, sent: Sms) -> str:
     """What a replayed in-call text says: like ``_send_sms_to``'s first
     answer, it promises the agent answers the reply when the sending number
     routes texts to the call's agent."""
-    if call.transport == "browser" or call.agent_id is None:
+    if call.agent_id is None:
         return _SPOKEN_SMS_SENT
     number = (
         await db.get(PhoneNumber, sent.from_number_id) if sent.from_number_id else None
@@ -998,9 +976,18 @@ async def _call_recipient(
     org = call.organization_id
     phone = _other_party(call)
     caller = await find_by_phone(db, org, phone) if phone else None
-    own = await entry_email(db, org, phone, caller) if phone else None
+    if call.transport == BROWSER:
+        # The signed-in person: their account's confirmed address.
+        own = _browser_contacts(call).get("email")
+        if is_free_talk(call.transport, call.metadata_) and not (
+            own and is_self_recipient(name, on_call=True)
+        ):
+            return AgentSendResponse(ok=False, spoken=_SPOKEN_FREE_TALK_EMAIL)
+    else:
+        own = await entry_email(db, org, phone, caller) if phone else None
     if is_self_recipient(name, on_call=True):
-        if not own and phone:
+        # A conversation from the browser looks up no help desk by phone.
+        if not own and phone and call.transport != BROWSER:
             kept = _help_desk_email(call, found, spoken)
             if kept is False:
                 # Not "no address": the help desk may hold one that a
@@ -1308,6 +1295,7 @@ async def _send_email_to(
     reply_domain: EmailDomain | None = None,
     attachment_rows: list[EmailAttachment] | None = None,
     sent_spoken: str = _SPOKEN_EMAIL_SENT,
+    billable: bool = True,
 ) -> AgentSendResponse:
     """Gate, cap, pick the sender, write the row, audit, and deliver one
     email to a member or saved contact the caller resolved by name."""
@@ -1387,6 +1375,7 @@ async def _send_email_to(
         email_provider,
         email,
         at_most_once=True,
+        billable=billable,
         **({"attachment_rows": attachment_rows} if attachment_rows else {}),
     )
     if err is not None:
@@ -1415,6 +1404,10 @@ async def _shared_denial(
     proceed. The audit reason distinguishes which gate fired; the spoken
     text stays vague for the callee.
     """
+    if use == "email" and is_free_talk(call.transport, call.metadata_):
+        # Only to the person's own confirmed address, and at most
+        # MAX_CALL_EMAILS (_call_recipient, _email_refusal).
+        return None
     if call_sends_need_funds(call) and not await has_funds(
         db, call.organization_id, use, country=country_of(to) if to else None
     ):
@@ -1422,9 +1415,14 @@ async def _shared_denial(
     return None
 
 
-def _browser_text_too_long(call: Call, text: str) -> bool:
-    """A browser test text holds at most 70 characters; emoji count twice."""
-    return call.transport == "browser" and len(text.encode("utf-16-le")) // 2 > 70
+_SPOKEN_NO_OWN_PHONE = (
+    "There is no confirmed phone for the person you are talking to, so"
+    " nothing was sent. On a phone call, the text goes to the caller."
+)
+_SPOKEN_FREE_TALK_EMAIL = (
+    "In a free test, email goes only to the confirmed address of the person"
+    ' you are talking to (recipient "me"). Nothing was sent.'
+)
 
 
 @router.post("/send-sms", response_model=AgentSendResponse)
@@ -1444,8 +1442,7 @@ async def agent_send_sms(
         else None
     )
     if to and (
-        _browser_text_too_long(live, body.body)
-        or await _prior_send(db, Sms, live.organization_id, body.tool_invocation_id)
+        await _prior_send(db, Sms, live.organization_id, body.tool_invocation_id)
         or (
             await _shared_denial(db, live, "text", to)
             and not await _trial_may_send(db, live.organization_id, to)
@@ -1487,18 +1484,9 @@ async def agent_send_sms(
     if call.status != "in_progress":
         return AgentSendResponse(ok=False, spoken=_SPOKEN_CALL_UNAVAILABLE)
 
-    if _browser_text_too_long(call, body.body):
-        return AgentSendResponse(
-            ok=False,
-            spoken="Keep test texts to 70 characters. Emoji count twice. Nothing was sent.",
-        )
-
     counterpart = _other_party(call)
-    if call.transport == "browser" and not counterpart:
-        return AgentSendResponse(
-            ok=False,
-            spoken="Enter your mobile number and agree to receive test texts before starting a new conversation.",
-        )
+    if call.transport == BROWSER and not counterpart:
+        return AgentSendResponse(ok=False, spoken=_SPOKEN_NO_OWN_PHONE)
 
     # Trial texts are free: without funds the send goes on only to the
     # verified trial phone, and stops below when its own number would send.
@@ -1513,190 +1501,23 @@ async def agent_send_sms(
         if call.direction == "inbound" and call.to_number_id is not None
         else None
     )
-    if call.transport != "browser":
-        return await _send_sms_to(
-            db,
-            org,
-            recipient=counterpart,  # the person on the line — never a parameter
-            body=body.body,
-            meta=_meta(body),
-            agent_id=call.agent_id,
-            dialed=dialed,
-            consent_source="voice_call",
-            route_source="in-call send_sms",
-            route_ref={"call_id": str(call.id)},
-            sent=_SPOKEN_SMS_SENT,
-            screened=screened,
-            sent_replies=_SPOKEN_SMS_SENT_REPLIES,
-            failed=_SPOKEN_SMS_UNDELIVERED,
-            unfunded=unfunded,
-        )
-
-    checks, denial = await _gate_agent_text(db, org, counterpart, _meta(body), screened)
-    if denial is not None:
-        return denial
-
-    from_number = await sms_sender(db, org, counterpart, call=call)
-    block = (
-        await us_registration_block(db, org, from_number, counterpart)
-        if from_number is not None
-        else None
-    )
-    if unfunded and from_number is not None and block is None:
-        return await _deny_unfunded(org, _meta(body))
-    # The hail.so demo keeps its own senders. Other conversations may send a
-    # trial text, claimed after the reservation below.
-    use_trial = (from_number is None or block is not None) and not call.metadata_.get(
-        "browser_trial"
-    )
-    if from_number is None and not use_trial:
-        return AgentSendResponse(
-            ok=False, spoken=await _no_sender_spoken(db, org, counterpart)
-        )
-    if block is not None and not use_trial:
-        return await _deny(
-            org,
-            action="agent.sms.blocked",
-            resource_type="sms",
-            spoken=_SPOKEN_NOT_ALLOWED,
-            payload={**_meta(body), "reason": block},
-        )
-
-    auto_bound = (
-        from_number is not None
-        and db.info.pop("auto_bound_sms_number_id", None) == from_number.id
-    )
-
-    if call.transport == "browser" and not await reserve_browser_preview(
+    return await _send_sms_to(
         db,
-        call.id,
-        {
-            "channel": "sms",
-            "recipient": counterpart,
-            "body": body.body,
-            "preview": False,
-            "tool_invocation_id": str(body.tool_invocation_id),
-            "status": "queued",
-        },
-    ):
-        return AgentSendResponse(
-            ok=False,
-            spoken="Your three test texts are used, or the conversation has ended. Nothing was sent.",
-        )
-
-    own_number = from_number
-    sms_body = body.body
-    segments = 1
-    trial_meta = {}
-    if use_trial:
-        # The reservation took the same workspace lock and only flushed, so
-        # the lock holds until the insert below commits. A refused claim
-        # keeps today's answer and is not rolled back: nothing commits on
-        # that path, so the flushed reservation is dropped with it.
-        try:
-            trial = await claim_trial_send(
-                db, org, to=counterpart, body=body.body, limit=SMS_MAX_BODY_CHARS
-            )
-        except TrialBodyTooLong as exc:
-            return AgentSendResponse(
-                ok=False, spoken=_SPOKEN_TRIAL_TOO_LONG_FMT.format(n=exc.max_chars)
-            )
-        if trial is None:
-            if from_number is None:
-                return AgentSendResponse(
-                    ok=False, spoken=await _no_sender_spoken(db, org, counterpart)
-                )
-            return await _deny(
-                org,
-                action="agent.sms.blocked",
-                resource_type="sms",
-                spoken=_SPOKEN_NOT_ALLOWED,
-                payload={**_meta(body), "reason": block},
-            )
-        from_number = trial.number
-        sms_body = trial.body
-        segments = trial.segments
-        trial_meta = trial.metadata
-
-    sms = Sms(
-        organization_id=org,
-        provider=from_number.provider,
-        from_number_id=from_number.id,
-        from_e164=from_number.e164,
-        to_e164=counterpart,  # the person on the line — never a parameter
+        org,
+        recipient=counterpart,  # the person on the line — never a parameter
+        body=body.body,
+        meta=_meta(body),
         agent_id=call.agent_id,
-        direction="outbound",
-        status="queued",
-        body=sms_body,
-        segment_count=segments,
-        metadata_={
-            **_meta(body),
-            **(
-                {"browser_trial": True}
-                if call.transport == "browser" and call.metadata_.get("browser_trial")
-                else {}
-            ),
-            **trial_meta,
-        },
+        dialed=dialed,
+        consent_source="voice_call",
+        route_source="in-call send_sms",
+        route_ref={"call_id": str(call.id)},
+        sent=_SPOKEN_SMS_SENT,
+        screened=screened,
+        sent_replies=_SPOKEN_SMS_SENT_REPLIES,
+        failed=_SPOKEN_SMS_UNDELIVERED,
+        unfunded=unfunded,
     )
-    db.add(sms)
-    await db.commit()
-
-    if auto_bound:
-        await write_audit_log(
-            organization_id=org,
-            api_key_id=None,
-            action="number.route",
-            resource_type="phone_number",
-            resource_id=own_number.id,
-            payload={
-                "e164": own_number.e164,
-                "sms_agent_id": str(call.agent_id),
-                "automatic": True,
-                "source": "in-call send_sms",
-                "call_id": str(call.id),
-            },
-            actor_kind="system",
-        )
-
-    await write_audit_log(
-        organization_id=org,
-        api_key_id=None,
-        action="agent.sms.send",
-        resource_type="sms",
-        resource_id=sms.id,
-        payload={
-            **_meta(body),
-            "to": sms.to_e164,
-            "consent_source": "voice_call",
-            "message_type": "transactional",
-            "compliance": checks,
-        },
-        actor_kind="system",
-    )
-
-    err = await deliver_sms(
-        db,
-        sms,
-        **(
-            {"billable": False}
-            if call.transport == "browser" and call.metadata_.get("browser_trial")
-            else {}
-        ),
-    )
-    await _record_browser_outcome(db, call.id, body.tool_invocation_id, sms)
-    if err is not None:
-        await write_audit_log(
-            organization_id=org,
-            api_key_id=None,
-            action="agent.sms.send_failed",
-            resource_type="sms",
-            resource_id=sms.id,
-            payload={**_meta(body), "end_reason": err},
-            actor_kind="system",
-        )
-        return AgentSendResponse(ok=False, spoken=_SPOKEN_SMS_UNDELIVERED)
-    return AgentSendResponse(ok=True, spoken=_SPOKEN_SMS_SENT)
 
 
 class AgentReplySmsRequest(BaseModel):
@@ -2546,261 +2367,87 @@ async def agent_send_email(
             payload={**_meta(body), **payload},
         )
 
-    if call.transport != "browser":
-        resolved = await _call_recipient(
-            db, call, body.recipient_name, _meta(body), body.email_address, found
-        )
-        if isinstance(resolved, AgentSendResponse):
-            return resolved
-        recipient, source = resolved
-        subject, body_text = body.subject, body.body_text
-        meta: dict[str, Any] = _meta(body)
-        reply_domain = None
-        sent_spoken = _SPOKEN_EMAIL_SENT
-        if source != "name":
-            # The caller's own address, which caller ID found (and can be
-            # faked) or the caller said: fixed words in the subject, first
-            # line and footer say why it came.
+    resolved = await _call_recipient(
+        db, call, body.recipient_name, _meta(body), body.email_address, found
+    )
+    if isinstance(resolved, AgentSendResponse):
+        return resolved
+    recipient, source = resolved
+    subject, body_text = body.subject, body.body_text
+    meta: dict[str, Any] = _meta(body)
+    reply_domain = None
+    sent_spoken = _SPOKEN_EMAIL_SENT
+    if source != "name":
+        # The caller's own address, which caller ID found (and can be
+        # faked) or the caller said: fixed words in the subject, first
+        # line and footer say why it came. Only the confirmed address of a
+        # person signed in to the browser needs none; one they say does.
+        talk = call.transport == BROWSER
+        if source == "spoken" or not talk:
             org_name = await _organization_name(db, org)
             language = await _call_language(db, call)
-            subject = caller_email_subject(subject, org_name, language)
+            subject = caller_email_subject(subject, org_name, language, talk=talk)
             body_text = caller_email_body(
-                body_text, org_name, language, spoken=source == "spoken"
+                body_text, org_name, language, spoken=source == "spoken", talk=talk
             )
-            # Sent from the address routed to this agent, so the caller's
-            # reply comes back to it.
-            reply_domain = await _routed_reply_domain(db, call)
-            if reply_domain is not None:
-                # Only replies to the caller's own follow-up pass "members",
-                # and only mail from the agent's address reaches the agent.
-                meta[FOLLOW_UP_KEY] = FOLLOW_UP_ROOT
-                # A custom domain sends from noreply@: promise nothing there.
-                if reply_domain.kind == "hail_mail":
-                    sent_spoken = _SPOKEN_EMAIL_SENT_REPLIES
-            if source == "spoken":
-                meta[SPOKEN_ADDRESS_KEY] = spoken_address_key(recipient)
-        parent = None
-        files = []
-        if body.reply_to_email_id or body.attachment_ids:
-            try:
-                scope, parent, files = await source_files(
-                    db, call, body.reply_to_email_id, body.attachment_ids
-                )
-            except ValueError:
-                return AgentSendResponse(
-                    ok=False,
-                    spoken="Those files are not available in this conversation.",
-                )
-            if recipient.casefold() != scope.peer.casefold():
-                return AgentSendResponse(
-                    ok=False,
-                    spoken="Original files can only return to the person in this conversation.",
-                )
-            meta = {
-                **meta,
-                "source_attachment_ids": [str(row.id) for row in files],
-                "attachment_reply_to_email_id": str(parent.id),
-            }
-        return await _send_email_to(
-            db,
-            email_provider,
-            org,
-            recipient=recipient,
-            subject=subject,
-            body_text=body_text,
-            meta=meta,
-            agent_id=None,
-            consent_source="voice_call",
-            reply_parent=parent,
-            reply_domain=reply_domain,
-            attachment_rows=files,
-            sent_spoken=sent_spoken,
-        )
-
-    if call.transport == "browser":
-        if body.email_address:
-            return AgentSendResponse(
-                ok=False,
-                spoken="Test calls email only your verified account email."
-                " Send again without email_address.",
-            )
-        if not await email_provider_ready():
-            return AgentSendResponse(
-                ok=False, spoken="Email sending is not configured for this test."
-            )
-        recipient = await verified_email(
-            db, org, call.metadata_.get("browser_contacts", {}).get("email")
-        )
-        if not recipient:
-            return AgentSendResponse(
-                ok=False, spoken="Verify your account email before testing email."
-            )
-
-    gate = await check_email_allowed(db, org, [recipient])
-    if not gate.allowed:
-        return await _deny(
-            org,
-            action="agent.email.blocked",
-            resource_type="email",
-            spoken=_SPOKEN_NOT_ALLOWED,
-            payload={**_meta(body), "reason": gate.reason, "checks": gate.checks},
-        )
-
-    # Same agent-caps gate as the public /emails route — one normalized
-    # recipient for voicebot sends (no cc/bcc fan-out on this path).
-    cap_denial = await check_agent_send_allowed(
-        db, org, "email", [normalize_recipient(recipient)]
-    )
-    if cap_denial is not None:
-        return await _deny(
-            org,
-            action="agent.email.blocked",
-            resource_type="email",
-            spoken=_SPOKEN_NOT_ALLOWED,
-            payload={
-                **_meta(body),
-                "reason": "agent_caps",
-                "detail": cap_denial.reason,
-            },
-        )
-
-    try:
-        # A voice agent cannot name a sending domain mid-call. With several
-        # verified custom domains this path takes the oldest, where POST
-        # /emails returns 422 and the caller chooses. A verified custom domain
-        # still wins over the hail-mail address, as it does on POST /emails.
-        sd = (
-            await resolve_hail_mail_sender(db, org)
-            if call.transport == "browser"
-            else await resolve_sender(db, org, None, allow_ambiguous=True)
-        )
-    except HTTPException:
-        return AgentSendResponse(ok=False, spoken=_SPOKEN_EMAIL_UNCONFIGURED)
-
-    if call.transport == "browser" and sd.domain != call.metadata_.get(
-        "browser_capabilities", {}
-    ).get("inboxAddress"):
-        return AgentSendResponse(
-            ok=False,
-            spoken="Your workspace email changed. Start a new conversation before sending.",
-        )
-
+        # Sent from the address routed to this agent, so the caller's
+        # reply comes back to it.
+        reply_domain = await _routed_reply_domain(db, call)
+        if reply_domain is not None:
+            # Only replies to the caller's own follow-up pass "members",
+            # and only mail from the agent's address reaches the agent.
+            meta[FOLLOW_UP_KEY] = FOLLOW_UP_ROOT
+            # A custom domain sends from noreply@: promise nothing there.
+            if reply_domain.kind == "hail_mail":
+                sent_spoken = _SPOKEN_EMAIL_SENT_REPLIES
+        if source == "spoken":
+            meta[SPOKEN_ADDRESS_KEY] = spoken_address_key(recipient)
     parent = None
-    source_attachments = []
+    files = []
     if body.reply_to_email_id or body.attachment_ids:
         try:
-            scope, parent, source_attachments = await source_files(
+            scope, parent, files = await source_files(
                 db, call, body.reply_to_email_id, body.attachment_ids
             )
-            if recipient.lower() != scope.peer.lower():
-                raise ValueError("Files can only return to this conversation's person")
-
-            if (
-                sum(a.size_bytes for a in source_attachments)
-                + len(body.body_text.encode())
-                > MAX_EMAIL_ATTACHMENT_BYTES
-            ):
-                raise ValueError("Files too large")
         except ValueError:
             return AgentSendResponse(
                 ok=False,
-                spoken="Those files or that email are not available in this conversation. Nothing was sent.",
+                spoken="Those files are not available in this conversation.",
             )
-
-    if call.transport == "browser" and not await reserve_browser_preview(
-        db,
-        call.id,
-        {
-            "channel": "email",
-            "recipient": recipient,
-            "body": body.body_text,
-            "subject": body.subject,
-            "preview": False,
-            "tool_invocation_id": str(body.tool_invocation_id),
-            "status": "queued",
-        },
-    ):
-        return AgentSendResponse(
-            ok=False,
-            spoken="Your three test emails are used, or the conversation has ended. Nothing was sent.",
-        )
-
-    email = Email(
-        organization_id=org,
-        email_domain_id=sd.id,
-        from_address=from_address_for(sd, None),
-        to_addresses=[recipient],
-        subject=body.subject,
-        body_text=body.body_text,
-        status="queued",
-        provider="ses",
-        metadata_={
-            **_meta(body),
-            **(
-                {"browser_trial": True}
-                if call.transport == "browser" and call.metadata_.get("browser_trial")
-                else {}
-            ),
-        },
-    )
-    if parent is not None:
-        email.subject = reply_subject(parent.subject or body.subject)
-        email.in_reply_to, email.references_ids = reply_references(parent)
-    email.metadata_ = {
-        **email.metadata_,
-        "source_attachment_ids": [str(a.id) for a in source_attachments],
-        "attachment_reply_to_email_id": str(parent.id) if parent else None,
-    }
-    db.add(email)
-    await db.commit()
-    await db.refresh(email)
-
-    await write_audit_log(
-        organization_id=org,
-        api_key_id=None,
-        action="agent.email.send",
-        resource_type="email",
-        resource_id=email.id,
-        payload={
-            **_meta(body),
-            "to": email.to_addresses,
-            "subject": email.subject,
-            "consent_source": "voice_call",
-            "message_type": "transactional",
-            "compliance": gate.checks,
-        },
-        actor_kind="system",
-    )
-
-    err = await deliver_email(
+        if recipient.casefold() != scope.peer.casefold():
+            return AgentSendResponse(
+                ok=False,
+                spoken="Original files can only return to the person in this conversation.",
+            )
+        meta = {
+            **meta,
+            "source_attachment_ids": [str(row.id) for row in files],
+            "attachment_reply_to_email_id": str(parent.id),
+        }
+    return await _send_email_to(
         db,
         email_provider,
-        email,
-        at_most_once=True,
-        **({"attachment_rows": source_attachments} if source_attachments else {}),
-        **(
-            {"billable": False}
-            if call.transport == "browser" and call.metadata_.get("browser_trial")
-            else {}
-        ),
+        org,
+        recipient=recipient,
+        subject=subject,
+        body_text=body_text,
+        meta=meta,
+        agent_id=None,
+        consent_source="voice_call",
+        reply_parent=parent,
+        reply_domain=reply_domain,
+        attachment_rows=files,
+        sent_spoken=sent_spoken,
+        billable=not is_free_talk(call.transport, call.metadata_),
     )
-    await _record_browser_outcome(db, body.call_id, body.tool_invocation_id, email)
-    if err is not None:
-        await write_audit_log(
-            organization_id=org,
-            api_key_id=None,
-            action="agent.email.send_failed",
-            resource_type="email",
-            resource_id=email.id,
-            payload={**_meta(body), "end_reason": err},
-            actor_kind="system",
-        )
-        return AgentSendResponse(ok=False, spoken=_SPOKEN_EMAIL_FAILED)
-    return AgentSendResponse(ok=True, spoken=_SPOKEN_EMAIL_SENT)
 
 
 _SPOKEN_HANDOVER_UNAVAILABLE = "I can't connect you to that person right now."
 _SPOKEN_HANDOVER_DONE = "You are already connected."
+_SPOKEN_HANDOVER_BROWSER = (
+    "You are talking from the browser, so no phone rings. On a phone call,"
+    " {name} would be called now."
+)
 # A caller ID a connected phone system passes on to the handover.
 _PBX_CALLER_ID = PBX_CALLER_ID
 
@@ -2977,6 +2624,19 @@ async def agent_handover(
         # A free trial call goes out from a Hail pool number, which reaches
         # only the workspace's own proved phone, never a contact.
         return await _deny_handover(call, body, "trial_call")
+    if call.transport == BROWSER:
+        # No phone number to ring from. The person hears who it would reach.
+        contact = await _linked_person(db, call, body.contact_id, body.flow_targets)
+        return await _deny_handover(
+            call,
+            body,
+            "browser_call",
+            spoken=(
+                _SPOKEN_HANDOVER_BROWSER.format(name=contact.name)
+                if contact is not None
+                else _SPOKEN_HANDOVER_UNAVAILABLE
+            ),
+        )
     if call.metadata_.get(CALL_META_BILLED) and not await has_funds(
         db, call.organization_id, "call"
     ):
@@ -3090,6 +2750,8 @@ async def _notice_start(
     if call.metadata_.get(CALL_TRIAL_META):
         # A trial call hands over to no one (agent_handover).
         return "skipped:trial_call"
+    if call.transport == BROWSER:  # nor does one from the browser
+        return "skipped:browser_call"
     contact = await _linked_person(db, call, body.contact_id, body.flow_targets)
     if contact is None:
         return "skipped:no_contact"

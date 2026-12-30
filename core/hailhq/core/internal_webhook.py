@@ -58,6 +58,13 @@ def _get_session() -> aiohttp.ClientSession:
     return _session
 
 
+async def finish_pending() -> None:
+    """Wait for the fire-and-forget requests still on their way. A process
+    about to exit calls this, or they are lost with it."""
+    if _pending_tasks:
+        await asyncio.wait(set(_pending_tasks), timeout=_TIMEOUT_SECONDS)
+
+
 async def aclose() -> None:
     """Drain in-flight notifier tasks, then close the module-level session.
 
@@ -69,8 +76,7 @@ async def aclose() -> None:
     create a fresh one that nothing ever closes.
     """
     global _session
-    if _pending_tasks:
-        await asyncio.wait(set(_pending_tasks), timeout=_TIMEOUT_SECONDS)
+    await finish_pending()
     if _session is not None and not _session.closed:
         await _session.close()
     _session = None
