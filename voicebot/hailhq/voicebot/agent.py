@@ -4997,7 +4997,10 @@ async def _run_call(
         )
         return
 
-    if not await other_agent_gone(ctx.room):
+    # Only a phone call goes on where it stopped. A conversation from the
+    # browser starts again, and the person leaves a silent room before this
+    # wait is over.
+    if metadata.get("transport") != BROWSER and not await other_agent_gone(ctx.room):
         logger.error(
             "call_id=%s another agent runs this call; leaving",
             metadata.get("call_id"),

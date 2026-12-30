@@ -265,6 +265,20 @@ async def test_the_agent_waits_for_the_person_to_join(async_session, run):
     assert session.say_calls
 
 
+async def test_a_dead_agent_still_listed_is_not_waited_for(
+    async_session, run, monkeypatch
+):
+    """Its worker died: the conversation starts again at once."""
+    wait = AsyncMock(side_effect=AssertionError("waited"))
+    monkeypatch.setattr(agent_mod, "other_agent_gone", wait)
+    call = await _call(async_session)
+    ctx, session = run(call)
+    ctx.room.join(browser_identity(call.id))
+    ctx.room.join("agent-dead").kind = rtc.ParticipantKind.PARTICIPANT_KIND_AGENT
+    await agent_mod.entrypoint(ctx)
+    assert any("How can I help?" in said for said in session.say_calls)
+
+
 async def test_nobody_joins(async_session, run, monkeypatch):
     monkeypatch.setattr(agent_mod, "BROWSER_JOIN_SECONDS", 0.01)
     call = await _call(async_session)
