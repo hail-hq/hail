@@ -259,17 +259,31 @@ def _docx(raw: bytes | str, budget: _Budget):
 
 
 def _docx_body(xml: bytes):
-    """The body's children, one at a time, each dropped once read: a long
-    document's whole tree would take many times its size in memory."""
+    """The body's children, one at a time, each dropped once read, and each
+    table cell cut to its text: a long document's or table's whole tree would
+    take many times its size in memory."""
     path = []
     for event, node in ElementTree.iterparse(io.BytesIO(xml), ("start", "end")):
         if event == "start":
             path.append(node)
             continue
         path.pop()
+        if node.tag == f"{_W}tc":
+            _docx_cell_to_text(node)
         if len(path) == 2 and path[1].tag == f"{_W}body":
             yield node
             path[1].clear()
+
+
+def _docx_cell_to_text(cell) -> None:
+    """Replace what a table cell holds with its text in one paragraph, which
+    ``_docx_text`` reads the same. Its ``gridSpan`` stays (``_docx_row``)."""
+    text = _docx_text(cell)
+    merged = cell.find(f"{_W}tcPr/{_W}gridSpan") is not None
+    cell[:] = [cell.find(f"{_W}tcPr")] if merged else []
+    if text:
+        paragraph = ElementTree.SubElement(cell, f"{_W}p")
+        ElementTree.SubElement(paragraph, f"{_W}t").text = text
 
 
 def _docx_part(part, budget: _Budget) -> list[dict]:

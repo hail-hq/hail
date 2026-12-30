@@ -1411,6 +1411,52 @@ async def test_one_file_may_give_all_the_pieces_a_workspace_holds(
     assert last in pieces[-1].text
 
 
+async def test_writing_the_pieces_holds_no_lock_others_wait_on(
+    async_session, session_factory, worker, s3, monkeypatch
+) -> None:
+    """A long file takes long to write: uploads and the plan sync go on."""
+    org = uuid.uuid4()
+    real = ingest_module._piece_rows
+    free: list[bool] = []
+
+    async def lock_is_free() -> bool:
+        async with session_factory() as db:
+            await db.execute(text("SET LOCAL lock_timeout = '200ms'"))
+            try:
+                await access_module.knowledge_lock(db, org)
+                await access_module.key_lock(db, "knowledge:global-cap")
+            except OperationalError:
+                return False
+            return True
+
+    def rows(path, ids):
+        free.append(
+            asyncio.run_coroutine_threadsafe(lock_is_free(), loop).result(timeout=10)
+        )
+        yield from real(path, ids)
+
+    loop = asyncio.get_running_loop()
+    monkeypatch.setattr(ingest_module, "_piece_rows", rows)
+    await add_document(async_session, s3, org, b"Hello there.")
+    await worker.tick()
+    assert free == [True]
+    assert len(await pieces_of(async_session, org)) == 1
+
+
+async def test_a_failed_write_gives_its_room_back(
+    async_session, worker, s3, monkeypatch
+) -> None:
+    def broken(*_args):
+        raise RuntimeError("the pieces cannot be read")
+
+    monkeypatch.setattr(ingest_module, "_piece_rows", broken)
+    doc_id = await add_document(async_session, s3, uuid.uuid4(), b"Hello there.")
+    await worker.tick()
+    doc = await async_session.get(KnowledgeDocument, doc_id)
+    await async_session.refresh(doc)
+    assert (doc.status, doc.stored_bytes) == ("pending", 0)
+
+
 async def test_a_disk_filled_by_the_read_makes_the_file_wait(
     async_session, worker, s3, monkeypatch
 ) -> None:

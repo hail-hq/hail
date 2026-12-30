@@ -21,14 +21,15 @@ same row), marks it ``processing`` and:
    tables (CSV, Excel) into pieces of up to 25 rows, each with its column
    names (``text.chunk_tables``). One file may give as many pieces as the
    workspace may hold: there is no limit of its own;
-5. in one transaction under the workspace's knowledge lock: checks the
+5. in a short transaction under the workspace's knowledge lock: checks the
    document is still there and still this claim's, checks the workspace's
-   piece limit, then under one global lock (``knowledge:global-cap``, held
-   until commit, so stores from all workspaces finish one at a time)
-   checks the global cap (the sum of ``knowledge_documents.stored_bytes``
-   with this file's pieces counted by ``text.piece_bytes``), writes the
-   pieces (no vectors yet), records their bytes in ``stored_bytes`` and
-   marks it ``ready``. Keyword search finds them from here on.
+   piece limit, then under one global lock (``knowledge:global-cap``, so two
+   workspaces never both take the last room) checks the global cap (the sum of
+   ``knowledge_documents.stored_bytes`` with this file's pieces counted by
+   ``text.piece_bytes``) and records their bytes in ``stored_bytes``. Then,
+   with only the document's row locked, writes the pieces (no vectors yet)
+   and marks it ``ready`` in one transaction. Keyword search finds them from
+   here on.
 6. finds the file's brands and serial IDs (``tagger``) from the start of its
    text (made by ``cut``), in a task of its own beside the next files (at
    most ``MAX_PENDING_TAGS`` waiting; past it the file is left for the
@@ -161,7 +162,18 @@ from hailhq.core.models import (
 )
 from hailhq.core.retention import closed_org_ids
 from hailhq.core.s3_mail import S3MailClient
-from sqlalchemy import delete, func, literal, or_, select, text, tuple_, update
+from sqlalchemy import (
+    Select,
+    case,
+    delete,
+    func,
+    literal,
+    or_,
+    select,
+    text,
+    tuple_,
+    update,
+)
 from sqlalchemy.ext.asyncio import AsyncSession
 
 __all__ = [
@@ -768,6 +780,12 @@ class KnowledgeIngestWorker:
                         status="failed",
                         error=error,
                         claimed_at=None,
+                        # The room a crashed worker took for pieces it never
+                        # wrote.
+                        stored_bytes=case(
+                            (KnowledgeDocument.piece_count == 0, 0),
+                            else_=KnowledgeDocument.stored_bytes,
+                        ),
                         updated_at=func.now(),
                     )
                 )
@@ -999,20 +1017,26 @@ class KnowledgeIngestWorker:
         cut: CutFile,
     ) -> bool:
         """Writes the pieces and marks the document ready. False when the
-        document was deleted or taken over by a newer claim meanwhile."""
+        document was deleted or taken over by a newer claim meanwhile.
+
+        Two transactions. The first, short, checks the caps under the
+        workspace's knowledge lock and the global one, and takes the file's
+        room (``stored_bytes``). The second writes the pieces, which takes
+        long for a long file, with only the document's row locked: uploads
+        and the plan sync wait on the workspace's lock. Search sees the
+        pieces when it commits, all at once."""
+        mine = (
+            select(KnowledgeDocument)
+            .where(
+                KnowledgeDocument.id == document_id,
+                KnowledgeDocument.status == "processing",
+                KnowledgeDocument.attempts == attempt,
+            )
+            .with_for_update()
+        )
         async with self._session_factory() as db:
             await knowledge_lock(db, org_id)
-            doc = (
-                await db.execute(
-                    select(KnowledgeDocument)
-                    .where(
-                        KnowledgeDocument.id == document_id,
-                        KnowledgeDocument.status == "processing",
-                        KnowledgeDocument.attempts == attempt,
-                    )
-                    .with_for_update()
-                )
-            ).scalar_one_or_none()
+            doc = (await db.execute(mine)).scalar_one_or_none()
             if doc is None:
                 # Deleted, or taken over by a newer claim, while it was read.
                 await db.rollback()
@@ -1045,6 +1069,38 @@ class KnowledgeIngestWorker:
             ):
                 await db.rollback()
                 raise FileRefused(STORAGE_FULL)
+            before = doc.stored_bytes
+            doc.stored_bytes = cut.stored_bytes
+            await db.commit()
+        try:
+            stored = await self._write_pieces(mine, document_id, org_id, cut)
+        except BaseException:
+            # Its earlier pieces, if any, are still there: so is their room.
+            async with self._session_factory() as db:
+                await db.execute(
+                    update(KnowledgeDocument)
+                    .where(
+                        KnowledgeDocument.id == document_id,
+                        KnowledgeDocument.attempts == attempt,
+                    )
+                    .values(stored_bytes=before)
+                )
+                await db.commit()
+            raise
+        if stored:
+            logger.info(
+                "knowledge: document %s ready, %d pieces", document_id, cut.count
+            )
+        return stored
+
+    async def _write_pieces(
+        self, mine: Select, document_id: UUID, org_id: UUID, cut: CutFile
+    ) -> bool:
+        async with self._session_factory() as db:
+            doc = (await db.execute(mine)).scalar_one_or_none()
+            if doc is None:
+                await db.rollback()
+                return False
             await db.execute(
                 delete(KnowledgePiece).where(KnowledgePiece.document_id == document_id)
             )
@@ -1056,12 +1112,10 @@ class KnowledgeIngestWorker:
                     await db.execute(_INSERT_PIECES, rows)
             doc.status = "ready"
             doc.piece_count = cut.count
-            doc.stored_bytes = cut.stored_bytes
             doc.error = None
             doc.claimed_at = None
             doc.updated_at = datetime.now(timezone.utc)
             await db.commit()
-        logger.info("knowledge: document %s ready, %d pieces", document_id, cut.count)
         return True
 
 

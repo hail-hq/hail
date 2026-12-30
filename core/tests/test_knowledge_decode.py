@@ -597,6 +597,22 @@ def test_a_merged_cell_never_passes_the_table_s_own_columns() -> None:
     assert block["t"] == "Model |  | Price | \nNS-WB-02 | 40 |  | "
 
 
+def test_a_long_word_table_keeps_only_its_cells_text_in_memory() -> None:
+    cell = (
+        '<w:tc><w:tcPr><w:tcW w:w="2000"/></w:tcPr><w:p><w:pPr><w:spacing/></w:pPr>'
+        "<w:r><w:rPr><w:b/></w:rPr><w:t>NS-</w:t></w:r><w:r><w:t>WB-02</w:t></w:r>"
+        "</w:p></w:tc>"
+    )
+    raw = make_docx(f"<w:tbl>{f'<w:tr>{cell}{cell}</w:tr>' * 3}</w:tbl>")
+    with zipfile.ZipFile(io.BytesIO(raw)) as archive:
+        xml = archive.read("word/document.xml")
+    (table,) = (len(list(part.iter())) for part in decode_module._docx_body(xml))
+    # The table, its rows, and per cell: the cell, a paragraph and its text.
+    assert table == 1 + 3 + 6 * 3
+    (block,) = decode(DOCX, raw)["blocks"]
+    assert block["t"] == "\n".join(["NS-WB-02 | NS-WB-02"] * 3)
+
+
 def test_a_very_wide_word_table_stops_at_the_text_limit(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

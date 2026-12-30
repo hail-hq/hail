@@ -88,6 +88,8 @@ _NEAREST_EXACT = text(f"""
     LIMIT :limit
     """)
 
+# MATERIALIZED: each word is counted once. Without it Postgres counts the word
+# again, across every workspace, for each piece that holds it.
 _KEYWORDS = text("""
     WITH q AS (
         SELECT CAST(quote_literal(t) AS tsquery) AS tq
@@ -97,7 +99,7 @@ _KEYWORDS = text("""
         SELECT greatest(count(*), :min_pieces) AS n
         FROM knowledge_pieces WHERE organization_id = :org
     ),
-    df AS (
+    df AS MATERIALIZED (
         SELECT q.tq, (
             SELECT count(*) FROM knowledge_pieces p
             WHERE p.organization_id = :org AND p.terms @@ q.tq
@@ -167,7 +169,7 @@ _HOLDING_KEYWORDS = text("""
         SELECT greatest(count(*), :min_pieces) AS n
         FROM knowledge_pieces WHERE organization_id = :org
     ),
-    df AS (
+    df AS MATERIALIZED (
         SELECT q.tq, (
             SELECT count(*) FROM knowledge_pieces p
             WHERE p.organization_id = :org AND p.terms @@ q.tq
