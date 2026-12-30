@@ -1005,6 +1005,9 @@ async def send_next_summary(send: Sender | None) -> bool:
 SAMPLE_TEXT_MAX_MICROS = 500_000
 # The longest reply the model writes: a text and an email alike.
 _REPLY_CHARS = {"text message": 300, "email": 900}
+# The longest customer message in it. With these two, the longest test run
+# text fits a workspace's trial texts in any script (``SMS_TRIAL_LIMIT``).
+_CUSTOMER_CHARS = {"text message": 160, "email": 300}
 # A send claimed this long ago with no outcome failed (never sent again).
 _SENDING_LEASE = timedelta(minutes=10)
 # Room for the longest reply plus the customer's message, in any script: a
@@ -1106,7 +1109,7 @@ async def _write_sample(business: str | None, channel: str) -> dict[str, str] | 
     ):
         return None
     return {
-        "customer": _one_line(answer["customer"], 300),
+        "customer": _one_line(answer["customer"], _CUSTOMER_CHARS[channel]),
         "reply": answer["reply"].strip()[: _REPLY_CHARS[channel]],
     }
 
@@ -1221,14 +1224,14 @@ async def send_next_sample_message(mail: Mailer | None) -> bool:
         if row is None:
             await db.rollback()
             return False
-        if await has_paid(db, row.organization_id):
-            # Its texts and emails are billed now: no more free ones.
-            for field in ("text_status", "email_status"):
-                if getattr(row, field) == "scheduled":
-                    setattr(row, field, "skipped")
-            await db.commit()
-            logger.info("sample %s text and email skipped (paid)", row.id)
-            return True
+        if row.email_status == "scheduled" and await has_paid(db, row.organization_id):
+            # Its emails are billed now: no more free ones. The text is a
+            # trial text, which a workspace that paid keeps.
+            row.email_status = "skipped"
+            logger.info("sample %s email skipped (paid)", row.id)
+            if row.text_status != "scheduled":
+                await db.commit()
+                return True
         if await _proved_too_late(db, row):
             # Proved after the wait the calls get: nothing goes out now.
             for field in ("text_status", "email_status"):

@@ -411,7 +411,6 @@ async def test_a_workspace_that_paid_gets_no_free_test(
         async_session,
         agent=agent,
         steps=["agent"],
-        text_status="scheduled",
         email_status="scheduled",
     )
     await _pays(async_session, org)
@@ -420,11 +419,7 @@ async def test_a_workspace_that_paid_gets_no_free_test(
     while await worker.send_next_sample_message(mail):
         pass
     row = await _reload(async_session, row)
-    assert (row.status, row.text_status, row.email_status) == (
-        "refused",
-        "skipped",
-        "skipped",
-    )
+    assert (row.status, row.email_status) == ("refused", "skipped")
     out = (await _read(client, row.id, org)).json()
     assert out["free_calls_used"] is False
 

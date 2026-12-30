@@ -553,7 +553,7 @@ async def create_sms(
             idem,
             "text",
             to=body.to,
-            # Free to test first: only a workspace that never paid can.
+            # A trial text needs no credits: say how to send one.
             explain=(
                 None
                 if own_sender

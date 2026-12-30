@@ -1,7 +1,7 @@
-"""Trial texting: a workspace can send up to 25 free texts, once, to its own
+"""Trial texting: a workspace can send up to 10 free texts, once, to its own
 verified phone, in any country the carrier reaches. Trial texts and codes
-need no credits and are never billed. A workspace that paid (credits or a
-plan) sends none: its texts are billed. Codes stay free for it. The limit
+need no credits and are never billed, also for a workspace that paid: it can
+test while its own number waits for its texting registration. The limit
 counts carrier segments, so a long text uses more than one, and the text of
 the signup test run counts too. What a workspace's trial texts cost has a
 ceiling (``TRIAL_COST_LIMIT_MICROS``): a text abroad can cost many times
@@ -35,7 +35,6 @@ from datetime import UTC, datetime, timedelta
 from uuid import UUID
 
 import phonenumbers
-from hailhq.core.billing import has_paid
 from hailhq.core.carrier_routing import sms_route, sms_route_configured
 from hailhq.core.compliance_gate import is_shared_sms_stopped, is_suppressed
 from hailhq.core.config import settings
@@ -60,7 +59,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 logger = logging.getLogger(__name__)
 
 # Carrier segments per workspace, ever. A short text is one segment.
-SMS_TRIAL_LIMIT = 25
+SMS_TRIAL_LIMIT = 10
 # What one workspace's trial texts may cost Hail, ever, in millionths of a US
 # dollar at the carrier's highest price for each country.
 TRIAL_COST_LIMIT_MICROS = 2_000_000
@@ -114,9 +113,6 @@ CODE_WINDOW = timedelta(hours=24)
 TRIAL_NOT_AVAILABLE = "Trial texting is not available."
 TRIAL_WRONG_PHONE = "Trial texts go only to your verified trial phone."
 TRIAL_NONE_LEFT = "No trial texts left."
-TRIAL_PAID = (
-    "This number sends only trial texts. Send from a number of your own instead."
-)
 TRIAL_PAUSED = "Trial texts to this country are paused. Try again tomorrow."
 
 
@@ -785,10 +781,8 @@ async def trial_texts_left(
 ) -> int:
     """Trial texts (segments) the workspace can still send to ``to``, ever:
     what its count, its cost limit and the cost limit of the person who set
-    up its phone (``person`` when given) all leave. Test run texts count too. None once it paid: its texts are billed then.
+    up its phone (``person`` when given) all leave. Test run texts count too.
     ``trial_texts_sendable`` adds the pause."""
-    if await has_paid(db, organization_id):
-        return 0
     row = await get_trial_phone(db, organization_id)
     if person is None and row is not None:
         person = row.consent_user_id
@@ -1084,8 +1078,6 @@ async def trial_refusal_reason(
     number = await trial_number_by_e164(db, explicit_from, ready=True)
     if number is None:
         return TRIAL_NOT_AVAILABLE
-    if await has_paid(db, organization_id):
-        return TRIAL_PAID
     if not await is_verified_trial_phone(db, organization_id, to):
         return TRIAL_WRONG_PHONE
     if not number_can_text(number.provider, number.country_code, to):

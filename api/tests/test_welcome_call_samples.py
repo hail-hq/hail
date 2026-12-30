@@ -18,6 +18,7 @@ from hailhq.core.billing import CALL_META_BILLED
 from hailhq.core.compliance_gate import GateResult
 from hailhq.core.free_codes import FreeCodesBusy
 from hailhq.core.models import (
+    AccountCredit,
     Agent,
     AgentHandoverContact,
     Call,
@@ -1528,6 +1529,50 @@ async def test_a_long_sample_text_counts_every_segment(
     body = sms_mock.send_sms.await_args.kwargs["body"]
     assert sms_trial.text_segments(body) == 2 and row.text_segments == 2
     assert (await sms_trial._code_phones(async_session)).count(abroad) == 2
+
+
+async def test_the_longest_test_run_text_fits_the_trial_texts(monkeypatch) -> None:
+    """In a script that takes the most segments, as a workspace's first text."""
+
+    async def write(**_kwargs):
+        return {"customer": "\u0e01" * 2000, "reply": "\u0e01" * 2000}
+
+    monkeypatch.setattr(worker, "read_text", write)
+    written = await worker._write_sample("Northgate Dental", "text message")
+    body = worker.sample_text_body(written, shared_number=True, opt_out=True)
+    assert sms_trial.text_segments(body) <= sms_trial.SMS_TRIAL_LIMIT
+
+
+async def test_a_workspace_that_paid_keeps_the_test_run_text(
+    async_session, sms_mock, writer, name_sender
+) -> None:
+    """The text is a trial text. The email is not: its emails are billed."""
+    agent = await _agent(async_session, uuid.uuid4())
+    row = await _sample_row(
+        async_session,
+        agent=agent,
+        steps=[],
+        text_status="scheduled",
+        email_status="scheduled",
+    )
+    async_session.add(
+        AccountCredit(
+            organization_id=row.organization_id,
+            kind="credit",
+            channel="credit",
+            amount_cents=1000,
+            source="test",
+            ref=f"test-{uuid.uuid4()}",
+        )
+    )
+    await async_session.commit()
+    mail = Mailer()
+    while await worker.send_next_sample_message(mail):
+        pass
+    row = await _reload(async_session, row)
+    assert (row.text_status, row.email_status) == ("sent", "skipped")
+    sms_mock.send_sms.assert_awaited_once()
+    assert mail.sent == []
 
 
 async def test_a_sample_text_waits_for_room_for_all_its_segments(

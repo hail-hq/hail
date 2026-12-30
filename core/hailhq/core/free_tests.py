@@ -11,10 +11,11 @@ minutes. Read :func:`free_calls_left` under the workspace's
 at the same moment then never take the same seconds.
 
 Emails: ``FREE_EMAIL_LIMIT`` over free browser conversations and the test
-run. Texts have their own limits (``hailhq.core.sms_trial``).
+run. Texts have their own limits (``hailhq.core.sms_trial``), also for a
+workspace that paid.
 
 A workspace that ever paid (``hailhq.core.billing.has_paid``) gets none of
-it: its calls, texts and emails are billed as usual. A free call that is
+these: its calls and emails are billed as usual. A free call that is
 going when the workspace pays ends as it started, free and within its limit.
 """
 
