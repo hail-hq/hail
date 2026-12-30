@@ -71,7 +71,7 @@ from hailhq.core.file_uploads import (
     object_key,
     object_prefix,
 )
-from hailhq.core.knowledge.access import file_limit, knowledge_lock, upload_limits
+from hailhq.core.knowledge.access import knowledge_lock, largest_file, upload_limits
 from hailhq.core.models import FileUpload
 from hailhq.core.s3_mail import S3MailClient
 from hailhq.core.schemas import (
@@ -448,7 +448,8 @@ async def complete_knowledge_upload(
         raise _expired()
     key, content_type, declared = row.s3_key, row.content_type, row.size_bytes or 0
     limits = await upload_limits(db, org)
-    limit = file_limit(limits, content_type)
+    # Not the room left: without room the stored file is kept (409, below).
+    limit = largest_file(limits, content_type)
     # No lock or transaction is held during the storage calls.
     await db.rollback()
 

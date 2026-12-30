@@ -11,6 +11,7 @@ import zipfile
 import openpyxl
 import pytest
 from hailhq.core.isolated_process import run_isolated
+from hailhq.core.knowledge import decode as decode_module
 from hailhq.core.knowledge.decode import (
     DOCX,
     XLSX,
@@ -622,3 +623,13 @@ def test_a_word_file_may_hold_thousands_of_photos() -> None:
         for name, data in files.items():
             archive.writestr(name, data)
     assert decode(DOCX, out.getvalue())["blocks"][0]["t"] == "Hello there."
+
+
+def test_a_large_pdf_is_opened_again_but_never_too_often() -> None:
+    mb = 1024**2
+    # Small: one open. Large: about one open for 50 MB.
+    assert decode_module._pages_per_open(2000, 10 * mb, 0.01) == 2000
+    assert decode_module._pages_per_open(2000, 1000 * mb, 0.01) == 100
+    # Slow to open: 15 seconds of opening in all, at least one open.
+    assert decode_module._pages_per_open(2000, 1000 * mb, 5.0) == 667
+    assert decode_module._pages_per_open(2000, 1000 * mb, 40.0) == 2000

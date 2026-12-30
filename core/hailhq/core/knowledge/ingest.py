@@ -110,7 +110,7 @@ from botocore.exceptions import BotoCoreError, ClientError
 from hailhq.core.db import key_lock
 from hailhq.core.file_uploads import file_matches_type
 from hailhq.core.internal_webhook import quotes_enabled
-from hailhq.core.isolated_process import large_file_slot, run_isolated
+from hailhq.core.isolated_process import LARGE_FILE_BYTES, large_file_slot, run_isolated
 from hailhq.core.knowledge import tagger
 from hailhq.core.knowledge.access import (
     HELD_KEEP,
@@ -185,7 +185,8 @@ _DENIED = frozenset({"AccessDenied", "403"})
 # held) fails, whatever held it up (an outage that never counted a try).
 STALE_AFTER = timedelta(days=1)
 _SPENT = "the file could not be read"
-# Where a stored file is read from, and the disk space left to the rest.
+# Where a stored file is read from, and the disk space a large one leaves
+# to the rest.
 _FOLDER = "hail-knowledge-"
 _DISK_KEPT_FREE = 2 * 1024**3
 _DISK_ERRORS = frozenset({errno.ENOSPC, errno.EDQUOT, errno.EROFS, errno.EACCES})
@@ -329,7 +330,10 @@ class KnowledgeIngestWorker:
         """Delete closed accounts' knowledge, ingest documents until none is
         waiting, then embed pieces. Returns how many documents were
         finished."""
-        await asyncio.to_thread(sweep_folders)
+        try:
+            await asyncio.to_thread(sweep_folders)
+        except Exception as exc:  # Only a cleanup: the rest does not wait for it.
+            logger.warning("knowledge: old folders not deleted (%s)", exc)
         await self._forget_closed_orgs()
         await self._forget_ended_plans()
         await self._expire_held()
@@ -905,7 +909,9 @@ class KnowledgeIngestWorker:
                 raise _Unavailable(f"bucket ({code or 'error'})") from exc
             except (BotoCoreError, OSError) as exc:
                 if isinstance(exc, OSError) and exc.errno in _DISK_ERRORS:
-                    raise  # This server's disk: uses a try, unlike the bucket.
+                    # This server's disk: the file waits, like for the bucket.
+                    logger.error("knowledge: the disk cannot take a file: %s", exc)
+                    raise _Unavailable("disk") from exc
                 raise _Unavailable(f"bucket ({type(exc).__name__})") from exc
 
         # Cutting 8 MB of text counts tokens many times: off the event loop.
@@ -1080,8 +1086,8 @@ async def read_stored_file(
     disk and is read there, so its size costs no memory. ``ValueError`` when
     storage holds another size, ``FileRefused`` when it cannot be read. Used
     by the worker, the whole-file tag search and the tag backfill."""
-    if shutil.disk_usage(gettempdir()).free < size + _DISK_KEPT_FREE:
-        logger.error("knowledge: no disk space to read a file of %d bytes", size)
+    kept_free = _DISK_KEPT_FREE if size > LARGE_FILE_BYTES else 0
+    if shutil.disk_usage(gettempdir()).free < size + kept_free:
         raise OSError(errno.ENOSPC, "not enough disk space to read the file")
     with TemporaryDirectory(prefix=_FOLDER) as folder:
         path = f"{folder}/file"

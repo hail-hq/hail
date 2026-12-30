@@ -16,6 +16,7 @@ from contextlib import asynccontextmanager
 from datetime import datetime, timedelta, timezone
 from decimal import Decimal
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
 import numpy as np
@@ -1393,17 +1394,18 @@ def test_folders_of_killed_reads_are_deleted(tmp_path, monkeypatch) -> None:
     assert not old.exists() and new.exists() and other.exists()
 
 
-async def test_a_full_disk_uses_a_try_and_downloads_nothing(
+async def test_a_file_waits_for_disk_space_and_uses_no_try(
     async_session, worker, s3, monkeypatch
 ) -> None:
-    monkeypatch.setattr(ingest_module, "_DISK_KEPT_FREE", 1 << 60)
+    full = SimpleNamespace(free=0)
+    monkeypatch.setattr(ingest_module.shutil, "disk_usage", lambda _: full)
     org = uuid.uuid4()
     doc_id = await add_document(async_session, s3, org, b"Hello there.")
     s3.fetch_file = AsyncMock()
     await worker.tick()
     doc = await async_session.get(KnowledgeDocument, doc_id)
     await async_session.refresh(doc)
-    assert doc.status == "pending" and doc.attempts == 1
+    assert doc.status == "pending" and doc.attempts == 0
     s3.fetch_file.assert_not_called()
 
 

@@ -269,7 +269,7 @@ async def test_a_plan_file_may_be_as_large_as_the_plan_storage(
     )
     await async_session.commit()
     up = await _reserve(client, plain, size=200 * mb, content_type=_PDF)
-    assert up.status_code == 409 and "more knowledge storage" in up.text
+    assert up.status_code == 409 and "knowledge base is full" in up.text
     up = await _reserve(client, plain, size=1025 * mb, content_type=_PDF)
     assert up.status_code == 413
 

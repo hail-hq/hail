@@ -48,7 +48,6 @@ from hailhq.core.db import background_context, get_session, session_scope
 from hailhq.core.file_uploads import (
     KNOWLEDGE_FILE_TYPES,
     delete_upload_objects,
-    knowledge_max_bytes,
 )
 from hailhq.core.isolated_process import LARGE_FILE_BYTES, large_file_slot
 from hailhq.core.knowledge.access import (
@@ -59,6 +58,7 @@ from hailhq.core.knowledge.access import (
     knowledge_limits,
     knowledge_lock,
     knowledge_off_detail,
+    largest_file,
     prune_unused_tag_values,
     storage_full,
     upload_limits,
@@ -277,14 +277,8 @@ async def ensure_room(
     limit of documents, its plan's storage, or Hail's knowledge storage is full. The one place
     for every limit a new document is checked against: ``add_document``
     and ``POST /knowledge/uploads``. Under the workspace's knowledge lock."""
-    limit = file_limit(limits, content_type)
-    # Over a plan's whole storage but not over the type's own limit: a larger
-    # plan takes the file, so that is "no room" (409), not "too large".
-    if size_bytes > limit and not (
-        limits.source == "plan"
-        and limit == limits.max_total_bytes
-        and size_bytes <= knowledge_max_bytes(content_type)
-    ):
+    limit = largest_file(limits, content_type)
+    if size_bytes > limit:
         raise HTTPException(
             status_code=http_status.HTTP_413_CONTENT_TOO_LARGE,
             detail=f"the file is larger than {limit} bytes",
@@ -309,7 +303,7 @@ async def ensure_room(
         raise HTTPException(
             status_code=http_status.HTTP_409_CONFLICT, detail=WORKSPACE_FULL
         )
-    return limit
+    return file_limit(limits, content_type)
 
 
 async def add_document(

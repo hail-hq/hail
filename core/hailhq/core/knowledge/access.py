@@ -113,6 +113,7 @@ __all__ = [
     "knowledge_limits",
     "knowledge_lock",
     "knowledge_off_detail",
+    "largest_file",
     "log_failure",
     "piece_bytes",
     "plan_end_keeps",
@@ -176,18 +177,30 @@ def documents_full_detail(limits: OrganizationKnowledge) -> str:
     )
 
 
-def file_limit(limits: OrganizationKnowledge, content_type: str) -> int:
-    """The largest file of this type the workspace may add. A plan sells
-    storage, so a file may be as large as the plan's storage: there is no
-    second, smaller limit to run into. A staff or self-hosted row keeps its
-    own ``max_file_bytes``."""
+def largest_file(limits: OrganizationKnowledge, content_type: str) -> int:
+    """Over this, a file is too large whatever room there is (413). A plan
+    sells storage, so a plan row has no file limit of its own, only the
+    type's. A staff or self-hosted row keeps its ``max_file_bytes``."""
     largest = knowledge_max_bytes(content_type)
     if limits.source == "plan" and limits.max_total_bytes is not None:
-        return min(largest, limits.max_total_bytes)
+        return largest
     return min(largest, limits.max_file_bytes)
 
 
-WORKSPACE_FULL = "the file needs more knowledge storage than the workspace has left"
+def file_limit(limits: OrganizationKnowledge, content_type: str) -> int:
+    """The largest file of this type the workspace may add: at most all of
+    its storage. A file between this and ``largest_file`` has no room (409),
+    and a larger plan takes it."""
+    largest = largest_file(limits, content_type)
+    if limits.max_total_bytes is None:
+        return largest
+    return min(largest, limits.max_total_bytes)
+
+
+WORKSPACE_FULL = (
+    "this workspace's knowledge base is full: the file needs more storage than "
+    "is left"
+)
 STORAGE_FULL = (
     "Hail's knowledge storage is full for now; no new documents can be "
     "added. Contact Hail support"

@@ -47,9 +47,11 @@ import csv
 import datetime
 import io
 import json
+import math
 import os
 import re
 import sys
+import time
 import zipfile
 from xml.etree import ElementTree
 
@@ -73,9 +75,12 @@ MAX_DOCX_XML_BYTES = 32 * 1024 * 1024
 MAX_ZIP_ENTRIES = 2000
 # Each photo of a Word file is a part; only its text part is ever read.
 MAX_DOCX_ENTRIES = 50_000
-# PDFium keeps what it read of each page until the document closes, so a long
-# one is opened again after this many pages.
-_PAGES_PER_OPEN = 20
+# PDFium keeps what it read of each page until the document closes, so a large
+# PDF is opened again after about this many bytes of it. A damaged one is slow
+# to open (its whole index is rebuilt), so opening takes at most this much CPU
+# time in all.
+_BYTES_PER_OPEN = 50 * 1024**2
+_OPEN_SECONDS = 15
 # Data rows of one file, all of its tables together.
 MAX_CSV_ROWS = 100_000
 # Unpacked XML of every part of an Excel package together.
@@ -87,6 +92,7 @@ MAX_CARD_CHARS = 2000
 # A PDF needs at least this much text per page on average, or it is a scan.
 MIN_PDF_CHARS_PER_PAGE = 20
 _CPU_SECONDS = 30
+_LARGE_CPU_SECONDS = 60
 _MEMORY_BYTES = 1024**3
 # A file over 25 MB gets more room: the PDF reader keeps parts it has read.
 # A small file never does: a small one that needs it is packed to unpack huge.
@@ -170,16 +176,24 @@ def _open_pdf(raw: bytes | str) -> pdfium.PdfDocument:
         raise DecodeError("the PDF could not be opened") from None
 
 
+def _pages_per_open(pages: int, size: int, open_s: float) -> int:
+    opens = min(size / _BYTES_PER_OPEN, _OPEN_SECONDS / max(open_s, 0.001))
+    return max(1, math.ceil(pages / max(1, math.floor(opens))))
+
+
 def _pdf(raw: bytes | str, budget: _Budget):
+    before = time.process_time()
     with _open_pdf(raw) as pdf:
         pages = len(pdf)
+    size = len(raw) if isinstance(raw, bytes) else os.path.getsize(raw)
+    step = _pages_per_open(pages, size, time.process_time() - before)
     if pages > MAX_PDF_PAGES:
         raise DecodeError(f"the PDF has more than {MAX_PDF_PAGES} pages")
     blocks = []
     chars = 0
-    for first in range(0, pages, _PAGES_PER_OPEN):
+    for first in range(0, pages, step):
         with _open_pdf(raw) as pdf:
-            for index in range(first, min(first + _PAGES_PER_OPEN, pages)):
+            for index in range(first, min(first + step, pages)):
                 page = pdf[index]
                 try:
                     textpage = page.get_textpage()
@@ -578,9 +592,11 @@ def main() -> None:
     path = sys.argv[2]
     try:
         if resource is not None:
-            resource.setrlimit(resource.RLIMIT_CPU, (_CPU_SECONDS, _CPU_SECONDS))
+            size = os.path.getsize(path)
+            cpu = _LARGE_CPU_SECONDS if size > LARGE_FILE_BYTES else _CPU_SECONDS
+            resource.setrlimit(resource.RLIMIT_CPU, (cpu, cpu))
             if sys.platform == "linux":
-                memory = memory_limit(os.path.getsize(path))
+                memory = memory_limit(size)
                 resource.setrlimit(resource.RLIMIT_AS, (memory, memory))
     except (ValueError, OSError):
         pass
