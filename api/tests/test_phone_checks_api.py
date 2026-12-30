@@ -504,7 +504,7 @@ async def _codes_sent(
     org=None,
     user=None,
     phone="+33612345671",
-    ago=timedelta(minutes=1),
+    ago=timedelta(seconds=5),
 ):
     """``n`` codes already sent (by default by someone else, from another
     workspace, to another phone)."""
@@ -614,10 +614,10 @@ async def test_a_welcome_call_phone_code_is_free(client, async_session, sms_mock
     assert (await _start(client, plain, OTHER_FR_PHONE)).status_code == 201
 
 
-def test_a_few_codes_in_a_row_wait_three_minutes_at_most():
+def test_a_few_codes_in_a_row_wait_half_a_minute_at_most():
     """Every scope a person fills by asking again has a short window that
     fills well before its limit per day."""
-    assert free_codes.CODE_WAIT == timedelta(minutes=3)
+    assert free_codes.CODE_WAIT == timedelta(seconds=30)
     for limit in free_codes.CODE_LIMITS:
         if limit.scope == "all":
             continue
@@ -649,7 +649,7 @@ async def test_every_code_limit_is_a_429_with_when_to_try_again(
         await add_phone_number(async_session, org, e164="+14155551234")
     kind = limit.kind or "trial"
     # Fill the limit just inside its window, from the scope it counts.
-    ago = limit.window - timedelta(minutes=2)
+    ago = limit.window - timedelta(seconds=20)
     fill = {
         "phone": {"phone": FR_PHONE},
         "sender_phone": {"phone": FR_PHONE, "org": org},
@@ -663,13 +663,16 @@ async def test_every_code_limit_is_a_429_with_when_to_try_again(
     assert resp.status_code == 429, resp.text
     scope = "phone" if limit.scope == "sender_phone" else limit.scope
     assert resp.headers["Hail-Error-Code"] == f"code_limit_{scope}"
-    assert 110 <= int(resp.headers["Retry-After"]) <= 121
-    assert "Try again in 2 minutes" in _msg(resp)
+    wait = int(resp.headers["Retry-After"])
+    assert 5 <= wait <= 21
+    assert f"Try again in {wait} seconds" in _msg(resp)
     _no_cost_words(_msg(resp))
     sms_mock.send_sms.assert_not_called()
 
     await async_session.execute(
-        update(FreeCodeSend).values(sent_at=FreeCodeSend.sent_at - timedelta(minutes=3))
+        update(FreeCodeSend).values(
+            sent_at=FreeCodeSend.sent_at - timedelta(seconds=30)
+        )
     )
     await async_session.commit()
     assert (await _start(client, plain, FR_PHONE)).status_code == 201
@@ -738,7 +741,7 @@ async def test_the_limit_with_the_longest_wait_answers(client, async_session, sm
         async_session,
         _size("workspace", "trial", _WAIT),
         org=org,
-        ago=timedelta(minutes=1),
+        ago=timedelta(seconds=10),
     )
     resp = await _start(client, plain, FR_PHONE)
     assert resp.status_code == 429
@@ -1003,7 +1006,9 @@ async def test_a_code_that_never_left_does_not_count(
 @pytest.mark.parametrize(
     "seconds,words",
     [
-        (1, "a minute"),
+        (1, "a second"),
+        (29.2, "30 seconds"),
+        (59, "59 seconds"),
         (60, "a minute"),
         (61, "2 minutes"),
         (3599, "60 minutes"),
@@ -1210,7 +1215,7 @@ async def test_too_many_codes_to_one_phone_is_429_with_retry_after(
     client, org_and_key, sms_mock
 ):
     """Codes sent through the route count: past the workspace's limit for the
-    phone, the next one waits 3 minutes at most."""
+    phone, the next one waits 30 seconds at most."""
     _, _, plain = org_and_key
     size = _size("sender_phone", None, _WAIT)
     for _ in range(size):
@@ -1218,8 +1223,8 @@ async def test_too_many_codes_to_one_phone_is_429_with_retry_after(
     resp = await _start(client, plain, FR_PHONE)
     assert resp.status_code == 429
     assert resp.headers["Hail-Error-Code"] == "code_limit_phone"
-    assert 100 < int(resp.headers["Retry-After"]) <= 180
-    assert "Try again in" in _msg(resp) and "minutes" in _msg(resp)
+    assert 0 < int(resp.headers["Retry-After"]) <= 30
+    assert "Try again in" in _msg(resp) and "second" in _msg(resp)
     assert sms_mock.send_sms.call_count == size
 
 

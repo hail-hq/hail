@@ -37,7 +37,7 @@ CodeScope = Literal["phone", "sender_phone", "workspace", "person", "all"]
 
 # How long a person who asks for a few codes in a row waits at most for the
 # next one. Only the limits per day and for all workspaces wait longer.
-CODE_WAIT = timedelta(minutes=3)
+CODE_WAIT = timedelta(seconds=30)
 _HOUR = timedelta(hours=1)
 _DAY = timedelta(days=1)
 
@@ -130,8 +130,10 @@ async def bounded_lock(db: AsyncSession, key: str) -> None:
 
 
 def wait_words(seconds: float) -> str:
-    """A wait in words, rounded up: "a minute", "3 minutes", "an hour",
-    "3 hours"."""
+    """A wait in words, rounded up: "30 seconds", "a minute", "3 minutes",
+    "an hour", "3 hours"."""
+    if (whole := math.ceil(seconds)) < 60:
+        return f"{whole} seconds" if whole > 1 else "a second"
     if seconds <= 60:
         return "a minute"
     if seconds < 3600:

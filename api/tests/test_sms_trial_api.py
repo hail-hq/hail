@@ -317,9 +317,10 @@ async def test_start_maps_errors(
     else:
         assert resp.status_code == 429, resp.text
         assert int(resp.headers["Retry-After"]) > 0
-        assert resp.json()["detail"] == (
-            "Your workspace asked for many codes in a short time. "
-            "Try again in 3 minutes."
+        assert re.fullmatch(
+            r"Your workspace asked for many codes in a short time\. "
+            r"Try again in \d+ seconds\.",
+            resp.json()["detail"],
         )
     assert sms_mock.send_sms.call_count == sends
 
