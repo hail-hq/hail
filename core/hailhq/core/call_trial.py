@@ -34,6 +34,7 @@ from hailhq.core.free_tests import (
     FreeCallsLeft,
     free_calls_left,
     lines_over_cost,
+    phone_call_fits,
 )
 from hailhq.core.handover import country_of
 from hailhq.core.models import Call
@@ -250,20 +251,23 @@ async def trial_status(db: AsyncSession, organization_id: UUID) -> dict:
     used = await trial_calls_used(db, organization_id)
     calls_left = max(CALL_TRIAL_LIMIT - used, 0)
     free = await free_calls_left(db, organization_id, datetime.now(UTC))
-    if free.used_up or await has_paid(db, organization_id):
-        calls_left = 0
+    # The same two checks as ``trial_call_refusal``, and whether what is left
+    # pays for a call to each phone at its own rate, as POST /calls asks.
+    fits = {
+        p: fit
+        for p in await proved_phones(db, organization_id)
+        if in_sold_country(p)
+        and (fit := await phone_call_fits(db, p, free)) is not None
+    }
+    phones = list(fits)
+    # With no phone yet there is no rate: only the seconds count.
+    none_fits = not any(fits.values()) if fits else free.seconds < MIN_PHONE_SECONDS
     # Another free call (a browser conversation, a test run call) may hold what
     # is left: a trial call waits for its end too (``none_left``).
-    held = free.live and (
-        free.seconds < MIN_PHONE_SECONDS
-        or (free.rate is not None and free.micros < free.rate)
-    )
-    # The same two checks as ``trial_call_refusal``.
-    phones = [
-        p
-        for p in await proved_phones(db, organization_id)
-        if in_sold_country(p) and await lines_over_cost(db, p) is not None
-    ]
+    held = free.live and none_fits
+    used_up = (none_fits and not free.live) if fits else free.used_up
+    if used_up or await has_paid(db, organization_id):
+        calls_left = 0
     # A phone with no trial calls left never gets one, wait or not.
     open_phones = [
         p for p in phones if await _phone_trial_calls(db, p) < CALL_TRIAL_LIMIT

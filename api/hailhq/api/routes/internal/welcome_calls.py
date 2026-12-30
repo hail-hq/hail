@@ -49,7 +49,7 @@ from fastapi import status as http_status
 from hailhq.api.errors import unprocessable
 from hailhq.api.routes.internal.auth import verify_internal_request
 from hailhq.core.db import get_session
-from hailhq.core.free_tests import free_calls_left
+from hailhq.core.free_tests import free_calls_left, phone_call_fits
 from hailhq.core.models import Agent, Call, WelcomeCall
 from hailhq.core.pool import phone_proved_by_code
 from hailhq.core.sms_trial import takes_replies
@@ -209,7 +209,9 @@ async def _out(db: AsyncSession, row: WelcomeCall) -> WelcomeCallOut:
         # compliance gate, its agent gone, no free calls left): the screen says so.
         out.call_status = "skipped"
         left = await free_calls_left(db, row.organization_id, datetime.now(UTC))
-        out.free_calls_used = left.used_up
+        out.free_calls_used = (
+            not left.live and await phone_call_fits(db, row.phone_e164, left) is False
+        )
     elif row.last_call_id is not None:
         out.call_status = await db.scalar(
             select(Call.status).where(Call.id == row.last_call_id)

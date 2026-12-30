@@ -61,6 +61,7 @@ __all__ = [
     "free_emails_sent",
     "lines_over_cost",
     "minute_micros",
+    "phone_call_fits",
     "seconds_used",
 ]
 
@@ -151,7 +152,8 @@ class FreeCallsLeft:
 
     @property
     def used_up(self) -> bool:
-        """No further phone call fits, and none can come back."""
+        """No further phone call fits, and none can come back. Counts the
+        dearest rate so far: :func:`phone_call_fits` answers for one phone."""
         return not self.live and (
             self.seconds < MIN_PHONE_SECONDS
             or (self.rate is not None and self.micros < self.rate)
@@ -214,18 +216,12 @@ async def free_calls_left(
     )
 
 
-async def lines_over_cost(
-    db: AsyncSession, phone: str, *, left: FreeCallsLeft | None = None
-) -> tuple[UUID, ...] | None:
-    """The pool lines that must not place a free call to ``phone``: their
-    carrier's rate for a minute to it is above
+async def _line_rates(db: AsyncSession, phone: str) -> dict[UUID, int | None]:
+    """What a minute to ``phone`` costs on each pool line. None for a line
+    that must not place a free call to it: its carrier's rate is above
     ``SAMPLE_CALL_MAX_MINUTE_MICROS`` or not known (a line type the numbering
     plan cannot tell counts at its country's highest rate), or the carrier
-    cannot call its country. None when every line is left out.
-
-    With ``left``, also the lines too dear for what is left of the free calls,
-    while another line can still place one: carriers' rates to one phone can
-    differ many times over."""
+    cannot call its country."""
     lines = (
         await db.execute(
             select(PhoneNumber.id, PhoneNumber.provider, PhoneNumber.e164).where(
@@ -236,8 +232,7 @@ async def lines_over_cost(
         )
     ).all()
     country = country_of(phone)
-    out: list[UUID] = []
-    too_dear: list[UUID] = []
+    rates: dict[UUID, int | None] = {}
     for line_id, provider, e164 in lines:
         try:
             allowed = country is not None and await calls_allowed(provider, country)
@@ -246,16 +241,48 @@ async def lines_over_cost(
             logger.warning("call rate unreadable for a free call", exc_info=True)
             allowed, cost = False, None
         if not allowed or cost is None or cost > SAMPLE_CALL_MAX_MINUTE_MICROS:
-            out.append(line_id)
-        elif left is not None and not left.phone_seconds(
-            await minute_micros(provider, e164, phone), at_most=MIN_PHONE_SECONDS
-        ):
-            too_dear.append(line_id)
-    if lines and len(out) == len(lines):
+            rates[line_id] = None
+        else:
+            rates[line_id] = await minute_micros(provider, e164, phone)
+    return rates
+
+
+async def lines_over_cost(
+    db: AsyncSession, phone: str, *, left: FreeCallsLeft | None = None
+) -> tuple[UUID, ...] | None:
+    """The pool lines that must not place a free call to ``phone``
+    (:func:`_line_rates`). None when every line is left out.
+
+    With ``left``, also the lines too dear for what is left of the free calls,
+    while another line can still place one: carriers' rates to one phone can
+    differ many times over."""
+    rates = await _line_rates(db, phone)
+    out = [line for line, rate in rates.items() if rate is None]
+    if rates and len(out) == len(rates):
         return None
-    if len(out) + len(too_dear) < len(lines):
-        out += too_dear
+    if left is not None:
+        too_dear = [
+            line
+            for line, rate in rates.items()
+            if rate is not None
+            and not left.phone_seconds(rate, at_most=MIN_PHONE_SECONDS)
+        ]
+        if len(out) + len(too_dear) < len(rates):
+            out += too_dear
     return tuple(out)
+
+
+async def phone_call_fits(
+    db: AsyncSession, phone: str, left: FreeCallsLeft
+) -> bool | None:
+    """Whether what is left pays for a call to ``phone`` on some pool line.
+    None when every line is left out for its cost or country."""
+    rates = await _line_rates(db, phone)
+    usable = [rate for rate in rates.values() if rate is not None]
+    if rates and not usable:
+        return None
+    # With no pool line there is no rate to check: only the seconds count.
+    return left.phone_seconds(min(usable, default=0), at_most=MIN_PHONE_SECONDS) > 0
 
 
 async def free_emails_lock(db: AsyncSession, organization_id: UUID) -> None:
