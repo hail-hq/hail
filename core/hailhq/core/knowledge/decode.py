@@ -82,7 +82,7 @@ _CPU_SECONDS = 30
 _MEMORY_BYTES = 1024**3
 # A PDF over 25 MB gets room for its bytes and the PDF reader's own copy too.
 # A small file never does: a small one that needs it is packed to unpack huge.
-_LARGE_FILE_BYTES = 25 * 1024**2
+LARGE_FILE_BYTES = 25 * 1024**2
 _LARGE_MEMORY_BYTES = 1536 * 1024**2
 
 _W = "{http://schemas.openxmlformats.org/wordprocessingml/2006/main}"
@@ -553,7 +553,7 @@ def decode(content_type: str, raw: bytes) -> dict:
 
 def memory_limit(size: int) -> int:
     """The memory a file of ``size`` bytes may be read in."""
-    return _LARGE_MEMORY_BYTES if size > _LARGE_FILE_BYTES else _MEMORY_BYTES
+    return _LARGE_MEMORY_BYTES if size > LARGE_FILE_BYTES else _MEMORY_BYTES
 
 
 def main() -> None:

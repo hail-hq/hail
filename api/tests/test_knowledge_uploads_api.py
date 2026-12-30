@@ -181,7 +181,7 @@ async def test_signing_renews_an_upload_up_to_one_hour(
         )
     )
     await async_session.commit()
-    assert (await _sign(client, plain, up["id"], method="PUT")).status_code == 200
+    assert (await _sign(client, plain, up["id"], method="POST")).status_code == 200
     async_session.expire_all()
     row = await async_session.get(FileUpload, UUID(up["id"]))
     now = datetime.now(timezone.utc)
@@ -190,6 +190,18 @@ async def test_signing_renews_an_upload_up_to_one_hour(
     assert abs(row.link_expires_at - now - timedelta(minutes=expected)) < timedelta(
         seconds=20
     )
+
+
+async def test_a_whole_file_put_gets_the_hour_when_it_is_signed(
+    client, async_session, org_and_key, s3
+) -> None:
+    org, _, plain = org_and_key
+    await _turn_on(async_session, org)
+    up = (await _reserve(client, plain)).json()
+    assert (await _sign(client, plain, up["id"], method="PUT")).status_code == 200
+    async_session.expire_all()
+    row = await async_session.get(FileUpload, UUID(up["id"]))
+    assert row.link_expires_at - row.created_at == timedelta(hours=1)
 
 
 async def test_direct_uploads_take_files_an_upload_link_cannot(

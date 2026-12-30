@@ -94,9 +94,11 @@ file names or text: only ids, counts and exception types.
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import json
 import logging
 import time
+import weakref
 from collections.abc import Callable
 from contextlib import AbstractAsyncContextManager
 from datetime import datetime, timedelta, timezone
@@ -128,7 +130,7 @@ from hailhq.core.knowledge.access import (
     plan_end_pending,
     storage_full,
 )
-from hailhq.core.knowledge.decode import MAX_TEXT_BYTES
+from hailhq.core.knowledge.decode import LARGE_FILE_BYTES, MAX_TEXT_BYTES
 from hailhq.core.knowledge.embed import (
     BATCH,
     Embedder,
@@ -1059,18 +1061,31 @@ class KnowledgeIngestWorker:
         return True
 
 
+# Large files are read one at a time in a process, whoever asks: each may use
+# more memory (``decode.memory_limit``), and live calls run beside it. One
+# semaphore per event loop (tests run several loops; the API runs one).
+_large_slots: weakref.WeakKeyDictionary[
+    asyncio.AbstractEventLoop, asyncio.Semaphore
+] = weakref.WeakKeyDictionary()
+
+
 async def decode_file(content_type: str, data: bytes) -> dict:
     """The file's text (``decode``) from a credential-free child process.
     ``FileRefused`` with a reason for the customer when it cannot be read.
     Used by the worker, the whole-file tag search and the tag backfill."""
     try:
-        out = await run_isolated(
-            "hailhq.core.knowledge.decode",
-            content_type,
-            stdin=data,
-            timeout_s=DECODE_SECONDS,
-            max_output=MAX_TEXT_BYTES * 2 + 1024 * 1024,
-        )
+        async with (
+            _large_slots.setdefault(asyncio.get_running_loop(), asyncio.Semaphore(1))
+            if len(data) > LARGE_FILE_BYTES
+            else contextlib.nullcontext()
+        ):
+            out = await run_isolated(
+                "hailhq.core.knowledge.decode",
+                content_type,
+                stdin=data,
+                timeout_s=DECODE_SECONDS,
+                max_output=MAX_TEXT_BYTES * 2 + 1024 * 1024,
+            )
     except TimeoutError:
         raise FileRefused("reading the file took too long") from None
     except ValueError:

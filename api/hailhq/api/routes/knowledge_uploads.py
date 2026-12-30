@@ -286,7 +286,7 @@ async def sign_knowledge_upload(
     `size_bytes`; each part exactly 5 MiB (5242880 bytes), the last part
     the rest: storage refuses any other size. The URL works for 5 minutes
     at most. Signing also renews the upload: 15 more minutes, up to one
-    hour after it started.
+    hour after it started (the full hour for a whole-file `PUT`).
     """
     if s3 is None:
         raise _unavailable()
@@ -309,7 +309,11 @@ async def sign_knowledge_upload(
     key, content_type, size, is_open, expires, created, db_now = found
     if not is_open:
         raise _expired()
-    renewed = min(db_now + LINK_TTL, created + DIRECT_UPLOAD_TTL)
+    whole = body.method == "PUT" and body.s3_upload_id is None
+    # A whole-file PUT is signed once, so it gets all its time at once.
+    renewed = created + DIRECT_UPLOAD_TTL
+    if not whole:
+        renewed = min(db_now + LINK_TTL, renewed)
     # Not on every part: once a few minutes are gone.
     if renewed - expires > _RENEW_AFTER:
         kept = await db.execute(

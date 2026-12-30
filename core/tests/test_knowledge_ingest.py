@@ -3,6 +3,7 @@ Postgres with pgvector."""
 
 from __future__ import annotations
 
+import asyncio
 import builtins
 import logging
 import time
@@ -2051,3 +2052,23 @@ async def test_cap_check_takes_the_global_lock(
     await add_document(async_session, s3, uuid.uuid4(), NORTHGATE_MANUAL.encode())
     await worker.tick()
     assert calls == ["lock:knowledge:global-cap", "storage_full"]
+
+
+@pytest.mark.parametrize(("size", "at_once"), [(26 * 1024 * 1024, 1), (1000, 3)])
+async def test_large_files_are_read_one_at_a_time(monkeypatch, size, at_once) -> None:
+    running = most = 0
+
+    async def fake(*args, **kwargs) -> bytes:
+        nonlocal running, most
+        running += 1
+        most = max(most, running)
+        await asyncio.sleep(0.01)
+        running -= 1
+        return b'{"blocks": []}'
+
+    monkeypatch.setattr(ingest_module, "run_isolated", fake)
+    data = bytes(size)
+    await asyncio.gather(
+        *(ingest_module.decode_file("application/pdf", data) for _ in range(3))
+    )
+    assert most == at_once
