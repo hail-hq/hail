@@ -1236,6 +1236,20 @@ async def test_a_run_only_hold_beside_a_send_lasts_until_both_end(
         assert reply.allow_interruptions is bool(last)
 
 
+def test_a_record_made_during_a_run_only_hold_does_not_keep_the_reply_held():
+    """A lookup is counted while extend_call runs, and a send joins after it."""
+    session, reply = QuietSession(), Reply()
+    rc = ReplyRunContext(session, reply)
+    tools_mod._hold_for_run(rc, reply)
+    tools_mod._hold_interruptions(rc, session, reply, None, False)
+    tools_mod._end_run_hold(reply)
+    tools_mod._hold_interruptions(rc, session, reply, None, True)
+    assert reply.allow_interruptions is False
+    tools_mod._release_interruptions(session, reply, True)
+    tools_mod._release_interruptions(session, reply, False)
+    assert reply.allow_interruptions is True
+
+
 async def test_a_slow_file_read_counts_toward_the_quiet(monkeypatch):
     monkeypatch.setattr(tools_mod, "SLOW_TOOL_QUIET_SECONDS", 0.05)
 

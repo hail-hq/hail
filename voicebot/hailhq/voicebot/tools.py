@@ -480,10 +480,13 @@ def _end_run_hold(reply: Any) -> None:
     if reply in _KEEP_HELD:
         return
     sends = _HELD.get(reply)
-    if sends is not None and sends.holds:
-        # A send beside it still runs: it lets go when it ends.
+    if sends is not None:
+        # Its record can be from during this hold, also for a lookup that a
+        # send joins later.
         sends.restore = run[1]
-        return
+        if sends.holds:
+            # A send beside it still runs: it lets go when it ends.
+            return
     # A handle interrupted meanwhile takes no change.
     with contextlib.suppress(RuntimeError):
         reply.allow_interruptions = run[1]
