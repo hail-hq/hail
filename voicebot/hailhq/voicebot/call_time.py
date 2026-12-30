@@ -14,6 +14,12 @@ message (``convert_mid_conversation_instructions``), so the model request
 never ends on an assistant turn, and they are not kept in the chat history,
 so the note asks the model to act in that reply. It waits for a pause, so
 it never talks over the other person.
+
+The note also comes while a phone menu or its queue plays, before any
+person answered: a queue can be longer than the limit, and only the agent
+knows whether the wait is worth more minutes. The agent has no voice there,
+so the note asks for nothing but the added time. The next announcement can
+cut that turn off, so it is sent again at the next pause.
 """
 
 from __future__ import annotations
@@ -115,6 +121,20 @@ class CallLimit:
         await self._moved.wait()
 
 
+def menu_end_note(seconds_left: float) -> str:
+    """The private note shortly before the time limit while a phone menu or
+    its queue plays. Only for a call that can be extended."""
+    return (
+        "Private note for you: this call reaches its time limit in about "
+        f"{duration_words(seconds_left)}, and no person has answered yet. Act "
+        "on it in this reply. If you are waiting in a queue, or still getting "
+        f"closer to a person or to what you called for, use {EXTEND_TOOL} now, "
+        "with enough minutes for the wait they announced and the conversation "
+        "after it. If the same menu only repeats and leads nowhere, do not "
+        "add time. Press no key and do not end the call because of this note."
+    )
+
+
 def soft_end_note(seconds_left: float, can_extend: bool) -> str:
     """The private note shortly before the time limit."""
     head = (
@@ -181,24 +201,47 @@ async def warn_before_end(
     *,
     has_extend_tool: bool,
     ready: Callable[[], bool],
+    in_menu: Callable[[], bool] = lambda: False,
 ) -> None:
-    """Send the soft-end note once per deadline. Cancelled at shutdown."""
+    """Send the soft-end note once per deadline. Cancelled at shutdown.
+
+    ``in_menu``: a phone menu or its queue plays and no person answered yet
+    (:func:`menu_end_note`)."""
+    menu_told = False
+
+    def can_note() -> bool:
+        if not ready():
+            return False
+        # In a menu only the added time is left to ask for, once. A person
+        # who answers later still gets the usual note.
+        return not in_menu() or (
+            not menu_told and has_extend_tool and limit.can_extend()
+        )
+
     lead = soft_end_lead_seconds(limit.limit_seconds)
     while True:
         await limit.wait_until_left(lead)
         moved = asyncio.ensure_future(limit.wait_moved())
         try:
-            if await _wait_for_pause(session, limit, ready):
-                logger.info(
-                    "call_id=%s %.0fs left, soft-end note sent",
-                    call_id,
-                    limit.seconds_left(),
-                )
-                session.generate_reply(
-                    instructions=soft_end_note(
-                        limit.seconds_left(), has_extend_tool and limit.can_extend()
+            deadline = limit.limit_seconds
+            menu_told = False
+            while limit.limit_seconds == deadline and await _wait_for_pause(
+                session, limit, can_note
+            ):
+                left = limit.seconds_left()
+                logger.info("call_id=%s %.0fs left, soft-end note sent", call_id, left)
+                if not in_menu():
+                    session.generate_reply(
+                        instructions=soft_end_note(
+                            left, has_extend_tool and limit.can_extend()
+                        )
                     )
-                )
+                    break
+                handle = session.generate_reply(instructions=menu_end_note(left))
+                await handle
+                # The next announcement can cut that turn off: then again at
+                # the next pause.
+                menu_told = not handle.interrupted
             await moved
         finally:
             moved.cancel()
@@ -211,6 +254,7 @@ __all__ = [
     "PAUSE_SECONDS",
     "SOFT_END_MIN_SECONDS",
     "CallLimit",
+    "menu_end_note",
     "soft_end_note",
     "warn_before_end",
 ]

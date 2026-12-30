@@ -5586,6 +5586,10 @@ async def _run_call(
     )
     # The bridge handle cancels it when the handover contact answers.
     bridge_state["soft_cap_task"] = soft_cap_task
+
+    def in_phone_menu() -> bool:
+        return agent.phone_menu is not None and agent.phone_menu.active
+
     # The private note shortly before the limit: finish, confirm the
     # outcome, or extend. Only once the agent may speak freely.
     soft_end_task = asyncio.create_task(
@@ -5594,10 +5598,16 @@ async def _run_call(
             call_limit,
             call_id,
             has_extend_tool=extend_call.NAME in tool_names,
+            # In a phone menu the model gets no turn while a prompt plays or
+            # is being checked (Agent.llm_node).
             ready=lambda: (
                 not agent._opening_pending
-                and not (agent.phone_menu is not None and agent.phone_menu.active)
+                and (
+                    not in_phone_menu()
+                    or (agent.phone_menu.can_navigate and not agent.phone_menu.checking)
+                )
             ),
+            in_menu=in_phone_menu,
         )
     )
 
