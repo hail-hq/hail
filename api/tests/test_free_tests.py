@@ -313,7 +313,7 @@ async def test_a_line_too_dear_for_the_rest_leaves_the_call_to_another(
 async def _earlier_call(session, org, monkeypatch, *, rate: int, now: int) -> None:
     """One minute used at ``rate`` to another phone; ``PHONE`` costs ``now``."""
     line = await _pool(session)
-    earlier = "+15555550188"
+    earlier = "+14155550188"
     for name in ("worst_minute_micros", "call_minute_micros"):
         monkeypatch.setattr(
             free_tests, name, lambda _p, _from, to: rate if to == earlier else now
@@ -371,6 +371,18 @@ async def test_the_trial_status_prices_the_next_call(
     assert trial["phones"] == [PHONE]
     assert trial["in_progress"] is (live and not fits)
     assert (trial["calls_left"] > 0) is (fits or live)
+
+
+async def test_the_trial_status_lists_only_the_phones_that_still_fit(
+    client, async_session, monkeypatch
+) -> None:
+    org, _, plain = await insert_org_and_key(async_session, initial_credit_cents=0)
+    await _prove(async_session, org)
+    await _prove(async_session, org, "+14155550188")
+    await _earlier_call(async_session, org, monkeypatch, rate=400_000, now=50_000)
+    headers = {"Authorization": f"Bearer {plain}"}
+    trial = (await client.get("/calls/trial", headers=headers)).json()
+    assert trial["calls_left"] > 0 and trial["phones"] == [PHONE]
 
 
 async def test_a_test_run_with_no_money_for_its_phone_says_so(

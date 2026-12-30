@@ -259,7 +259,8 @@ async def trial_status(db: AsyncSession, organization_id: UUID) -> dict:
         if in_sold_country(p)
         and (fit := await phone_call_fits(db, p, free)) is not None
     }
-    phones = list(fits)
+    # Only the phones a call still fits, while there is one.
+    phones = [p for p, fit in fits.items() if fit] or list(fits)
     # With no phone yet there is no rate: only the seconds count.
     none_fits = not any(fits.values()) if fits else free.seconds < MIN_PHONE_SECONDS
     # Another free call (a browser conversation, a test run call) may hold what
