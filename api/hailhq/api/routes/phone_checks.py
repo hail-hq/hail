@@ -16,7 +16,6 @@ from __future__ import annotations
 
 import asyncio
 import logging
-import math
 from datetime import datetime
 from typing import Annotated
 from uuid import UUID
@@ -59,6 +58,7 @@ from hailhq.core.free_codes import (
     FreeCodesBusy,
     code_limit,
     reserve_code,
+    wait_words,
 )
 from hailhq.core.handover import country_of
 from hailhq.core.livekit import LiveKitClient
@@ -399,10 +399,10 @@ async def start_phone_check(
     The code expires in 10 minutes. A new code replaces the old one. Code
     texts and calls are free and need no credits or plan. Hail limits how
     many codes go to one phone, how many one workspace or person sends, and
-    how many go out across all workspaces, over an hour and over a day. Past
-    a limit, the `429` says when to try again, and `Retry-After` gives the
-    wait in seconds. A `429` also comes while a code call is still ringing.
-    Confirm the code with `POST /v1/phone-checks/{id}/confirm`.
+    how many go out across all workspaces. Past a limit, the `429` says when
+    to try again, and `Retry-After` gives the wait in seconds. A `429` also
+    comes while a code call is still ringing. Confirm the code with
+    `POST /v1/phone-checks/{id}/confirm`.
 
     `last_send` is `unconfirmed` when the carrier did not answer in time:
     the code may still arrive. Show the code screen as usual, and offer a
@@ -456,25 +456,13 @@ async def code_kind(db: AsyncSession, principal: Principal) -> CodeKind:
     return "trial" if trial else "number"
 
 
-def _wait_words(seconds: int) -> str:
-    """A Retry-After in words, rounded up: "a minute", "12 minutes", "an
-    hour", "3 hours"."""
-    if seconds <= 60:
-        return "a minute"
-    if seconds < 3600:
-        return f"{math.ceil(seconds / 60)} minutes"
-    if seconds <= 3600:
-        return "an hour"
-    return f"{math.ceil(seconds / 3600)} hours"
-
-
 def code_limited(refused: CodeLimit) -> HTTPException:
     """429 for a code a rate limit refused: when to try again, in the text
     and in Retry-After, and the limit in Hail-Error-Code."""
     code, detail = _CODE_LIMITS[refused.scope]
     return HTTPException(
         status_code=http_status.HTTP_429_TOO_MANY_REQUESTS,
-        detail=detail.format(wait=_wait_words(refused.retry_after)),
+        detail=detail.format(wait=wait_words(refused.retry_after)),
         headers={"Retry-After": str(refused.retry_after), "Hail-Error-Code": code},
     )
 

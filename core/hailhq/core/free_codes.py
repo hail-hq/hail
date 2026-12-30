@@ -35,6 +35,9 @@ CodeKind = Literal["trial", "number"]
 # person in all their workspaces, or from every workspace of the limit's kind.
 CodeScope = Literal["phone", "sender_phone", "workspace", "person", "all"]
 
+# How long a person who asks for a few codes in a row waits at most for the
+# next one. Only the limits per day and for all workspaces wait longer.
+CODE_WAIT = timedelta(minutes=3)
 _HOUR = timedelta(hours=1)
 _DAY = timedelta(days=1)
 
@@ -48,27 +51,29 @@ class _Limit:
     size: int
 
 
-# Every limit on codes. Each leaves room for a real person to check a few
-# phones and ask for a new code a few times.
+# Every limit on codes. The first of each pair is the one a person can reach
+# by asking again and again: it is over within ``CODE_WAIT``. The one per day
+# is far above what a person who checks a phone needs: it stops a script, and
+# keeps one sender from using up the limits for all below.
 CODE_LIMITS: tuple[_Limit, ...] = (
-    # One sender to one phone: a code and a couple of new ones. Smaller than
-    # the phone's own limit below, so one person, with any number of
-    # workspaces, cannot use it up and stop the codes of the phone's owner.
-    _Limit("sender_phone", None, _HOUR, 3),
-    _Limit("sender_phone", None, _DAY, 6),
+    # One sender to one phone. Smaller than the phone's own limit below, so
+    # one person, with any number of workspaces, cannot use it up and stop
+    # the codes of the phone's owner.
+    _Limit("sender_phone", None, CODE_WAIT, 3),
+    _Limit("sender_phone", None, _DAY, 10),
     # One phone, from every workspace.
-    _Limit("phone", None, _HOUR, 5),
-    _Limit("phone", None, _DAY, 12),
+    _Limit("phone", None, CODE_WAIT, 5),
+    _Limit("phone", None, _DAY, 15),
     # A workspace trying Hail checks its own phone or two. A person counts
     # the same in all their workspaces, so new workspaces add no codes.
-    _Limit("workspace", "trial", _HOUR, 5),
+    _Limit("workspace", "trial", CODE_WAIT, 5),
     _Limit("workspace", "trial", _DAY, 10),
-    _Limit("person", "trial", _HOUR, 5),
+    _Limit("person", "trial", CODE_WAIT, 5),
     _Limit("person", "trial", _DAY, 10),
     # A customer's workspace checks its team's phones.
-    _Limit("workspace", "number", _HOUR, 20),
+    _Limit("workspace", "number", CODE_WAIT, 20),
     _Limit("workspace", "number", _DAY, 60),
-    _Limit("person", "number", _HOUR, 20),
+    _Limit("person", "number", CODE_WAIT, 20),
     _Limit("person", "number", _DAY, 60),
     # Every workspace trying Hail together. A code text abroad can cost
     # Hail tens of cents, and many signups can each send codes to numbers
@@ -122,6 +127,18 @@ async def bounded_lock(db: AsyncSession, key: str) -> None:
         raise
     # Later locks in this transaction (a pool line, a row) wait as usual.
     await db.execute(text("SET LOCAL lock_timeout = DEFAULT"))
+
+
+def wait_words(seconds: float) -> str:
+    """A wait in words, rounded up: "a minute", "3 minutes", "an hour",
+    "3 hours"."""
+    if seconds <= 60:
+        return "a minute"
+    if seconds < 3600:
+        return f"{math.ceil(seconds / 60)} minutes"
+    if seconds <= 3600:
+        return "an hour"
+    return f"{math.ceil(seconds / 3600)} hours"
 
 
 async def code_limit(
@@ -264,6 +281,7 @@ async def forget_free_code(
 
 __all__ = [
     "CODE_LIMITS",
+    "CODE_WAIT",
     "CodeKind",
     "CodeLimit",
     "CodeScope",
@@ -272,4 +290,5 @@ __all__ = [
     "code_limit",
     "forget_free_code",
     "reserve_code",
+    "wait_words",
 ]

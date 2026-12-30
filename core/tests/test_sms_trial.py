@@ -436,19 +436,20 @@ async def test_start_refuses_phone_verified_elsewhere(async_session):
         await _start(async_session, b)
 
 
-async def test_sixth_code_in_a_day_is_refused(async_session):
+async def test_codes_in_a_row_wait_three_minutes(async_session):
     org = await _org(async_session)
-    for _ in range(5):
+    for _ in range(3):
         await _start(async_session, org)
     with pytest.raises(CodeBudgetExceeded) as e:
         await _start(async_session, org)
     assert str(e.value) == (
-        "Your workspace asked for 5 codes in the last 24 hours. Try again later."
+        "Your workspace asked for many codes in a short time. "
+        "Try again in 3 minutes."
     )
-    assert e.value.retry_after == timedelta(hours=24)
-    issued = await _start(async_session, org, now=NOW + timedelta(hours=24))
+    assert e.value.retry_after == timedelta(minutes=3)
+    issued = await _start(async_session, org, now=NOW + timedelta(minutes=3))
     assert issued.code is not None
-    assert len(issued.row.code_send_log) == 1
+    assert len(issued.row.code_send_log) == 4
 
 
 async def test_same_verified_phone_sends_no_code(async_session):
@@ -606,48 +607,48 @@ async def test_confirm_race_second_workspace_gets_phone_taken(async_session):
 
 
 async def test_phone_code_cap_spans_workspaces(async_session):
-    a, b = await _org(async_session), await _org(async_session)
+    a, b, c = [await _org(async_session) for _ in range(3)]
     for _ in range(3):
         await _start(async_session, a)
+    # One workspace at its limit does not stop the phone's codes elsewhere.
     for _ in range(2):
         await _start(async_session, b)
     with pytest.raises(CodeBudgetExceeded) as e:
-        await _start(async_session, b)
-    assert e.value.retry_after == timedelta(hours=24)
+        await _start(async_session, c)
+    assert e.value.retry_after == timedelta(minutes=3)
     assert str(e.value) == (
-        "This phone got the maximum of 5 codes in the last 24 hours. "
-        "Try again later."
+        "This phone got many codes in a short time. Try again in 3 minutes."
     )
-    with pytest.raises(CodeBudgetExceeded):
-        await _start(async_session, a)
-    other = await _start(async_session, b, phone="+14155550143")
+    other = await _start(async_session, c, phone="+14155550143")
     assert other.code is not None
-    later = await _start(async_session, b, now=NOW + timedelta(hours=24))
+    later = await _start(async_session, c, now=NOW + timedelta(minutes=3))
     assert later.code is not None
 
 
 async def test_rotation_bypass_is_closed(async_session):
-    a, b = await _org(async_session), await _org(async_session)
-    for _ in range(4):
+    a, b, c = [await _org(async_session) for _ in range(3)]
+    for _ in range(2):
         await _start(async_session, a)
     await _start(async_session, a, phone="+14155550144")  # A moves to Q
     assert (await get_trial_phone(async_session, a)).phone_e164 == "+14155550144"
-    # The 4 codes A sent to PHONE still count: B gets one more, then is refused.
-    assert (await _start(async_session, b)).code is not None
+    # The 2 codes A sent to PHONE still count: 3 more fit, then none.
+    for _ in range(3):
+        assert (await _start(async_session, b)).code is not None
     with pytest.raises(CodeBudgetExceeded):
-        await _start(async_session, b)
+        await _start(async_session, c)
 
 
 async def test_rolling_window(async_session):
     org = await _org(async_session)
-    for h in (0, 5, 10, 15, 20):
+    # The limit per day, one code an hour.
+    for h in range(10):
         await _start(async_session, org, now=NOW + timedelta(hours=h))
     with pytest.raises(CodeBudgetExceeded) as e:
         await _start(async_session, org, now=NOW + timedelta(hours=23))
     assert e.value.retry_after == timedelta(hours=1)
     again = await _start(async_session, org, now=NOW + timedelta(hours=24, seconds=1))
     assert again.code is not None
-    assert len(again.row.code_send_log) == 5
+    assert len(again.row.code_send_log) == 10
 
 
 # --- claim_trial_send ---
@@ -915,11 +916,12 @@ async def test_non_canonical_phone_cannot_skip_the_taken_check(async_session):
 
 
 async def test_non_canonical_phone_counts_toward_the_phone_cap(async_session):
-    a, b = await _org(async_session), await _org(async_session)
-    for _ in range(5):
-        await _start(async_session, a)
+    a, b, c = [await _org(async_session) for _ in range(3)]
+    for org, n in ((a, 3), (b, 2)):
+        for _ in range(n):
+            await _start(async_session, org)
     with pytest.raises(CodeBudgetExceeded):
-        await _start(async_session, b, phone=PHONE + "\n")
+        await _start(async_session, c, phone=PHONE + "\n")
 
 
 @pytest.mark.parametrize(

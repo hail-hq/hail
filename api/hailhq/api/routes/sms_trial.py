@@ -249,8 +249,8 @@ async def get_sms_trial(
             {
                 429: {
                     "description": (
-                        "The workspace asked for, or the phone got, 5 codes "
-                        "in the last 24 hours, or too many codes went out. "
+                        "The workspace asked for, or the phone got, many "
+                        "codes in a short time, or too many codes went out. "
                         "Retry-After gives the wait in seconds."
                     ),
                     "headers": {
@@ -266,7 +266,7 @@ async def get_sms_trial(
         502: {
             "description": (
                 "The carrier did not answer. The code may still arrive "
-                "and counts toward the 5 codes."
+                "and counts toward the limit on codes."
             )
         },
     },
@@ -281,9 +281,9 @@ async def start_sms_trial_phone(
     The code expires in 10 minutes. A new code replaces the old one. A
     verified phone keeps getting trial texts until the new phone is
     confirmed; until then the new phone shows as pending_phone. Asking
-    again for the verified phone drops the waiting new phone. A
-    workspace or a phone gets at most 5 codes in 24 hours. Code texts are
-    free, need no credits and do not count as trial texts. Console sessions only.
+    again for the verified phone drops the waiting new phone. Past the limit
+    on codes, the `429` says when to try again. Code texts are free, need no
+    credits and do not count as trial texts. Console sessions only.
     """
     _require_console(principal)
     if await trial_sender(db) is None:
@@ -381,8 +381,8 @@ async def start_sms_trial_phone(
         )
     except Exception as exc:
         # A timeout or a dropped connection may come after the carrier sent
-        # the code, so keep the code and its use of the 5: otherwise a script
-        # gets unlimited code texts while the carrier is slow.
+        # the code, so keep the code and count it: otherwise a script gets
+        # unlimited code texts while the carrier is slow.
         logger.warning(
             "trial code send failed for organization_id=%s",
             principal.organization_id,
