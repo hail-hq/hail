@@ -1388,8 +1388,8 @@ def test_folders_of_killed_reads_are_deleted(tmp_path, monkeypatch) -> None:
         folder.mkdir()
         (folder / "file").write_bytes(b"x")
     past = time.time() - ingest_module.LEASE.total_seconds() - 60
-    os.utime(old, (past, past))
-    os.utime(other, (past, past))
+    for path in (old / "file", old, other / "file", other, new):
+        os.utime(path, (past, past))  # new/file: a download still writes to it
     ingest_module.sweep_folders()
     assert not old.exists() and new.exists() and other.exists()
 
@@ -1397,7 +1397,7 @@ def test_folders_of_killed_reads_are_deleted(tmp_path, monkeypatch) -> None:
 async def test_a_file_waits_for_disk_space_and_uses_no_try(
     async_session, worker, s3, monkeypatch
 ) -> None:
-    full = SimpleNamespace(free=0)
+    full = SimpleNamespace(free=0, total=1)
     monkeypatch.setattr(ingest_module.shutil, "disk_usage", lambda _: full)
     org = uuid.uuid4()
     doc_id = await add_document(async_session, s3, org, b"Hello there.")

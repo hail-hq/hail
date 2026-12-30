@@ -1558,7 +1558,10 @@ class _KnowledgeResource:
         ``ValueError`` for an id that is not a UUID."""
         doc_id = UUID(str(document_id))
         data = await self._http.request(
-            "POST", f"/knowledge/documents/{doc_id}/tags/find"
+            "POST",
+            f"/knowledge/documents/{doc_id}/tags/find",
+            # Hail reads the whole file before it answers.
+            timeout=300.0,
         )
         return KnowledgeTagFindResponse.model_validate(data)
 

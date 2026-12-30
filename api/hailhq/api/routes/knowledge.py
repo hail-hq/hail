@@ -64,7 +64,7 @@ from hailhq.core.knowledge.access import (
     upload_limits,
     workspace_full,
 )
-from hailhq.core.knowledge.ingest import FileRefused, read_stored_file
+from hailhq.core.knowledge.ingest import FileRefused, ReadTooSlow, read_stored_file
 from hailhq.core.knowledge.passages import CodeSearch, reply_pieces
 from hailhq.core.knowledge.tagger import (
     DAILY_TAG_CALLS,
@@ -841,7 +841,7 @@ async def find_knowledge_document_tags(
         except (_Busy, TimeoutError) as exc:
             raise unavailable from exc
         except FileRefused as exc:
-            if str(exc).startswith("reading the file took too long"):
+            if isinstance(exc, ReadTooSlow):
                 # Read once already at upload: a slow read now is load.
                 raise unavailable from exc
             raise HTTPException(

@@ -97,6 +97,7 @@ import asyncio
 import errno
 import json
 import logging
+import os
 import shutil
 import time
 from collections.abc import Callable
@@ -168,6 +169,7 @@ __all__ = [
     "STALE_AFTER",
     "FileRefused",
     "KnowledgeIngestWorker",
+    "ReadTooSlow",
     "decode_file",
     "read_stored_file",
 ]
@@ -188,13 +190,14 @@ _SPENT = "the file could not be read"
 # Where a stored file is read from, and the disk space a large one leaves
 # to the rest.
 _FOLDER = "hail-knowledge-"
-_DISK_KEPT_FREE = 2 * 1024**3
+_DISK_KEPT_FREE = 2 * 1024**3  # or a twentieth of the disk, when that is less
 _DISK_ERRORS = frozenset({errno.ENOSPC, errno.EDQUOT, errno.EROFS, errno.EACCES})
 _DAMAGED = "the file is damaged, so it does not open"
 _GONE_REASON = "the file is no longer stored"
 LEASE = timedelta(minutes=15)
 # Wall-clock limit of one decode. The child also has a 30 s CPU limit.
 DECODE_SECONDS = 60.0
+LARGE_DECODE_SECONDS = 180.0
 # Most pieces one file may give, whatever the workspace limit, so one file
 # never holds the embedding pass for long: 4 ticks (``EMBED_PER_TICK``).
 # About the longest PDF decode takes (``decode.MAX_PDF_PAGES``), and the
@@ -225,6 +228,10 @@ SessionFactory = Callable[[], AbstractAsyncContextManager[AsyncSession]]
 
 class FileRefused(Exception):
     """The file cannot be used; the message is for the customer."""
+
+
+class ReadTooSlow(FileRefused):
+    """The read ran out of time: the file, or a busy server."""
 
 
 class _Held(Exception):
@@ -800,6 +807,11 @@ class KnowledgeIngestWorker:
         try:
             await self._ingest_claimed(document_id, attempt)
         except FileRefused as exc:
+            if isinstance(exc, ReadTooSlow) and attempt < MAX_ATTEMPTS:
+                # The server may be busy: the file goes again.
+                logger.warning("knowledge: document %s read too slowly", document_id)
+                await self._finish(document_id, attempt, "pending")
+                return
             await self._finish(document_id, attempt, "failed", error=str(exc))
             logger.info("knowledge: document %s refused", document_id)
         except _Held:
@@ -1073,7 +1085,9 @@ def sweep_folders() -> None:
     read may take."""
     for folder in Path(gettempdir()).glob(f"{_FOLDER}*"):
         try:
-            if time.time() - folder.stat().st_mtime > LEASE.total_seconds():
+            # The file inside too: a slow download still writes to it.
+            last = max(p.stat().st_mtime for p in (folder, *folder.iterdir()))
+            if time.time() - last > LEASE.total_seconds():
                 shutil.rmtree(folder, ignore_errors=True)
         except OSError:
             continue
@@ -1086,8 +1100,9 @@ async def read_stored_file(
     disk and is read there, so its size costs no memory. ``ValueError`` when
     storage holds another size, ``FileRefused`` when it cannot be read. Used
     by the worker, the whole-file tag search and the tag backfill."""
-    kept_free = _DISK_KEPT_FREE if size > LARGE_FILE_BYTES else 0
-    if shutil.disk_usage(gettempdir()).free < size + kept_free:
+    disk = shutil.disk_usage(gettempdir())
+    large = size > LARGE_FILE_BYTES
+    if disk.free < size + (min(_DISK_KEPT_FREE, disk.total // 20) if large else 0):
         raise OSError(errno.ENOSPC, "not enough disk space to read the file")
     with TemporaryDirectory(prefix=_FOLDER) as folder:
         path = f"{folder}/file"
@@ -1106,11 +1121,15 @@ async def decode_file(content_type: str, path: str) -> dict:
             content_type,
             path,
             stdin=b"",
-            timeout_s=DECODE_SECONDS,
+            timeout_s=(
+                LARGE_DECODE_SECONDS
+                if os.path.getsize(path) > LARGE_FILE_BYTES
+                else DECODE_SECONDS
+            ),
             max_output=MAX_TEXT_BYTES * 2 + 1024 * 1024,
         )
     except TimeoutError:
-        raise FileRefused("reading the file took too long") from None
+        raise ReadTooSlow("reading the file took too long") from None
     except ValueError:
         raise FileRefused("the file could not be read") from None
     result = await asyncio.to_thread(json.loads, out)

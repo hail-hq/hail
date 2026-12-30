@@ -179,10 +179,10 @@ def documents_full_detail(limits: OrganizationKnowledge) -> str:
 
 def largest_file(limits: OrganizationKnowledge, content_type: str) -> int:
     """Over this, a file is too large whatever room there is (413). A plan
-    sells storage, so a plan row has no file limit of its own, only the
-    type's. A staff or self-hosted row keeps its ``max_file_bytes``."""
+    sells storage, so a row with a storage limit has no file limit of its
+    own, only the type's. A row without one keeps its ``max_file_bytes``."""
     largest = knowledge_max_bytes(content_type)
-    if limits.source == "plan" and limits.max_total_bytes is not None:
+    if limits.max_total_bytes is not None:
         return largest
     return min(largest, limits.max_file_bytes)
 

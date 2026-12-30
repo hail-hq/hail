@@ -92,7 +92,7 @@ MAX_CARD_CHARS = 2000
 # A PDF needs at least this much text per page on average, or it is a scan.
 MIN_PDF_CHARS_PER_PAGE = 20
 _CPU_SECONDS = 30
-_LARGE_CPU_SECONDS = 60
+_LARGE_CPU_SECONDS = 150
 _MEMORY_BYTES = 1024**3
 # A file over 25 MB gets more room: the PDF reader keeps parts it has read.
 # A small file never does: a small one that needs it is packed to unpack huge.
@@ -183,28 +183,32 @@ def _pages_per_open(pages: int, size: int, open_s: float) -> int:
 
 def _pdf(raw: bytes | str, budget: _Budget):
     before = time.process_time()
-    with _open_pdf(raw) as pdf:
+    pdf = _open_pdf(raw)
+    try:
         pages = len(pdf)
-    size = len(raw) if isinstance(raw, bytes) else os.path.getsize(raw)
-    step = _pages_per_open(pages, size, time.process_time() - before)
-    if pages > MAX_PDF_PAGES:
-        raise DecodeError(f"the PDF has more than {MAX_PDF_PAGES} pages")
-    blocks = []
-    chars = 0
-    for first in range(0, pages, step):
-        with _open_pdf(raw) as pdf:
-            for index in range(first, min(first + step, pages)):
-                page = pdf[index]
+        if pages > MAX_PDF_PAGES:
+            raise DecodeError(f"the PDF has more than {MAX_PDF_PAGES} pages")
+        size = len(raw) if isinstance(raw, bytes) else os.path.getsize(raw)
+        step = _pages_per_open(pages, size, time.process_time() - before)
+        blocks = []
+        chars = 0
+        for index in range(pages):
+            if index and index % step == 0:
+                pdf.close()
+                pdf = _open_pdf(raw)
+            page = pdf[index]
+            try:
+                textpage = page.get_textpage()
                 try:
-                    textpage = page.get_textpage()
-                    try:
-                        text = textpage.get_text_range()
-                    finally:
-                        textpage.close()
+                    text = textpage.get_text_range()
                 finally:
-                    page.close()
-                chars += len(text.strip())
-                blocks.extend(_paragraphs(text, index + 1, budget, markdown=False))
+                    textpage.close()
+            finally:
+                page.close()
+            chars += len(text.strip())
+            blocks.extend(_paragraphs(text, index + 1, budget, markdown=False))
+    finally:
+        pdf.close()
     if pages == 0 or chars < MIN_PDF_CHARS_PER_PAGE * pages:
         raise DecodeError(
             "the pages are pictures with no text in them, so there is nothing "
