@@ -118,8 +118,9 @@ KNOWLEDGE_LINK_MAX_BYTES = 25 * 1024 * 1024
 
 # How long an upload link works, and how many unused ones an org may hold.
 LINK_TTL = timedelta(minutes=15)
-# How long a direct upload may take (``POST /knowledge/uploads``): the
-# largest file on a slow connection. Each signed URL still works for minutes.
+# How long a direct upload may take in all (``POST /knowledge/uploads``): the
+# largest file on a slow connection. It expires after ``LINK_TTL``, and each
+# signed request renews that, so an abandoned one stops counting soon.
 DIRECT_UPLOAD_TTL = timedelta(hours=1)
 MAX_PENDING_LINKS = 50
 # The link sweep waits this long past a link's expiry, so a PUT whose body

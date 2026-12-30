@@ -7094,9 +7094,11 @@ paths:
 
         send the file, and call `POST /v1/knowledge/uploads/{id}/complete`.
 
-        Sign requests until `expires_at` (one hour). Without a browser, use
+        The upload expires at `expires_at` (15 minutes); each signed request
 
-        an upload link (`POST /v1/uploads`) instead."
+        renews that, up to one hour in all. Without a browser, use an upload
+
+        link (`POST /v1/uploads`) instead."
       operationId: create_knowledge_upload
       parameters:
         - name: authorization
@@ -7178,7 +7180,9 @@ paths:
 
         the rest: storage refuses any other size. The URL works for 5 minutes
 
-        at most, never past the upload's `expires_at`."
+        at most. Signing also renews the upload: 15 more minutes, up to one
+
+        hour after it started."
       operationId: sign_knowledge_upload
       parameters:
         - name: upload_id

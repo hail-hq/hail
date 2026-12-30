@@ -11,7 +11,13 @@ import zipfile
 import openpyxl
 import pytest
 from hailhq.core.isolated_process import run_isolated
-from hailhq.core.knowledge.decode import DOCX, XLSX, DecodeError, decode
+from hailhq.core.knowledge.decode import (
+    DOCX,
+    XLSX,
+    DecodeError,
+    decode,
+    memory_limit,
+)
 
 
 def make_pdf(pages: list[str]) -> bytes:
@@ -602,3 +608,8 @@ def test_a_very_wide_word_table_stops_at_the_text_limit(
     raw = make_docx(f"<w:tbl>{grid}{wide * 50}</w:tbl>")
     with pytest.raises(DecodeError, match="of text"):
         decode(DOCX, raw)
+
+
+def test_only_a_large_file_is_read_with_more_memory() -> None:
+    assert memory_limit(500_000) == memory_limit(25 * 1024**2) == 1024**3
+    assert memory_limit(100 * 1024**2) > 1024**3

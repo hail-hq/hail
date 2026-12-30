@@ -160,9 +160,36 @@ async def test_reserve_picks_the_key_under_the_org_folder(
     row = await async_session.get(FileUpload, UUID(body["id"]))
     assert row.uploaded_at is None and row.token_hash is None
     assert row.size_bytes == len(_MD)
-    # Long enough for the largest file on a slow connection.
+    # An abandoned upload stops counting toward the unused ones soon.
     left = row.link_expires_at - datetime.now(timezone.utc)
-    assert timedelta(minutes=55) < left <= timedelta(minutes=61)
+    assert timedelta(minutes=13) < left <= timedelta(minutes=16)
+
+
+@pytest.mark.parametrize(("age", "left"), [(10, 15), (50, 10), (59, 1)])
+async def test_signing_renews_an_upload_up_to_one_hour(
+    client, async_session, org_and_key, s3, age, left
+) -> None:
+    org, _, plain = org_and_key
+    await _turn_on(async_session, org)
+    up = (await _reserve(client, plain)).json()
+    await async_session.execute(
+        update(FileUpload)
+        .where(FileUpload.id == UUID(up["id"]))
+        .values(
+            created_at=text(f"now() - interval '{age} minutes'"),
+            link_expires_at=text("now() + interval '30 seconds'"),
+        )
+    )
+    await async_session.commit()
+    assert (await _sign(client, plain, up["id"], method="PUT")).status_code == 200
+    async_session.expire_all()
+    row = await async_session.get(FileUpload, UUID(up["id"]))
+    now = datetime.now(timezone.utc)
+    # The last minutes are not worth a write.
+    expected = left if left > 3 else 0.5
+    assert abs(row.link_expires_at - now - timedelta(minutes=expected)) < timedelta(
+        seconds=20
+    )
 
 
 async def test_direct_uploads_take_files_an_upload_link_cannot(
