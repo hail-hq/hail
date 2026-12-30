@@ -11,6 +11,12 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from .conftest import insert_org_and_key
 
 
+@pytest.fixture(autouse=True)
+def _no_integrations(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Starting the API asks Nango which tools are set up: never from a test."""
+    monkeypatch.setattr(settings, "nango_secret_key", "")
+
+
 @pytest.mark.asyncio
 async def test_lifespan_starts_without_webhook_secret_key(
     monkeypatch: pytest.MonkeyPatch,

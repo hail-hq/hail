@@ -4,6 +4,7 @@ Zendesk agent tools. Nango is faked; no network."""
 from __future__ import annotations
 
 import asyncio
+import time
 import uuid
 from typing import Any
 
@@ -381,8 +382,89 @@ async def test_a_ready_check_that_hangs_or_fails_oddly_is_not_ready(
         raise KeyError("data")
 
     monkeypatch.setattr(nango, "create_connect_session", session)
-    assert await nango.integration_ready(ORG, ["google-calendar"]) is False
+    assert await nango.integration_ready(["google-calendar"]) is False
     assert nango._ready == {}
+
+
+@pytest.fixture
+def ready_checks(monkeypatch: pytest.MonkeyPatch) -> dict:
+    """No answers held, and Nango's side of a check: what it was asked, and
+    the error it gives."""
+    side: dict = {"asked": [], "error": None}
+
+    async def session(_org, keys):
+        side["asked"].append(keys)
+        if side["error"]:
+            raise side["error"]
+
+    monkeypatch.setattr(settings, "nango_secret_key", "sk-test")
+    monkeypatch.setattr(nango, "_ready", {})
+    monkeypatch.setattr(nango, "_checks", {})
+    monkeypatch.setattr(nango, "create_connect_session", session)
+    return side
+
+
+@pytest.mark.parametrize("old", [True, False])
+async def test_a_search_answers_from_an_old_check_and_asks_again(
+    ready_checks: dict, old: bool
+) -> None:
+    hold = nango.READY_SECONDS if old else nango.NOT_READY_SECONDS
+    nango._ready[("crm",)] = (time.monotonic() - hold - 1, old)
+    assert await nango.integration_ready(["crm"]) is old
+    assert await nango.integration_ready(["crm"]) is old
+    await nango._checks[("crm",)]
+    assert ready_checks["asked"] == [["crm"]]
+    assert await nango.integration_ready(["crm"]) is True
+
+
+async def test_a_check_that_is_too_old_is_not_used(ready_checks: dict) -> None:
+    """A tool added in Nango long ago is found by the first search, and one
+    Nango stopped answering for loses its Connect button."""
+    now = time.monotonic()
+    nango._ready[("crm",)] = (now - 2 * nango.NOT_READY_SECONDS, False)
+    assert await nango.integration_ready(["crm"]) is True
+    nango._ready[("crm",)] = (now - 2 * nango.READY_SECONDS, True)
+    ready_checks["error"] = nango.NangoError(503, "down")
+    assert await nango.integration_ready(["crm"]) is False
+
+
+async def test_a_failed_check_keeps_the_last_answer_for_a_while(
+    ready_checks: dict,
+) -> None:
+    held = (time.monotonic() - nango.READY_SECONDS - 1, True)
+    nango._ready[("crm",)] = held
+    ready_checks["error"] = nango.NangoError(503, "down")
+    assert await nango.integration_ready(["crm"]) is True
+    await nango._checks[("crm",)]
+    assert nango._ready[("crm",)] == held
+
+
+async def test_every_tool_is_checked_ahead_and_again_after_a_failure(
+    monkeypatch: pytest.MonkeyPatch, ready_checks: dict
+) -> None:
+    monkeypatch.setattr(nango, "KEEP_READY_SECONDS", 0.01)
+    ready_checks["error"] = nango.NangoError(503, "down")
+    task = asyncio.create_task(nango.keep_ready([["crm"], ["desk-key", "desk"]]))
+    try:
+        async with asyncio.timeout(2):
+            while len(ready_checks["asked"]) < 4:
+                await asyncio.sleep(0.01)
+            ready_checks["error"] = None
+            while len(nango._ready) < 2:
+                await asyncio.sleep(0.01)
+    finally:
+        task.cancel()
+    asked = len(ready_checks["asked"])
+    assert await nango.integration_ready(["desk", "desk-key"]) is True
+    assert len(ready_checks["asked"]) == asked
+
+
+async def test_nothing_is_checked_ahead_when_integrations_are_off(
+    monkeypatch: pytest.MonkeyPatch, ready_checks: dict
+) -> None:
+    monkeypatch.setattr(settings, "nango_secret_key", "")
+    await nango.keep_ready([["crm"]])
+    assert ready_checks["asked"] == []
 
 
 async def test_nango_sends_the_secret_and_the_connection(monkeypatch) -> None:

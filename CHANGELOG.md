@@ -11,6 +11,7 @@ All notable changes to Hail are documented here. The format is based on [Keep a 
 
 ### Fixed
 
+- Integrations: searching for a tool is faster.
 - Texts and emails: after your agent books an appointment, its next replies remember it and stand by the time.
 
 ## [0.78.0] (2026-12-29)
