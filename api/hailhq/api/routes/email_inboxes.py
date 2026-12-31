@@ -57,6 +57,7 @@ from hailhq.core.schemas import (
 )
 from pydantic import ValidationError
 from sqlalchemy import func, select
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 logger = logging.getLogger(__name__)
@@ -237,8 +238,29 @@ async def _agent_domain(db: AsyncSession, organization_id: UUID) -> EmailDomain:
         if sd.kind == "hail_mail":
             return sd
     sd = new_hail_mail_row(organization_id)
-    db.add(sd)
-    await db.flush()
+    try:
+        async with db.begin_nested():
+            db.add(sd)
+            await db.flush()
+    except IntegrityError:
+        # A first send or the workspace's setup made the address at the same
+        # moment, without this lock: use that row (``resolve_hail_mail_sender``
+        # does the same). None: another workspace holds the prefix.
+        made = (
+            await db.execute(
+                select(EmailDomain)
+                .where(
+                    EmailDomain.organization_id == organization_id,
+                    EmailDomain.kind == "hail_mail",
+                )
+                .order_by(EmailDomain.created_at, EmailDomain.id)
+                .limit(1)
+                .with_for_update()
+            )
+        ).scalar_one_or_none()
+        if made is None:
+            raise
+        return made
     return sd
 
 
@@ -269,10 +291,26 @@ async def _new_agent_inbox(db: AsyncSession, agent: Agent) -> NewAgentInbox:
         inbox = existing.get(name)
         if inbox is None:
             break
+        if inbox.email_agent_id is not None or agent.status != "live":
+            # One that has an agent is never touched. A paused agent takes
+            # over none either: it would stop the address being answered.
+            continue
+        # Left with no agent (its agent was deleted). Read it again, locked:
+        # DELETE /email-inboxes/{id} does not wait on the locks held here.
+        inbox = (
+            await db.execute(
+                select(EmailInbox)
+                .where(EmailInbox.id == inbox.id)
+                .with_for_update()
+                .execution_options(populate_existing=True)
+            )
+        ).scalar_one_or_none()
+        if inbox is None:
+            # Deleted a moment ago: the name is free.
+            break
         if inbox.email_agent_id is None:
-            # Left with no agent (its agent was deleted): this agent answers
-            # it now, for the senders the email inbox was set to answer. One
-            # that has an agent is never touched.
+            # This agent answers it now, for the senders the email inbox was
+            # set to answer.
             inbox.email_agent_id = agent.id
             inbox.updated_at = datetime.now(timezone.utc)
             await db.flush()

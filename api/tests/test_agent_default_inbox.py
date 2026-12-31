@@ -434,6 +434,69 @@ async def test_a_taken_over_email_inbox_keeps_who_it_answers(
     ]
 
 
+async def test_a_paused_agent_takes_over_no_email_inbox(
+    client: httpx.AsyncClient, org_and_key: tuple, async_session: AsyncSession
+) -> None:
+    """Mail to an email inbox with no agent goes to the domain's agent; a
+    paused agent on it would stop the replies."""
+    org, _, plain = org_and_key
+    domain = await _address(client, plain)
+    made = await client.post(
+        f"/email-domains/{domain['id']}/inboxes",
+        json={"name": "front-desk"},
+        headers=_auth(plain),
+    )
+    assert made.status_code == 201, made.text
+    agent = await _create(client, plain, "Front Desk", status="paused")
+
+    by_name = {i.local_part: i for i in await _inboxes(async_session, org)}
+    assert by_name["front-desk"].email_agent_id is None
+    assert str(by_name["front-desk-2"].email_agent_id) == agent["id"]
+
+
+async def test_a_workspace_address_made_at_the_same_moment_is_used(
+    client: httpx.AsyncClient,
+    org_and_key: tuple,
+    async_session: AsyncSession,
+    session_factory,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A first send or the workspace's setup writes the hail-mail address
+    without the lock held here: the agent still gets its email inbox on it."""
+    monkeypatch.setattr(settings, "hail_mail_default_user_prefix", "hail")
+    org, _, plain = org_and_key
+    real = email_inboxes.new_hail_mail_row
+
+    def racing(organization_id):
+        row = real(organization_id)
+        clash = real(organization_id)
+
+        async def insert():
+            async with session_factory() as other:
+                other.add(clash)
+                await other.commit()
+
+        racing.task = asyncio.ensure_future(insert())
+        return row
+
+    monkeypatch.setattr(email_inboxes, "new_hail_mail_row", racing)
+    real_flush = AsyncSession.flush
+
+    async def flush_after_race(self, *args, **kwargs):
+        task = getattr(racing, "task", None)
+        if task is not None:
+            racing.task = None
+            await task
+        return await real_flush(self, *args, **kwargs)
+
+    monkeypatch.setattr(AsyncSession, "flush", flush_after_race)
+    agent = await _create(client, plain, "Front Desk")
+
+    assert agent["no_email_inbox_reason"] is None
+    (inbox,) = await _inboxes(async_session, org)
+    assert str(inbox.email_agent_id) == agent["id"]
+
+
 async def test_an_email_inbox_that_has_an_agent_is_never_taken_over(
     client: httpx.AsyncClient, org_and_key: tuple, async_session: AsyncSession
 ) -> None:
