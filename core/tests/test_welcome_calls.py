@@ -92,9 +92,19 @@ def test_the_passed_call_opens_from_what_happened() -> None:
     went_on = sample_caller_instructions(business, passed=True, earlier=earlier)
     fresh = sample_caller_instructions(business, passed=True)
     assert went_on.startswith(plain) and "move my cleaning" in went_on
-    claim = "you talked with the business's AI agent and asked for a person"
+    claim = "Say you asked for a person only if you did"
     assert claim in went_on
     # No pass on the agent call: a request of its own, nothing claimed.
     assert fresh.startswith(plain) and fresh != plain
     assert claim not in fresh and "move my cleaning" not in fresh
     assert "never say" in fresh.lower()
+
+
+def test_the_test_customer_fits_what_the_agent_does() -> None:
+    from hailhq.core.prompts import sample_caller_instructions
+
+    agent = sample_caller_instructions("Qualify leads for a solar installer.")
+    assert "the AI agent described below" in agent
+    # A number with no AI has no agent to speak of.
+    plain = sample_caller_instructions("Northgate Dental", has_agent=False)
+    assert "AI agent" not in plain and "Northgate Dental" in plain

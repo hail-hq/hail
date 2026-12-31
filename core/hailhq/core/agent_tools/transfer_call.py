@@ -33,7 +33,7 @@ from hailhq.core.agent_tools.spec import (
     ToolSpec,
 )
 from hailhq.core.handover import ON_CALL_LINE
-from hailhq.core.schemas import BROWSER
+from hailhq.core.schemas import BROWSER, PASS_TO_PHONE_META
 from hailhq.core.welcome_calls import sample_step
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -177,11 +177,14 @@ def bind(metadata: dict[str, Any]) -> ToolSpec | None:
     # The other party on this call: listed so the agent can explain, never
     # dialed (it would ring the phone already in use). In a sample nobody is
     # dialed: the agent says it passes the call, and Hail rings the person
-    # next with the passed call.
-    sample = sample_step(metadata) == "agent"
+    # next with the passed call. The same in a conversation from the browser
+    # whose passed call rings after it.
+    from_browser = metadata.get("transport") == BROWSER
+    rings_after = from_browser and metadata.get(PASS_TO_PHONE_META) is True
+    sample = rings_after or sample_step(metadata) == "agent"
     # A conversation from the browser has no phone number to ring from: the
     # tool's answer says who a phone call would reach.
-    browser = metadata.get("transport") == BROWSER
+    browser = from_browser and not sample
     on_call = set() if sample else {t["label"] for t in targets if t.get("on_call")}
 
     def _entry(t: dict) -> str:
@@ -357,10 +360,16 @@ def bind(metadata: dict[str, Any]) -> ToolSpec | None:
         "connected: say nothing before you call this tool, then tell the "
         "caller what its answer says. Never say that you are connecting them."
         if browser
-        else "First tell the caller you are connecting them, and that you are "
-        "still here while it rings so they can say stop if they change their "
-        "mind. This tool starts the ring and returns at once; say nothing "
-        "more unless the caller speaks."
+        else (
+            "Say nothing before you call this tool, then do what its answer "
+            "says. The person's phone rings after this conversation ends, so never "
+            "say that you stay on while it rings."
+            if rings_after
+            else "First tell the caller you are connecting them, and that you are "
+            "still here while it rings so they can say stop if they change their "
+            "mind. This tool starts the ring and returns at once; say nothing "
+            "more unless the caller speaks."
+        )
     )
     return dataclasses.replace(
         SPEC,

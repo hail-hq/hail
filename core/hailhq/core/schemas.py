@@ -338,6 +338,10 @@ BROWSER = "browser"
 BROWSER_TRIAL_META = "browser_trial"
 # On a browser row: the person's own confirmed "email" and "sms".
 BROWSER_CONTACTS_META = "browser_contacts"
+# In a browser conversation's dispatch: when the caller asks for a person, the
+# agent says it passes them on and ends the conversation. The person's own
+# phone rings next, as a test run's passed call (hailhq.core.welcome_calls).
+PASS_TO_PHONE_META = "pass_to_phone"
 
 
 def is_free_talk(transport: str, metadata: dict | None) -> bool:

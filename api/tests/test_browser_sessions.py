@@ -8,6 +8,7 @@ from unittest.mock import call as mock_call
 
 import jwt
 import pytest
+from hailhq.api import welcome_calls
 from hailhq.core import browser_calls
 from hailhq.core.browser_calls import browser_identity, close_unanswered
 from hailhq.core.config import settings
@@ -22,10 +23,12 @@ from hailhq.core.models import (
     EmailDomain,
     OrganizationMember,
     PhoneCheck,
+    PhoneNumber,
     UsageEvent,
     User,
     WebhookDelivery,
     WebhookSubscription,
+    WelcomeCall,
 )
 from livekit import api
 from sqlalchemy import select
@@ -518,3 +521,100 @@ async def test_a_handover_rings_nobody_and_names_the_person(
         assert response.json() == {channel: "skipped:browser_call"}
     sms_mock.send_sms.assert_not_awaited()
     email_mock.send_email.assert_not_awaited()
+
+
+def _passes(livekit_mock) -> bool:
+    sent = livekit_mock.dispatch_agent.await_args.kwargs["metadata"]
+    return sent.get("pass_to_phone", False)
+
+
+async def _person(db, body) -> None:
+    """Someone the agent can pass callers to."""
+    contact = Contact(
+        organization_id=uuid.UUID(body["organization_id"]),
+        name="Sam Lee",
+        phone_e164=PHONE,
+    )
+    db.add(contact)
+    await db.flush()
+    db.add(
+        AgentHandoverContact(
+            agent_id=uuid.UUID(body["agent_id"]),
+            contact_id=contact.id,
+            note="Owner",
+            position=0,
+        )
+    )
+    await db.commit()
+
+
+async def _line(db, e164="+12025550100") -> None:
+    """A pool line for the call after the talk. The dial keeps one spare."""
+    db.add(
+        PhoneNumber(
+            organization_id=None,
+            e164=e164,
+            country_code="US",
+            number_type="local",
+            capabilities=["voice"],
+            provider="twilio",
+            provider_resource_id="PN_pool",
+            provisioning_state="active",
+            is_pool=True,
+        )
+    )
+    await db.commit()
+
+
+async def test_the_signup_talk_passes_the_call_on(client, async_session, livekit_mock):
+    body = await seed(async_session)
+    await _line(async_session)
+    await _line(async_session, "+12025550101")
+    await _person(async_session, body)
+    response = await post(client, START, {**body, "ring_user_id": str(uuid.uuid4())})
+    assert response.status_code == 200, response.text
+    # A minute stays for the call after it.
+    assert response.json()["seconds"] == 240
+    assert response.json()["pass_to_phone"] is True
+    assert _passes(livekit_mock)
+
+
+@pytest.mark.parametrize(
+    "why",
+    ["not_proved", "ran", "opted_out", "nobody", "cap", "no_line", "no_spare_line"],
+)
+async def test_the_agent_never_promises_a_ring_that_will_not_come(
+    client, async_session, livekit_mock, monkeypatch, why
+):
+    body = await seed(async_session, verified=why != "not_proved")
+    if why != "no_line":
+        await _line(async_session)
+    if why not in ("no_line", "no_spare_line"):
+        await _line(async_session, "+12025550101")
+    if why != "nobody":
+        await _person(async_session, body)
+    if why == "cap":
+        monkeypatch.setattr(welcome_calls, "HOURLY_CAP", 0)
+    user = uuid.uuid4()
+    if why in ("ran", "opted_out"):
+        async_session.add(
+            WelcomeCall(
+                kind="sample" if why == "ran" else "welcome",
+                user_id=user,
+                organization_id=uuid.uuid4(),
+                phone_e164="+12025550188",
+                first_name="Sam",
+                workspace_name="Northgate Dental",
+                email=MINE,
+                status="answered",
+                due_at=datetime.now(timezone.utc),
+                opted_out_at=(
+                    datetime.now(timezone.utc) if why == "opted_out" else None
+                ),
+            )
+        )
+        await async_session.commit()
+    response = await post(client, START, {**body, "ring_user_id": str(user)})
+    assert response.status_code == 200, response.text
+    assert response.json()["pass_to_phone"] is False
+    assert not _passes(livekit_mock)

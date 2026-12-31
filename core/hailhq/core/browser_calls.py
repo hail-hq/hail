@@ -38,7 +38,12 @@ from hailhq.core.call_end_reasons import CallEndReason
 from hailhq.core.call_limits import default_call_limit_seconds
 from hailhq.core.compliance_gate import check_channel_suspended
 from hailhq.core.db import key_lock, org_lock
-from hailhq.core.free_tests import FREE_CALL_SECONDS, SETUP_SECONDS, free_calls_left
+from hailhq.core.free_tests import (
+    FREE_CALL_SECONDS,
+    MIN_PHONE_SECONDS,
+    SETUP_SECONDS,
+    free_calls_left,
+)
 from hailhq.core.handover import handover_targets
 from hailhq.core.inbound_calls import agent_metadata, organization_name
 from hailhq.core.integrations.store import talk_business_number
@@ -55,6 +60,7 @@ from hailhq.core.schemas import (
     BROWSER,
     BROWSER_CONTACTS_META,
     BROWSER_TRIAL_META,
+    PASS_TO_PHONE_META,
     TERMINAL_CALL_STATUSES,
 )
 from hailhq.core.webhook_fanout import call_event_data, fanout_call_event
@@ -136,10 +142,12 @@ async def _live_talk(
 
 
 async def _free_limit(
-    db: AsyncSession, org_id: UUID, limit: int, now: datetime
+    db: AsyncSession, org_id: UUID, limit: int, now: datetime, keep_call: bool
 ) -> int | Refusal:
     """The time limit of a free conversation, at most ``limit``: what the
-    workspace's other free calls leave (``hailhq.core.free_tests``)."""
+    workspace's other free calls leave (``hailhq.core.free_tests``).
+    ``keep_call`` leaves the seconds of one phone call after it, when there
+    are enough for both."""
     left = await free_calls_left(db, org_id, now)
     if left.seconds < FREE_TALK_MIN_SECONDS:
         # A free call still going holds its whole limit: some may come back.
@@ -158,7 +166,10 @@ async def _free_limit(
     )
     if running >= FREE_TALKS_AT_ONCE:
         return Refusal.BUSY
-    return min(limit, left.seconds)
+    seconds = left.seconds
+    if keep_call and seconds >= 2 * MIN_PHONE_SECONDS:
+        seconds -= MIN_PHONE_SECONDS
+    return min(limit, seconds)
 
 
 async def open_browser_call(
@@ -169,6 +180,8 @@ async def open_browser_call(
     request_id: UUID,
     contacts: dict[str, str | None],
     roomless: Collection[UUID] = (),
+    keep_call: bool = False,
+    pass_to_phone: bool = False,
 ) -> Opened | Refusal:
     """Check, price and write the ``Call`` row. Commits when it opens.
 
@@ -178,7 +191,11 @@ async def open_browser_call(
     workspace can be talked to, also a draft or one whose calls are off.
     ``roomless``: answered conversations whose room is gone. They are over
     and only wait to be closed, so they hold up no new one; their free
-    minutes stay counted, and their money stays held until that close."""
+    minutes stay counted, and their money stays held until that close.
+    ``keep_call``: a free one leaves the seconds of a phone call after it.
+    ``pass_to_phone``: a caller who asks for a person is passed on, and the
+    website rings the person's phone after it (``PASS_TO_PHONE_META``). Only
+    for an agent with people to pass callers to."""
     org_id = organization_id
     agent = await db.get(Agent, agent_id)
     if agent is None or agent.organization_id != org_id:
@@ -233,7 +250,7 @@ async def open_browser_call(
         if await has_paid(db, org_id):
             # One that is over may still hold the money until it is closed.
             return Refusal.ALREADY_RUNNING if roomless else Refusal.NO_CREDITS
-        allowed = await _free_limit(db, org_id, limit, now)
+        allowed = await _free_limit(db, org_id, limit, now, keep_call)
         if allowed is Refusal.FREE_USED and roomless:
             return Refusal.ALREADY_RUNNING  # it counts in full until closed
         if isinstance(allowed, Refusal):
@@ -303,6 +320,7 @@ async def open_browser_call(
             "transport": BROWSER,
             "browser_identity": browser_identity(call.id),
             BROWSER_TRIAL_META: free,
+            **({PASS_TO_PHONE_META: True} if pass_to_phone and targets else {}),
             "organization_id": str(org_id),
             "from_e164": None,
             "to_e164": None,

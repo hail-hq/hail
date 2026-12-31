@@ -16,6 +16,7 @@ from fastapi import APIRouter, Depends, HTTPException
 from fastapi.responses import JSONResponse
 from hailhq.api.routes.calls import get_livekit
 from hailhq.api.routes.internal.auth import verify_internal_request
+from hailhq.api.welcome_calls import passed_call_would_ring
 from hailhq.core.browser_calls import (
     SETUP_SECONDS,
     Refusal,
@@ -30,7 +31,12 @@ from hailhq.core.db import get_session
 from hailhq.core.livekit import LiveKitClient
 from hailhq.core.models import Call, OrganizationMember, User
 from hailhq.core.pool import phone_proved_by_code
-from hailhq.core.schemas import BROWSER, BROWSER_TRIAL_META, TERMINAL_CALL_STATUSES
+from hailhq.core.schemas import (
+    BROWSER,
+    BROWSER_TRIAL_META,
+    PASS_TO_PHONE_META,
+    TERMINAL_CALL_STATUSES,
+)
 from livekit import api
 from pydantic import BaseModel, Field
 from sqlalchemy import func, select
@@ -65,6 +71,12 @@ class Start(BaseModel):
     # the workspace confirmed it.
     email_recipient: str | None = Field(default=None, max_length=254)
     sms_recipient: str | None = Field(default=None, max_length=20)
+    # The signup test run: the user whose phone can ring after this
+    # conversation. A free one then leaves a minute for that call. Asked for a
+    # person, the agent passes the caller on and the conversation ends, when
+    # that call would ring (``Started.pass_to_phone``). The website then
+    # starts the test run with ``after_talk`` (/internal/welcome-calls).
+    ring_user_id: UUID | None = None
 
 
 class Started(BaseModel):
@@ -73,6 +85,8 @@ class Started(BaseModel):
     token: str
     seconds: int
     free: bool
+    # Asked for a person, the agent passes the caller to their own phone.
+    pass_to_phone: bool = False
 
 
 class Stop(BaseModel):
@@ -175,6 +189,10 @@ async def start(
     phone = body.sms_recipient
     if phone and not await phone_proved_by_code(db, org, phone):
         phone = None
+    ring_user = body.ring_user_id
+    passes = bool(
+        ring_user and phone and await passed_call_would_ring(db, org, ring_user, phone)
+    )
     ask = partial(
         open_browser_call,
         db,
@@ -185,6 +203,8 @@ async def start(
             "email": await _verified_email(db, org, body.email_recipient),
             "sms": phone,
         },
+        keep_call=ring_user is not None,
+        pass_to_phone=passes,
     )
     opened = await ask()
     if opened is Refusal.ALREADY_RUNNING:
@@ -216,6 +236,7 @@ async def start(
             token=_token(call),
             seconds=call.max_duration_seconds or 0,
             free=bool(call.metadata_.get(BROWSER_TRIAL_META)),
+            pass_to_phone=opened.metadata.get(PASS_TO_PHONE_META) is True,
         )
     except Exception:
         logger.warning("browser call_id=%s did not start", call.id, exc_info=True)
