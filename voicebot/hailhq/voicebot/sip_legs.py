@@ -141,7 +141,8 @@ def start_room_teardown(
     task = bridge_state.get("room_delete_task")
     if task is None:
         bridge_state["ending"] = True
-        bridge_state["ended_at"] = datetime.now(timezone.utc)
+        # A retry at shutdown keeps the time of the first hang-up.
+        bridge_state.setdefault("ended_at", datetime.now(timezone.utc))
         task = asyncio.create_task(
             drop_room(ctx, call_id, bridge_state.get("teardown_deadline"))
         )

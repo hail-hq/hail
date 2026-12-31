@@ -4130,8 +4130,9 @@ async def on_call_end(
             session.add(usage)
             await session.flush()
             usage_event_id = str(usage.id)
-        if transitioned and not talked:
-            # Nothing will be billed: give the money back to the next call now.
+        if transitioned and (not talked or duration_ms == 0):
+            # Nothing will be billed (no talk, or a hang-up before the answer
+            # was written): give the money back to the next call now.
             await session.execute(
                 delete(CallBalanceHold).where(CallBalanceHold.call_id == call_id)
             )

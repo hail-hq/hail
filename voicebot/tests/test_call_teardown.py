@@ -313,6 +313,7 @@ async def test_shutdown_retries_a_teardown_that_failed(monkeypatch, first_ok):
     monkeypatch.setattr(sip_legs, "drop_room", drop)
     state: dict = {"human": None, "connected": False, "teardown_deadline": 1.0}
     await agent._drop_call_room(ctx, state, CALL_ID)
+    hung_up_at = state["ended_at"]
     before = asyncio.get_running_loop().time()
     await agent.drop_handover_leg(ctx, state, CALL_ID, phone_leg_up=lambda: True)
     after = asyncio.get_running_loop().time()
@@ -326,6 +327,8 @@ async def test_shutdown_retries_a_teardown_that_failed(monkeypatch, first_ok):
         budget = agent._SHUTDOWN_TEARDOWN_SECONDS
         assert before + budget <= calls[1] <= after + budget
     assert state["room_disconnected"] is True
+    # The retry does not move the end of the call, nor its billed time.
+    assert state["ended_at"] is hung_up_at
 
 
 async def test_shutdown_skips_teardown_retry_with_no_leg_up(monkeypatch):

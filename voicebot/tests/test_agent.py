@@ -36,7 +36,13 @@ from hailhq.core.agent_tools.spec import BridgeRoute
 from hailhq.core.call_end_reasons import CallEndReason
 from hailhq.core.directory import DirectoryEntry
 from hailhq.core.disclosure import LINE_TELLS_RECORDING
-from hailhq.core.models import Call, CallEvent, PhoneNumber, UsageEvent
+from hailhq.core.models import (
+    Call,
+    CallBalanceHold,
+    CallEvent,
+    PhoneNumber,
+    UsageEvent,
+)
 from hailhq.core.phone_checks import PHONE_CHECK_RING_SECONDS, PHONE_CHECK_SETUP_SECONDS
 from hailhq.core.pool import CALL_META_FROM_POOL
 from hailhq.core.prompts import (
@@ -600,6 +606,11 @@ async def test_on_call_end_takes_the_time_of_the_hang_up(
     await async_session.execute(
         update(Call).where(Call.id == call_id).values(answered_at=answered)
     )
+    async_session.add(
+        CallBalanceHold(
+            call_id=call_id, cents=500, hold_until=now + timedelta(minutes=10)
+        )
+    )
     await async_session.commit()
     await on_call_end(
         call_id,
@@ -612,6 +623,9 @@ async def test_on_call_end_takes_the_time_of_the_hang_up(
         select(UsageEvent.units).where(UsageEvent.ref == str(call_id))
     )
     assert abs((units or 0) - seconds * 1000) < 5000
+    # With no usage row to price, the hold goes back at once.
+    held = (await async_session.scalars(select(CallBalanceHold.call_id))).all()
+    assert held == ([call_id] if seconds else [])
 
 
 async def test_on_call_end_inserts_usage_event(async_session: AsyncSession) -> None:
