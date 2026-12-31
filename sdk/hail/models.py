@@ -620,6 +620,15 @@ class PhoneCheckListResponse(BaseModel):
 AgentStatus = Literal["live", "paused"]
 
 
+class AgentEmailInbox(BaseModel):
+    """An email inbox an agent answers."""
+
+    id: str
+    address: str
+    # "members" or "anyone": who the agent answers at this address.
+    agent_scope: str = "members"
+
+
 class AgentHttpTool(BaseModel):
     """One of your APIs an agent may call (``http_tools`` on an agent).
     Header values are never returned, only their names."""
@@ -658,6 +667,11 @@ class AgentResponse(BaseModel):
     voice_enabled: bool = True
     sms_enabled: bool = True
     email_enabled: bool = True
+    # The email inboxes this agent answers, oldest first.
+    email_inboxes: list[AgentEmailInbox] = Field(default_factory=list)
+    # Only on the agent ``create_agent`` returns, when it got no email inbox
+    # of its own: "email_off", "plan_limit" or "unavailable".
+    no_email_inbox_reason: str | None = None
     knowledge: bool = True
     status: AgentStatus = "live"
     # People emailed a summary after each call: contact ids and

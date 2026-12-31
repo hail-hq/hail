@@ -320,6 +320,52 @@ def compose_hail_mail_address(workspace_prefix: str, name_prefix: str | None) ->
 # --------------------------------------------------------------------------- #
 
 
+def new_hail_mail_row(organization_id: UUID) -> EmailDomain:
+    """A workspace's hail-mail address as a new row, not yet added: its
+    prefixes come from the organization id. 503 when the deployment has no
+    base domain or workspace prefix for it."""
+    workspace_prefix, name_prefix = resolve_hail_mail_prefixes(
+        None, None, organization_id
+    )
+    address = compose_hail_mail_address(workspace_prefix, name_prefix)
+    sd = EmailDomain(
+        organization_id=organization_id,
+        kind="hail_mail",
+        domain=address,
+        local_prefix_workspace=workspace_prefix,
+        local_prefix_name=name_prefix,
+        verification_status="verified",
+        dns_records=[],
+        mail_from_domain=None,
+        provider="ses",
+        verified_at=datetime.now(timezone.utc),
+    )
+    return sd
+
+
+def refuse_unready_domain(
+    sd: EmailDomain, *, field: str, inbound_enabled: bool, sends_enabled: bool
+) -> None:
+    """422 naming ``field`` when no agent may answer mail to ``sd`` yet: a
+    custom domain must be verified, with inbound and sending on."""
+    # A hail-mail address always receives: the route is its own switch.
+    if sd.kind == "custom" and sd.verification_status != "verified":
+        raise unprocessable(
+            "verify this domain before an agent can answer its mail",
+            loc=["body", field],
+        )
+    if sd.kind == "custom" and not inbound_enabled:
+        raise unprocessable(
+            "turn on inbound for this domain before an agent can answer its mail",
+            loc=["body", field],
+        )
+    if sd.kind == "custom" and not sends_enabled:
+        raise unprocessable(
+            "turn on sending for this domain before an agent can answer its mail",
+            loc=["body", field],
+        )
+
+
 async def email_route_agent(
     db: AsyncSession,
     organization_id: UUID,
@@ -347,22 +393,9 @@ async def email_route_agent(
         )
     if agent.status != "live":
         raise unprocessable("this agent is paused", loc=["body", field])
-    # A hail-mail address always receives: the route is its own switch.
-    if sd.kind == "custom" and sd.verification_status != "verified":
-        raise unprocessable(
-            "verify this domain before an agent can answer its mail",
-            loc=["body", field],
-        )
-    if sd.kind == "custom" and not inbound_enabled:
-        raise unprocessable(
-            "turn on inbound for this domain before an agent can answer its mail",
-            loc=["body", field],
-        )
-    if sd.kind == "custom" and not sends_enabled:
-        raise unprocessable(
-            "turn on sending for this domain before an agent can answer its mail",
-            loc=["body", field],
-        )
+    refuse_unready_domain(
+        sd, field=field, inbound_enabled=inbound_enabled, sends_enabled=sends_enabled
+    )
     return agent
 
 

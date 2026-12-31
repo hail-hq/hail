@@ -66,7 +66,7 @@ A `place_call` or `send_sms` that reads like a sales or promotional message must
 | `create_contact`               | Add a manual contact: phone, email, or an extension on a connected phone system.                                               |
 | `list_agents`                  | List saved agents.                                                                                                             |
 | `get_agent`                    | Fetch one saved agent.                                                                                                         |
-| `create_agent`                 | Save an agent that answers calls and texts.                                                                                    |
+| `create_agent`                 | Save an agent that answers calls, texts and email. It gets its own email inbox ([agents](agents.md#email-inboxes)).            |
 | `update_agent`                 | Change an agent. `clear_fields` removes optional values.                                                                       |
 | `delete_agent`                 | Delete an agent. Destructive. Needs `confirm_name`.                                                                            |
 | `add_knowledge_document`       | Add an uploaded file to the knowledge base agents answer from ([agents](agents.md#answer-from-your-documents-knowledge-base)). |

@@ -2030,7 +2030,15 @@ _AGENT_SMS_ENABLED = _d(
     "Putting the agent on a number's texts turns this on."
 )
 _AGENT_EMAIL_ENABLED = _d(
-    "Whether this agent replies to mail on addresses routed to it."
+    "Whether this agent replies to mail on addresses routed to it. A new "
+    "agent with this on gets its own email inbox, named after it: the "
+    "result's ``email_inboxes`` holds its address, or "
+    "``no_email_inbox_reason`` says why there is none. That email inbox "
+    "answers anyone: every sender gets a reply, the agent can use its tools "
+    "for them (the team directory is left out for senders outside the "
+    "workspace), and each reply is charged. ``update_email_inbox`` with "
+    "``agent_scope`` ``members`` limits it to the workspace's members. "
+    "False creates none."
 )
 _AGENT_KNOWLEDGE = _d(
     "Whether this agent answers calls, texts and email from the workspace's "

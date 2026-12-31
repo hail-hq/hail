@@ -816,6 +816,35 @@ saved contact, and each email allows at most 3 sends.
 
 ### Email inboxes
 
+A new agent gets its own email inbox, named after it, and answers its mail at once:
+
+```bash
+curl -X POST https://api.hail.so/v1/agents -H "Authorization: Bearer $HAIL_API_KEY" \
+  -H "Content-Type: application/json" -d '{"name": "Front Desk", "system_prompt": "Help callers."}'
+```
+
+makes the email inbox `front-desk` on the workspace's own domain (verified, with inbound and sending
+on), or else on its hail-mail address. A workspace with no hail-mail address yet gets one. The
+response's `email_inboxes` holds the address; every agent response lists the email inboxes the
+agent answers.
+
+- The name is the agent's name in lowercase Latin letters and digits: accents fold to their letter
+  (`Réception` gives `reception`), other scripts are written in Latin letters (`Поддержка` gives
+  `podderzhka`), every run of spaces or punctuation is one `-`, and it is cut at 20 characters. A
+  name with no letter or digit gives `agent`.
+- A name another agent's email inbox has gets a number: `front-desk-2`. So does a name a domain's
+  operator answers itself, like `postmaster` or `abuse`. An email inbox of that name with no agent
+  is connected to the new agent instead, and keeps its `agent_scope`.
+- The email inbox answers anyone (`agent_scope: "anyone"`): every sender gets a reply, the agent can
+  use its tools for them (the team directory is left out for senders outside the workspace), and
+  each reply is charged like any email reply. `PATCH /v1/email-inboxes/{id}` with
+  `{"agent_scope": "members"}` limits it to the workspace's members.
+- The email inbox is the agent's own: an agent named `Support` on your domain answers mail to
+  `support@` from then on.
+- Renaming the agent keeps its address. Rename the email inbox with `PATCH /v1/email-inboxes/{id}`.
+- Send `email_enabled: false` to create an agent with no email inbox. When a new agent has none,
+  the response's `no_email_inbox_reason` says why: `email_off`, `plan_limit`, or `unavailable`.
+
 Give each team its own address on one email domain, each answered by its own agent:
 
 ```bash
@@ -867,7 +896,6 @@ call ends, or when the stale-call sweep closes the call. The reply age limit
   instructions or in texts it sends.
 - History the tool returns is sent to the agent's LLM, including a bring-your-own endpoint.
 - `send_sms` picks the number in this order:
-
   1. the dialed number, if it can text and is not bound to another agent.
      Bound to this agent: used. Free: it is bound to this agent when the agent
      has `sms_enabled`, else used unbound;

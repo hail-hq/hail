@@ -67,6 +67,12 @@ ROLE_MAILBOXES = frozenset(
     }
 )
 
+# The role names a domain's operator answers itself: RFC 2142's operations
+# mailboxes and the ones certificate authorities mail to prove control of a
+# domain. Hail never gives one to an agent by itself; a person may still
+# create an email inbox with such a name on their own domain.
+OPERATOR_MAILBOXES = ROLE_MAILBOXES - {"info", "marketing", "news", "sales", "support"}
+
 
 def org_prefix_from_id(org_id: uuid.UUID | str) -> str:
     """Derive a stable 8-char base32 token from an organization id.

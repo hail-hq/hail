@@ -36,6 +36,45 @@ func (e AgentCreateStatus) Valid() bool {
 	}
 }
 
+// Defines values for AgentEmailInboxAgentScope.
+const (
+	AgentEmailInboxAgentScopeAnyone  AgentEmailInboxAgentScope = "anyone"
+	AgentEmailInboxAgentScopeMembers AgentEmailInboxAgentScope = "members"
+)
+
+// Valid indicates whether the value is a known member of the AgentEmailInboxAgentScope enum.
+func (e AgentEmailInboxAgentScope) Valid() bool {
+	switch e {
+	case AgentEmailInboxAgentScopeAnyone:
+		return true
+	case AgentEmailInboxAgentScopeMembers:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for AgentResponseNoEmailInboxReason.
+const (
+	AgentResponseNoEmailInboxReasonEmailOff    AgentResponseNoEmailInboxReason = "email_off"
+	AgentResponseNoEmailInboxReasonPlanLimit   AgentResponseNoEmailInboxReason = "plan_limit"
+	AgentResponseNoEmailInboxReasonUnavailable AgentResponseNoEmailInboxReason = "unavailable"
+)
+
+// Valid indicates whether the value is a known member of the AgentResponseNoEmailInboxReason enum.
+func (e AgentResponseNoEmailInboxReason) Valid() bool {
+	switch e {
+	case AgentResponseNoEmailInboxReasonEmailOff:
+		return true
+	case AgentResponseNoEmailInboxReasonPlanLimit:
+		return true
+	case AgentResponseNoEmailInboxReasonUnavailable:
+		return true
+	default:
+		return false
+	}
+}
+
 // Defines values for AgentResponseStatus.
 const (
 	AgentResponseStatusLive   AgentResponseStatus = "live"
@@ -467,16 +506,16 @@ func (e EmailInboxPatchAgentScope) Valid() bool {
 
 // Defines values for EmailInboxResponseAgentScope.
 const (
-	Anyone  EmailInboxResponseAgentScope = "anyone"
-	Members EmailInboxResponseAgentScope = "members"
+	EmailInboxResponseAgentScopeAnyone  EmailInboxResponseAgentScope = "anyone"
+	EmailInboxResponseAgentScopeMembers EmailInboxResponseAgentScope = "members"
 )
 
 // Valid indicates whether the value is a known member of the EmailInboxResponseAgentScope enum.
 func (e EmailInboxResponseAgentScope) Valid() bool {
 	switch e {
-	case Anyone:
+	case EmailInboxResponseAgentScopeAnyone:
 		return true
-	case Members:
+	case EmailInboxResponseAgentScopeMembers:
 		return true
 	default:
 		return false
@@ -2993,28 +3032,28 @@ func (e FindNumberPlacesV1NumbersPlacesGetParamsCapabilities) Valid() bool {
 
 // Defines values for ListSmsV1SmsGetParamsStatus.
 const (
-	ListSmsV1SmsGetParamsStatusDelivered   ListSmsV1SmsGetParamsStatus = "delivered"
-	ListSmsV1SmsGetParamsStatusFailed      ListSmsV1SmsGetParamsStatus = "failed"
-	ListSmsV1SmsGetParamsStatusQueued      ListSmsV1SmsGetParamsStatus = "queued"
-	ListSmsV1SmsGetParamsStatusReceived    ListSmsV1SmsGetParamsStatus = "received"
-	ListSmsV1SmsGetParamsStatusSent        ListSmsV1SmsGetParamsStatus = "sent"
-	ListSmsV1SmsGetParamsStatusUndelivered ListSmsV1SmsGetParamsStatus = "undelivered"
+	Delivered   ListSmsV1SmsGetParamsStatus = "delivered"
+	Failed      ListSmsV1SmsGetParamsStatus = "failed"
+	Queued      ListSmsV1SmsGetParamsStatus = "queued"
+	Received    ListSmsV1SmsGetParamsStatus = "received"
+	Sent        ListSmsV1SmsGetParamsStatus = "sent"
+	Undelivered ListSmsV1SmsGetParamsStatus = "undelivered"
 )
 
 // Valid indicates whether the value is a known member of the ListSmsV1SmsGetParamsStatus enum.
 func (e ListSmsV1SmsGetParamsStatus) Valid() bool {
 	switch e {
-	case ListSmsV1SmsGetParamsStatusDelivered:
+	case Delivered:
 		return true
-	case ListSmsV1SmsGetParamsStatusFailed:
+	case Failed:
 		return true
-	case ListSmsV1SmsGetParamsStatusQueued:
+	case Queued:
 		return true
-	case ListSmsV1SmsGetParamsStatusReceived:
+	case Received:
 		return true
-	case ListSmsV1SmsGetParamsStatusSent:
+	case Sent:
 		return true
-	case ListSmsV1SmsGetParamsStatusUndelivered:
+	case Undelivered:
 		return true
 	default:
 		return false
@@ -3087,7 +3126,7 @@ type AgentCreate struct {
 	// CallSummaryTo People emailed a short summary after each call this agent takes, in or out: a contact's id, or `member:<user id>` for a team member, as GET /contacts returns them. A contact needs an email address. Each email is billed like any email. Off (empty) by default. You can also get call results with the `call.summarized` webhook, or have the agent add notes to your CRM or help desk with its tools.
 	CallSummaryTo *[]string `json:"call_summary_to,omitempty"`
 
-	// EmailEnabled Answer email on addresses that route email to this agent.
+	// EmailEnabled Answer email on addresses that route email to this agent. While true, a new agent gets its own email inbox, named after it; false creates none. That email inbox answers anyone: every sender gets a reply, the agent can use its tools for them (the team directory is left out for senders outside the workspace), and each reply is charged. PATCH /email-inboxes/{id} with agent_scope members limits it to the workspace's members.
 	EmailEnabled *bool `json:"email_enabled,omitempty"`
 
 	// FirstMessage Opening line. The AI line, when it is on, comes first. It is said as written, except that a start that only repeats the AI line (a hello, or that an AI agent is speaking for your business or for you) is usually left out (not on your own model). On a call the agent answers with Hail's built-in AI line, a short form of that line, in the call's language, goes after the greeting's first sentence (or first, when the greeting is one question). Omitted, empty or only spaces: on a call the agent answers, it speaks the AI line when it is on, then waits for the caller; on a call it places, its model usually writes a short opening after pickup.
@@ -3140,6 +3179,21 @@ type AgentCreate struct {
 // AgentCreateStatus 'paused' agents do not answer; calls to their numbers fail with end_reason 'no_agent'.
 type AgentCreateStatus string
 
+// AgentEmailInbox defines model for AgentEmailInbox.
+type AgentEmailInbox struct {
+	// Address The address people write to.
+	Address string `json:"address"`
+
+	// AgentScope Who the agent answers at this address: members (workspace members, and people replying to mail the agent sent) or anyone.
+	AgentScope AgentEmailInboxAgentScope `json:"agent_scope"`
+
+	// Id The email inbox's id.
+	Id openapi_types.UUID `json:"id"`
+}
+
+// AgentEmailInboxAgentScope Who the agent answers at this address: members (workspace members, and people replying to mail the agent sent) or anyone.
+type AgentEmailInboxAgentScope string
+
 // AgentListResponse defines model for AgentListResponse.
 type AgentListResponse struct {
 	// Items Agents, newest first.
@@ -3162,6 +3216,9 @@ type AgentResponse struct {
 
 	// EmailEnabled Whether the agent answers email.
 	EmailEnabled *bool `json:"email_enabled,omitempty"`
+
+	// EmailInboxes The email inboxes this agent answers, oldest first.
+	EmailInboxes *[]AgentEmailInbox `json:"email_inboxes,omitempty"`
 
 	// FirstMessage Opening line, placed with the AI line as on POST /agents, or null: on calls it answers, the agent waits for the caller after the AI line; on calls it places, its model usually writes an opening.
 	FirstMessage *string `json:"first_message"`
@@ -3196,6 +3253,9 @@ type AgentResponse struct {
 	// Name Display name, unique per organization.
 	Name string `json:"name"`
 
+	// NoEmailInboxReason Only on the response to POST /agents, when the new agent got no email inbox of its own: email_off (created with email_enabled false), plan_limit (the plan allows no more email inboxes), or unavailable (no email inbox could be made now). Null when it got one, listed in email_inboxes.
+	NoEmailInboxReason *AgentResponseNoEmailInboxReason `json:"no_email_inbox_reason,omitempty"`
+
 	// OrganizationId Organization that owns this agent.
 	OrganizationId openapi_types.UUID `json:"organization_id"`
 
@@ -3223,6 +3283,9 @@ type AgentResponse struct {
 	// VoiceEnabled Whether the agent answers calls.
 	VoiceEnabled bool `json:"voice_enabled"`
 }
+
+// AgentResponseNoEmailInboxReason Only on the response to POST /agents, when the new agent got no email inbox of its own: email_off (created with email_enabled false), plan_limit (the plan allows no more email inboxes), or unavailable (no email inbox could be made now). Null when it got one, listed in email_inboxes.
+type AgentResponseNoEmailInboxReason string
 
 // AgentResponseStatus 'live' or 'paused'.
 type AgentResponseStatus string
