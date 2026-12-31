@@ -873,11 +873,11 @@ psql "$DATABASE_URL" -c \
   searches by keywords only.
 - The database needs pgvector 0.8.0 or later (`halfvec` and iterative
   index scans).
-- All knowledge data together is capped at 1 GB of live data (each
+- All knowledge data together is capped at 4 GB of live data (each
   piece's text and search words plus about 6 KB for its vector and row;
   new uploads answer 409 past it).
   The abuse monitor also emails `HAIL_SUPPORT_EMAIL` once a day while the
-  whole database is over 1.5 GB (needs `HAIL_MAIL_BASE_DOMAIN`).
+  whole database is over 3 GB (needs `HAIL_MAIL_BASE_DOMAIN`).
 
 ## Carry-forwards / open work
 

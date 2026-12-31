@@ -125,7 +125,9 @@ __all__ = [
 logger = logging.getLogger(__name__)
 T = TypeVar("T")
 
-GLOBAL_MAX_BYTES = 1024**3
+# Over ``db_size_alert.ALERT_BYTES``, so Hail hears of it before a file is
+# refused.
+GLOBAL_MAX_BYTES = 4 * 1024**3
 # A workspace with more pieces than this is searched in SQL during calls
 # instead of being loaded into each call's memory (hailhq.voicebot.knowledge).
 # 5,000 pieces is about 7.5 MB of vectors plus their text per call.
