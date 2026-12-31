@@ -103,18 +103,16 @@
         "business": {
           "accepted": true,
           "items": [
+            "id_document",
             "contact_details",
             "proof_of_address",
             "company_registration",
-            "company_name",
-            {
-              "other": "Name of Authorized Representative"
-            }
+            "company_name"
           ]
         }
       },
       "last_verified": "2026-12-28",
-      "last_changed_at": "2026-11-04",
+      "last_changed_at": "2026-12-28",
       "verification_method": "carrier-sync",
       "verified_by": "twilio-api-sync",
       "source_url": "https://www.twilio.com/docs/phone-numbers/pricing",
@@ -147,18 +145,16 @@
         "business": {
           "accepted": true,
           "items": [
+            "id_document",
             "contact_details",
             "proof_of_address",
             "company_registration",
-            "company_name",
-            {
-              "other": "Name of Authorized Representative"
-            }
+            "company_name"
           ]
         }
       },
       "last_verified": "2026-12-28",
-      "last_changed_at": "2026-11-04",
+      "last_changed_at": "2026-12-28",
       "verification_method": "carrier-sync",
       "verified_by": "twilio-api-sync",
       "source_url": "https://www.twilio.com/docs/phone-numbers/pricing",
@@ -187,17 +183,15 @@
         "business": {
           "accepted": true,
           "items": [
+            "id_document",
             "contact_details",
             "company_registration",
-            "company_name",
-            {
-              "other": "Name of Authorized Representative"
-            }
+            "company_name"
           ]
         }
       },
       "last_verified": "2026-12-28",
-      "last_changed_at": "2026-11-04",
+      "last_changed_at": "2026-12-28",
       "verification_method": "carrier-sync",
       "verified_by": "twilio-api-sync",
       "source_url": "https://www.twilio.com/docs/phone-numbers/pricing",
@@ -933,12 +927,10 @@
         "business": {
           "accepted": true,
           "items": [
+            "id_document",
             "contact_details",
             "company_registration",
             "company_name",
-            {
-              "other": "Name of Authorized Representative"
-            },
             {
               "other": "Authorization of Authorized Representative"
             },
@@ -949,7 +941,7 @@
         }
       },
       "last_verified": "2026-12-25",
-      "last_changed_at": "2026-11-04",
+      "last_changed_at": "2026-12-28",
       "verification_method": "carrier-sync",
       "verified_by": "twilio-api-sync",
       "source_url": "https://www.twilio.com/docs/phone-numbers/pricing",
@@ -1785,15 +1777,12 @@
             "id_document",
             "proof_of_address",
             "company_registration",
-            "company_name",
-            {
-              "other": "Proof of Business Name"
-            }
+            "company_name"
           ]
         }
       },
       "last_verified": "2026-12-28",
-      "last_changed_at": "2026-11-04",
+      "last_changed_at": "2026-12-28",
       "verification_method": "carrier-sync",
       "verified_by": "twilio-api-sync",
       "source_url": "https://www.twilio.com/docs/phone-numbers/pricing",
@@ -1903,17 +1892,15 @@
         "business": {
           "accepted": true,
           "items": [
+            "id_document",
             "proof_of_address",
             "company_registration",
-            "company_name",
-            {
-              "other": "Name of Authorized Representative"
-            }
+            "company_name"
           ]
         }
       },
       "last_verified": "2026-12-28",
-      "last_changed_at": "2026-11-04",
+      "last_changed_at": "2026-12-28",
       "verification_method": "carrier-sync",
       "verified_by": "twilio-api-sync",
       "source_url": "https://www.twilio.com/docs/phone-numbers/pricing",
@@ -2070,20 +2057,18 @@
         "business": {
           "accepted": true,
           "items": [
+            "id_document",
             "birth_date",
             "personal_details",
             "contact_details",
             "proof_of_address",
             "company_id",
-            "company_name",
-            {
-              "other": "Name of Authorized Representative"
-            }
+            "company_name"
           ]
         }
       },
       "last_verified": "2026-12-28",
-      "last_changed_at": "2026-11-04",
+      "last_changed_at": "2026-12-28",
       "verification_method": "carrier-sync",
       "verified_by": "twilio-api-sync",
       "source_url": "https://www.twilio.com/docs/phone-numbers/pricing",
@@ -2109,20 +2094,18 @@
         "business": {
           "accepted": true,
           "items": [
+            "id_document",
             "birth_date",
             "personal_details",
             "contact_details",
             "proof_of_address",
             "company_id",
-            "company_name",
-            {
-              "other": "Name of Authorized Representative"
-            }
+            "company_name"
           ]
         }
       },
       "last_verified": "2026-11-30",
-      "last_changed_at": "2026-11-04",
+      "last_changed_at": "2026-12-28",
       "verification_method": "carrier-sync",
       "verified_by": "twilio-api-sync",
       "source_url": "https://www.twilio.com/docs/phone-numbers/pricing",
@@ -2778,12 +2761,10 @@
         "business": {
           "accepted": true,
           "items": [
+            "id_document",
             "proof_of_address",
             "company_registration",
             "company_name",
-            {
-              "other": "Name of authorized representative or legal representative"
-            },
             {
               "other": "Letter of Declaration"
             }
@@ -2791,7 +2772,7 @@
         }
       },
       "last_verified": "2026-12-28",
-      "last_changed_at": "2026-11-04",
+      "last_changed_at": "2026-12-28",
       "verification_method": "carrier-sync",
       "verified_by": "twilio-api-sync",
       "source_url": "https://www.twilio.com/docs/phone-numbers/pricing",
@@ -2853,7 +2834,6 @@
         "business": {
           "accepted": true,
           "items": [
-            "id_document",
             "proof_of_address",
             "company_registration",
             "company_id",
@@ -2862,7 +2842,7 @@
         }
       },
       "last_verified": "2026-12-28",
-      "last_changed_at": "2026-11-04",
+      "last_changed_at": "2026-12-28",
       "verification_method": "carrier-sync",
       "verified_by": "twilio-api-sync",
       "source_url": "https://www.twilio.com/docs/phone-numbers/pricing",
@@ -3084,19 +3064,13 @@
             "company_registration",
             "company_name",
             {
-              "other": "Name of Authorized Representative"
-            },
-            {
-              "other": "Trade Registry Number or Fiscal Number"
-            },
-            {
               "other": "Authorization of Representative"
             }
           ]
         }
       },
       "last_verified": "2026-12-28",
-      "last_changed_at": "2026-11-04",
+      "last_changed_at": "2026-12-28",
       "verification_method": "carrier-sync",
       "verified_by": "twilio-api-sync",
       "source_url": "https://www.twilio.com/docs/phone-numbers/pricing",
@@ -3152,19 +3126,13 @@
             "company_registration",
             "company_name",
             {
-              "other": "Name of Authorized Representative"
-            },
-            {
-              "other": "Trade Registry Number or Fiscal Number"
-            },
-            {
               "other": "Authorization of Representative"
             }
           ]
         }
       },
       "last_verified": "2026-12-28",
-      "last_changed_at": "2026-11-04",
+      "last_changed_at": "2026-12-28",
       "verification_method": "carrier-sync",
       "verified_by": "twilio-api-sync",
       "source_url": "https://www.twilio.com/docs/phone-numbers/pricing",
@@ -3273,12 +3241,10 @@
         "business": {
           "accepted": true,
           "items": [
+            "id_document",
             "contact_details",
             "company_registration",
             "company_name",
-            {
-              "other": "Name of Authorized Representative"
-            },
             {
               "other": "Authorization of Authorized Representative"
             },
@@ -3289,7 +3255,7 @@
         }
       },
       "last_verified": "2026-12-25",
-      "last_changed_at": "2026-11-04",
+      "last_changed_at": "2026-12-28",
       "verification_method": "carrier-sync",
       "verified_by": "twilio-api-sync",
       "source_url": "https://www.twilio.com/docs/phone-numbers/pricing",
@@ -3387,11 +3353,9 @@
             "id_document",
             "contact_details",
             "proof_of_address",
+            "company_registration",
             "company_id",
             "company_name",
-            {
-              "other": "Proof of business name"
-            },
             {
               "other": "Proof of Corporate Registration Number"
             },
@@ -3402,7 +3366,7 @@
         }
       },
       "last_verified": "2026-12-28",
-      "last_changed_at": "2026-11-04",
+      "last_changed_at": "2026-12-28",
       "verification_method": "carrier-sync",
       "verified_by": "twilio-api-sync",
       "source_url": "https://www.twilio.com/docs/phone-numbers/pricing",
@@ -3595,7 +3559,7 @@
       "verification_required": true,
       "available": true,
       "last_verified": "2026-11-02",
-      "last_changed_at": "2026-11-04",
+      "last_changed_at": "2026-12-28",
       "verification_method": "carrier-sync",
       "verified_by": "twilio-sync",
       "source_url": "https://www.twilio.com/en-us/voice/pricing/za",
@@ -3618,10 +3582,7 @@
             "contact_details",
             "proof_of_address",
             "company_registration",
-            "company_name",
-            {
-              "other": "Proof of Authorized Representative Name"
-            }
+            "company_name"
           ]
         }
       },
@@ -3657,15 +3618,12 @@
             "contact_details",
             "proof_of_address",
             "company_registration",
-            "company_name",
-            {
-              "other": "Proof of Authorized Representative Name"
-            }
+            "company_name"
           ]
         }
       },
       "last_verified": "2026-12-28",
-      "last_changed_at": "2026-11-04",
+      "last_changed_at": "2026-12-28",
       "verification_method": "carrier-sync",
       "verified_by": "twilio-api-sync",
       "source_url": "https://www.twilio.com/docs/phone-numbers/pricing",

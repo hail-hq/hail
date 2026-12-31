@@ -600,14 +600,12 @@
             "contact_details",
             "proof_of_address",
             "address_in_country",
-            {
-              "other": "Cartão CNPJ - Comprovante de Inscrição e Situação Cadastral (Business Use Only)"
-            }
+            "company_registration"
           ]
         }
       },
       "last_verified": "2026-12-28",
-      "last_changed_at": "2026-11-04",
+      "last_changed_at": "2026-12-28",
       "verification_method": "carrier-sync",
       "verified_by": "telnyx-api-sync",
       "source_url": "https://developers.telnyx.com/api/numbers/list-available-phone-numbers",
@@ -744,7 +742,6 @@
       "verification_required": false,
       "available": true,
       "setup_usd": "1.00",
-      "notes": "monthly price varies by number: 1.00 to 2.00 USD in a sample of 5",
       "requirements": null,
       "last_verified": "2026-12-28",
       "last_changed_at": "2026-09-25",
@@ -2368,6 +2365,7 @@
         "person": {
           "accepted": true,
           "items": [
+            "id_document",
             "contact_details",
             "proof_of_address",
             "address_in_country",
@@ -2382,6 +2380,7 @@
             "contact_details",
             "proof_of_address",
             "address_in_country",
+            "company_registration",
             {
               "other": "Georgia Registration Form"
             }
@@ -2389,7 +2388,7 @@
         }
       },
       "last_verified": "2026-12-28",
-      "last_changed_at": "2026-11-04",
+      "last_changed_at": "2026-12-28",
       "verification_method": "carrier-sync",
       "verified_by": "telnyx-api-sync",
       "source_url": "https://developers.telnyx.com/api/numbers/list-available-phone-numbers",
@@ -3033,9 +3032,6 @@
               "other": "Power of Attorney "
             },
             {
-              "other": "Company PAN Card"
-            },
-            {
               "other": "Board Resolution / Authorised Signatory Letter"
             },
             {
@@ -3048,7 +3044,7 @@
         }
       },
       "last_verified": "2026-12-28",
-      "last_changed_at": "2026-11-04",
+      "last_changed_at": "2026-12-28",
       "verification_method": "carrier-sync",
       "verified_by": "telnyx-api-sync",
       "source_url": "https://developers.telnyx.com/api/numbers/list-available-phone-numbers",
@@ -5102,15 +5098,12 @@
             "company_registration",
             {
               "other": "Recently Signed Letter of Intent (LOI) Within 1 Month"
-            },
-            {
-              "other": "APR Registration document (Serbia only)"
             }
           ]
         }
       },
       "last_verified": "2026-12-28",
-      "last_changed_at": "2026-11-23",
+      "last_changed_at": "2026-12-28",
       "verification_method": "carrier-sync",
       "verified_by": "telnyx-api-sync",
       "source_url": "https://developers.telnyx.com/api/numbers/list-available-phone-numbers",
@@ -5894,6 +5887,7 @@
       "verification_required": false,
       "available": true,
       "setup_usd": "1.00",
+      "notes": "monthly price varies by number: 1.00 to 40.00 USD in a sample of 5",
       "requirements": null,
       "last_verified": "2026-12-28",
       "last_changed_at": "2026-09-25",
@@ -5925,19 +5919,17 @@
           "items": [
             "id_document",
             "contact_details",
+            "proof_of_address",
             "address_in_country",
             "company_registration",
             {
               "other": "Recently Signed Letter of Intent (LOI) Within 1 Month"
-            },
-            {
-              "other": "Utility Bill (Not Older Than 3 Months)"
             }
           ]
         }
       },
       "last_verified": "2026-12-28",
-      "last_changed_at": "2026-12-25",
+      "last_changed_at": "2026-12-28",
       "verification_method": "carrier-sync",
       "verified_by": "telnyx-api-sync",
       "source_url": "https://developers.telnyx.com/api/numbers/list-available-phone-numbers",
