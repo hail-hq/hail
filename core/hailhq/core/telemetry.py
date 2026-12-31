@@ -60,6 +60,7 @@ logger = logging.getLogger(__name__)
 _configured_pid: int | None = None
 _span_processor: BatchSpanProcessor | None = None
 _extra_providers: list[TracerProvider] = []
+_analytics_batch_urls: tuple[str, ...] = ()
 _CONTENT = re.compile(
     r"(?:^|[._])(?:arguments|result|body|content|messages|"
     r"input_messages|output_messages|system_instructions|tool[._]definitions|"
@@ -293,6 +294,12 @@ def private_span(
     )
 
 
+def set_analytics_batch_url(url: str | None) -> None:
+    """Use the endpoint resolved by the optional MCP analytics client."""
+    global _analytics_batch_urls
+    _analytics_batch_urls = tuple(url_variants(url)) if url else ()
+
+
 def _is_noise(span: ReadableSpan, *, service_name: str | None) -> bool:
     attributes = span.attributes or {}
     if (
@@ -312,7 +319,6 @@ def _is_noise(span: ReadableSpan, *, service_name: str | None) -> bool:
     status = attributes.get(
         "http.response.status_code", attributes.get("http.status_code")
     )
-    # Keep the existing server-side filters for unmatched scanner requests.
     method = attributes.get("mcp.method.name")
     if isinstance(method, str) or span.kind == SpanKind.CLIENT:
         if (
@@ -330,9 +336,8 @@ def _is_noise(span: ReadableSpan, *, service_name: str | None) -> bool:
         and status == 200
         and attributes.get("http.request.method", attributes.get("http.method"))
         == "POST"
-        and settings.next_public_posthog_host
         and attributes.get("url.full", attributes.get("http.url"))
-        in url_variants(join_url(settings.next_public_posthog_host, "batch"))
+        in _analytics_batch_urls
     ):
         return True
     if isinstance(route, str) and route.startswith("/.well-known/"):

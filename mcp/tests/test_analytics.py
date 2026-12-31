@@ -10,6 +10,7 @@ from __future__ import annotations
 import asyncio
 import importlib
 import json
+from unittest.mock import Mock
 
 import httpx
 import pytest
@@ -25,6 +26,32 @@ _USER = "00000000-0000-0000-0000-0000000000bb"
 _EMAIL = "actor@example.org"
 _NAME = "Example Actor"
 _MODEL = "claude-test"
+
+
+@pytest.mark.parametrize(
+    "host", ["", "https://eu.posthog.com", "https://events.example.test/"]
+)
+def test_telemetry_uses_the_client_ingestion_endpoint(monkeypatch, host):
+    monkeypatch.setattr(analytics.settings, "next_public_posthog_key", "test-key")
+    monkeypatch.setattr(analytics.settings, "next_public_posthog_host", host)
+    monkeypatch.setattr(analytics, "instrument", Mock())
+    monkeypatch.setattr(analytics, "resolve_actor_for_analytics", Mock())
+    monkeypatch.setattr(analytics, "_per_user", False)
+    register = Mock()
+    monkeypatch.setattr(analytics, "set_analytics_batch_url", register)
+    client = analytics.Posthog("test-key", host=host or None, send=False)
+    try:
+        monkeypatch.setattr(analytics, "Posthog", Mock(return_value=client))
+        assert analytics.instrument_analytics(object(), analytics.AuthMode.STATIC_KEY)
+        register.assert_called_with(analytics.join_url(client.host, "batch"))
+        monkeypatch.setattr(analytics.settings, "next_public_posthog_key", "")
+        assert (
+            analytics.instrument_analytics(object(), analytics.AuthMode.STATIC_KEY)
+            is None
+        )
+        register.assert_called_with(None)
+    finally:
+        client.shutdown()
 
 
 def _body(resp: httpx.Response) -> dict:

@@ -712,7 +712,9 @@ def _no_api(monkeypatch, aclose=None) -> None:
     )
 
 
-async def test_worker_drain_logs_once_at_debug(monkeypatch, tmp_path, caplog) -> None:
+async def test_routine_worker_start_and_drain_are_quiet(
+    monkeypatch, tmp_path, caplog
+) -> None:
     flag = tmp_path / "hail-draining"
     flag.touch()
     monkeypatch.setattr(textbot, "DRAIN_FLAG", flag)
@@ -721,10 +723,7 @@ async def test_worker_drain_logs_once_at_debug(monkeypatch, tmp_path, caplog) ->
     _no_api(monkeypatch)
     with caplog.at_level(logging.DEBUG, logger=textbot.logger.name):
         await asyncio.wait_for(textbot.run_forever(), timeout=2)
-    records = [r for r in caplog.records if r.name == textbot.logger.name]
-    # One start and one drain per process, regardless of the number of pollers.
-    assert [r.levelno for r in records] == [logging.DEBUG, logging.DEBUG]
-    assert "drain" in records[-1].getMessage()
+    assert not any(r.name == textbot.logger.name for r in caplog.records)
 
 
 async def test_worker_failure_keeps_the_exception(

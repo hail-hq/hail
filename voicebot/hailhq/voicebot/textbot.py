@@ -412,7 +412,6 @@ async def _analysis_poll_loop(
 async def run_forever(stop: threading.Event | None = None) -> None:
     api = AgentApiClient(settings.hail_api_url, settings.hail_internal_secret)
     n = settings.hail_text_reply_concurrency
-    logger.debug("pollers started (%s per queue, poll every %ss)", n, POLL_SECONDS)
     try:
         # Separate tasks: a slow email model call must not delay a text reply.
         await asyncio.gather(
@@ -431,7 +430,6 @@ async def run_forever(stop: threading.Event | None = None) -> None:
                 # calls (in child processes with their own engines). The
                 # pollers have stopped, so return this process's connections.
                 await dispose_engine()
-                logger.debug("pollers stopped for voicebot drain")
 
 
 def start_thread() -> threading.Thread | None:

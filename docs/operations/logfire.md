@@ -115,8 +115,9 @@ phone numbers and credential patterns. Free-form application logs must still
 avoid sensitive data; regex redaction cannot identify arbitrary personal prose.
 Database audit records are independent of these filters. Uvicorn skips the
 access log line for a successful `GET /healthz` (200) on both HTTP services.
-Failed probes still appear in the container logs. Set the voicebot log level
-to debug to see the per-call tool list and worker start and drain messages.
+Failed probes still appear in the container logs. The voicebot omits per-call
+tool lists and routine poller starts and stops. Worker failures still log
+the exception.
 
 Histograms report new observations per export interval (delta). Idle routes
 no longer repeat their last response sizes and timings. To count requests

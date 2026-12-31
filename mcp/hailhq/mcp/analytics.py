@@ -23,6 +23,8 @@ import re
 from typing import Any
 
 from hailhq.core.config import settings
+from hailhq.core.telemetry import set_analytics_batch_url
+from hailhq.core.urls import join_url
 from hailhq.mcp.auth import AuthMode
 from hailhq.mcp.discovery_auth import DISCOVERY_BEARER
 from hailhq.mcp.tools import cached_actor, resolve_actor_for_analytics
@@ -210,6 +212,7 @@ class Analytics:
 def instrument_analytics(server: Any, mode: AuthMode) -> Analytics | None:
     """Instrument ``server`` for tool-call analytics. ``None`` when off."""
     global _per_user
+    set_analytics_batch_url(None)
     resolve_actor_for_analytics(False)
     _per_user = mode is AuthMode.OAUTH_RS
     token = settings.next_public_posthog_key
@@ -228,6 +231,8 @@ def instrument_analytics(server: Any, mode: AuthMode) -> Analytics | None:
             server_build=settings.logfire_service_version or None,
         )
         handle = instrument(server, client, options)
+        # The SDK supplies the default host and maps regional app URLs to ingestion.
+        set_analytics_batch_url(join_url(client.host, "batch"))
         resolve_actor_for_analytics(True)
         return Analytics(client, handle)
     except Exception:  # analytics must never block startup

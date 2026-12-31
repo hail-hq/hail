@@ -223,7 +223,7 @@ def test_mcp_keeps_initialization_failures_and_warnings():
 
 def test_only_successful_mcp_analytics_uploads_are_hidden(monkeypatch):
     host = "https://analytics.example.test/"
-    monkeypatch.setattr(telemetry.settings, "next_public_posthog_host", host)
+    monkeypatch.setattr(telemetry, "_analytics_batch_urls", ())
     attrs = {
         "http.method": "POST",
         "http.url": host + "batch/",
@@ -233,6 +233,8 @@ def test_only_successful_mcp_analytics_uploads_are_hidden(monkeypatch):
     def post(**changes):
         return _span("POST", kind=SpanKind.CLIENT, **{**attrs, **changes})
 
+    assert len(_export([post()], "hail-mcp")) == 1
+    telemetry.set_analytics_batch_url(host + "batch")
     assert _export([post()], "hail-mcp") == ()
     assert len(_export([post()], "hail-api")) == 1
     others = [
