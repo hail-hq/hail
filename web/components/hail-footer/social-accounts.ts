@@ -68,8 +68,8 @@ export const SOCIAL_ACCOUNTS = {
   },
   threads: {
     label: "Threads",
-    href: null,
-    publishing: "none",
+    href: "https://www.threads.com/@hail.agents",
+    publishing: "active",
     showOnWebsite: false,
   },
 } as const satisfies Record<string, SocialAccount>;
