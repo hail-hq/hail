@@ -265,6 +265,43 @@ assert all(s.attributes.get("organization_name") == "Session Team" for s in insi
     assert result.returncode == 0, result.stderr
 
 
+def test_metric_reader_exports_only_new_histogram_samples(monkeypatch):
+    batches = []
+
+    def capture(_exporter, data, **kwargs):
+        batches.append(
+            {
+                metric.name: metric.data.data_points[0]
+                for resource in data.resource_metrics
+                for scope in resource.scope_metrics
+                for metric in scope.metrics
+            }
+        )
+
+    monkeypatch.setattr(telemetry.OTLPMetricExporter, "export", capture)
+    reader = telemetry._metric_reader("https://logfire.example.test", "test-token")
+    provider = MeterProvider(
+        metric_readers=[reader], views=telemetry.logfire.MetricsOptions.DEFAULT_VIEWS
+    )
+    try:
+        meter = provider.get_meter("test")
+        latency = meter.create_histogram("http.server.duration")
+        active = meter.create_up_down_counter("http.server.active_requests")
+        active.add(1)
+        latency.record(10)
+        latency.record(20)
+        reader.collect()
+        reader.collect()
+        latency.record(40)
+        reader.collect()
+        assert batches[0]["http.server.duration"].count == 2
+        assert "http.server.duration" not in batches[1]
+        assert batches[2]["http.server.duration"].sum == 40
+        assert [b["http.server.active_requests"].value for b in batches] == [1, 1, 1]
+    finally:
+        provider.shutdown()
+
+
 def test_native_provider_keeps_its_exporter_and_mirrors_private_spans(monkeypatch):
     import os
 

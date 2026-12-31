@@ -13,7 +13,6 @@ from fastapi.encoders import jsonable_encoder
 from fastapi.exception_handlers import request_validation_exception_handler
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse, Response
-from hailhq.api import access_log
 from hailhq.api.connected_numbers import remove_stale_unverified_numbers
 from hailhq.api.deprecation import DeprecationHeaderMiddleware
 from hailhq.api.number_orders import (
@@ -75,7 +74,7 @@ from hailhq.api.sms_registration import drain_audits as drain_sms_audits
 from hailhq.api.usage import write_usage_event
 from hailhq.api.verification_worker import VerificationWorker
 from hailhq.api.welcome_calls import welcome_call_loop
-from hailhq.core import internal_webhook
+from hailhq.core import access_log, internal_webhook
 from hailhq.core.abuse_monitor import AbuseMonitorWorker
 from hailhq.core.billing import has_email_funds
 from hailhq.core.call_legs import fetch_leg_costs

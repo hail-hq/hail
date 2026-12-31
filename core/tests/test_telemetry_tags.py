@@ -23,20 +23,21 @@ from opentelemetry.sdk.resources import Resource
 from opentelemetry.sdk.trace import ReadableSpan, TracerProvider
 from opentelemetry.sdk.trace.export import SimpleSpanProcessor
 from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanExporter
-from opentelemetry.trace import SpanContext, SpanKind, TraceFlags
+from opentelemetry.trace import SpanContext, SpanKind, Status, StatusCode, TraceFlags
 
 FIX = Path(__file__).parent / "fixtures" / "inbound"
 
 PROMPT = "You are Hail. Never read the caller's password or session code aloud."
 
 
-def _span(name, kind=SpanKind.INTERNAL, **attributes):
+def _span(name, kind=SpanKind.INTERNAL, status=Status(), **attributes):
     context = SpanContext(11, 22, False, TraceFlags(1))
     return ReadableSpan(
         name,
         context=context,
         attributes=attributes,
         kind=kind,
+        status=status,
         start_time=1,
         end_time=2,
     )
@@ -184,6 +185,7 @@ def test_inbound_masks_the_sender_and_keeps_the_hail_number():
 @pytest.mark.parametrize(
     "name, attributes",
     [
+        ("initialize", {"mcp.method.name": "initialize"}),
         ("ping", {"mcp.method.name": "ping"}),
         ("tools/list", {"mcp.method.name": "tools/list"}),
         ("prompts/list", {"mcp.method.name": "prompts/list"}),
@@ -210,6 +212,36 @@ def test_inbound_masks_the_sender_and_keeps_the_hail_number():
 )
 def test_mcp_noise_is_not_exported(name, attributes):
     assert _export([_span(name, **attributes)], service="hail-mcp") == ()
+
+
+def test_mcp_keeps_initialization_failures_and_warnings():
+    attrs = {"mcp.method.name": "initialize"}
+    error = _span("initialize", status=Status(StatusCode.ERROR), **attrs)
+    warning = _span("initialize", **attrs, **{"logfire.level_num": 13})
+    assert len(_export([error, warning], "hail-mcp")) == 2
+
+
+def test_only_successful_mcp_analytics_uploads_are_hidden(monkeypatch):
+    host = "https://analytics.example.test/"
+    monkeypatch.setattr(telemetry.settings, "next_public_posthog_host", host)
+    attrs = {
+        "http.method": "POST",
+        "http.url": host + "batch/",
+        "http.status_code": 200,
+    }
+
+    def post(**changes):
+        return _span("POST", kind=SpanKind.CLIENT, **{**attrs, **changes})
+
+    assert _export([post()], "hail-mcp") == ()
+    assert len(_export([post()], "hail-api")) == 1
+    others = [
+        post(**{"http.status_code": 503}),
+        post(**{"http.url": "https://customer.example.test/batch/"}),
+        post(**{"http.url": host + "other/"}),
+        _span("POST", kind=SpanKind.SERVER, **attrs),
+    ]
+    assert len(_export(others, "hail-mcp")) == len(others)
 
 
 def test_mcp_scanner_404_is_not_exported_but_client_404_is():

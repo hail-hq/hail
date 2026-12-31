@@ -33,13 +33,17 @@ from hailhq.core.telemetry_identity import (
     resolve_identity,
     set_identity,
 )
-from hailhq.core.urls import join_url
+from hailhq.core.urls import join_url, url_variants
 from logfire.types import SpanLevel
 from opentelemetry import metrics, trace
 from opentelemetry.exporter.otlp.proto.http.metric_exporter import OTLPMetricExporter
 from opentelemetry.exporter.otlp.proto.http.trace_exporter import OTLPSpanExporter
 from opentelemetry.instrumentation.dependencies import DependencyConflictError
-from opentelemetry.sdk.metrics.export import PeriodicExportingMetricReader
+from opentelemetry.sdk.metrics import Histogram
+from opentelemetry.sdk.metrics.export import (
+    AggregationTemporality,
+    PeriodicExportingMetricReader,
+)
 from opentelemetry.sdk.resources import Resource
 from opentelemetry.sdk.trace import Event, ReadableSpan, TracerProvider
 from opentelemetry.sdk.trace.export import (
@@ -80,9 +84,10 @@ _KEPT_FIELDS = IDENTITY_FIELDS | TAG_FIELDS
 _API_SERVICE = "hail-api"
 _MCP_SERVICE = "hail-mcp"
 _SQLALCHEMY_SCOPE = "opentelemetry.instrumentation.sqlalchemy"
-# MCP spans that only answer discovery and keep-alive traffic.
+# MCP handshake, discovery and keep-alive traffic.
 _MCP_NOISE_METHODS = frozenset(
     {
+        "initialize",
         "ping",
         "tools/list",
         "prompts/list",
@@ -304,15 +309,34 @@ def _is_noise(span: ReadableSpan, *, service_name: str | None) -> bool:
         return True
     if service_name != _MCP_SERVICE:
         return False
-    # mcp 2 names its own request spans after the method and sets this.
-    method = attributes.get("mcp.method.name")
-    if isinstance(method, str):
-        return method in _MCP_NOISE_METHODS
-    if isinstance(route, str) and route.startswith("/.well-known/"):
-        return True
     status = attributes.get(
         "http.response.status_code", attributes.get("http.status_code")
     )
+    # Keep the existing server-side filters for unmatched scanner requests.
+    method = attributes.get("mcp.method.name")
+    if isinstance(method, str) or span.kind == SpanKind.CLIENT:
+        if (
+            span.status.status_code == StatusCode.ERROR
+            or SpanLevel.from_span(span) >= "warn"
+            or any(event.name == "exception" for event in span.events)
+        ):
+            return False
+        if isinstance(method, str):
+            return method in _MCP_NOISE_METHODS
+    # The analytics SDK sends its own HTTP requests. Keep failed uploads,
+    # without tracing every successful delivery of telemetry about a request.
+    if (
+        span.kind == SpanKind.CLIENT
+        and status == 200
+        and attributes.get("http.request.method", attributes.get("http.method"))
+        == "POST"
+        and settings.next_public_posthog_host
+        and attributes.get("url.full", attributes.get("http.url"))
+        in url_variants(join_url(settings.next_public_posthog_host, "batch"))
+    ):
+        return True
+    if isinstance(route, str) and route.startswith("/.well-known/"):
+        return True
     if route == "/":
         # GET / is the open SSE stream. A POST / is one JSON-RPC message and
         # DELETE / closes a session, so only their failures are kept. A POST
@@ -402,6 +426,20 @@ def instrument(
         logger.warning("Telemetry: %s tracing is off (%s)", name, exc)
 
 
+def _metric_reader(base_url: str, token: str) -> PeriodicExportingMetricReader:
+    return PeriodicExportingMetricReader(
+        OTLPMetricExporter(
+            endpoint=join_url(base_url, "v1/metrics"),
+            headers={"Authorization": token},
+            timeout=5,
+            # Like Logfire's own reader, send only new histogram observations.
+            # Otherwise every idle route repeats its entire history each minute.
+            preferred_temporality={Histogram: AggregationTemporality.DELTA},
+        ),
+        export_interval_millis=60000,
+    )
+
+
 def configure_telemetry(service_name: str) -> bool:
     global _configured_pid, _span_processor
     if not settings.hail_logfire_enabled:
@@ -444,16 +482,7 @@ def configure_telemetry(service_name: str) -> bool:
             send_to_logfire=False,
             console=False,
             metrics=logfire.MetricsOptions(
-                additional_readers=[
-                    PeriodicExportingMetricReader(
-                        OTLPMetricExporter(
-                            endpoint=join_url(settings.logfire_base_url, "v1/metrics"),
-                            headers={"Authorization": token},
-                            timeout=5,
-                        ),
-                        export_interval_millis=60000,
-                    )
-                ]
+                additional_readers=[_metric_reader(settings.logfire_base_url, token)]
             ),
             service_name=service_name,
             service_version=settings.logfire_service_version or None,

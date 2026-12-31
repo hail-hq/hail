@@ -113,10 +113,19 @@ Automated inbound voice/SMS agents carry organization identity and `actor_kind=a
 without inventing a human actor. Other logs and exceptions redact email addresses, international
 phone numbers and credential patterns. Free-form application logs must still
 avoid sensitive data; regex redaction cannot identify arbitrary personal prose.
-Console logs and database audit records retain their existing behavior.
+Database audit records are independent of these filters. Uvicorn skips the
+access log line for a successful `GET /healthz` (200) on both HTTP services.
+Failed probes still appear in the container logs. Set the voicebot log level
+to debug to see the per-call tool list and worker start and drain messages.
 
-Health probes and duplicate Uvicorn access logs are excluded. On `hail-mcp`,
-the discovery spans (`ping`, `tools/list`, `prompts/list`, `resources/list`,
+Histograms report new observations per export interval (delta). Idle routes
+no longer repeat their last response sizes and timings. To count requests
+across intervals, sum histogram counts. Active request and connection counts
+still report current levels.
+
+Logfire excludes health probes and duplicate Uvicorn access logs. On `hail-mcp`,
+it skips successful analytics batch uploads and routine handshake and
+discovery spans (`initialize`, `ping`, `tools/list`, `prompts/list`, `resources/list`,
 `resources/templates/list`), `GET /` (the event stream), `/.well-known/*`,
 `POST /` envelopes and `DELETE /` session closes (kept when the status is
 400 or more), and 404s on unknown paths (scanners) are not exported;
