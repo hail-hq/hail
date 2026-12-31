@@ -4,8 +4,17 @@ All notable changes to Hail are documented here. The format is based on [Keep a 
 
 ## [Unreleased]
 
+## [0.79.0] (2026-12-31)
+
+You can choose who answers a number while it waits for approval: an agent, your own phone, or your phone first and then the agent. Your agent can work in GoHighLevel, and the knowledge base takes files as large as your plan's storage.
+
+Component versions cut alongside this release:
+**SDK `0.50.0`**, **CLI `0.68.0`**, **MCP server `0.26.0`**.
+
 ### Added
 
+- Numbers: a number Hail buys once your documents are approved can carry a call flow, so it rings your phone or an agent from the first call. Change it while you wait with `PATCH /numbers/pending-purchases/{id}`, `hail numbers pending update`, or the MCP tool `update_pending_purchase`.
+- Numbers: a waiting number says whether it takes calls, texts or both (`capabilities`).
 - Integrations: connect GoHighLevel, and your agent knows returning customers, saves new leads with what they need, and books appointments in your calendars.
 - Agents: a conversation held from the browser runs like a phone call, with the same agent, tools, time limit and billing. Its webhook events carry `"transport": "browser"`.
 
