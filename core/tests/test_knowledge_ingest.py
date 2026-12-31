@@ -12,6 +12,7 @@ import json
 import logging
 import os
 import re
+import threading
 import time
 import uuid
 from contextlib import asynccontextmanager
@@ -1466,6 +1467,31 @@ async def test_writing_the_pieces_leaves_the_large_file_slot_free(
     await worker.tick()
     assert free == [True]
     assert len(await pieces_of(async_session, org)) == 1
+
+
+async def test_a_stop_while_the_pieces_are_read_stays_a_stop(
+    async_session, worker, s3, monkeypatch
+) -> None:
+    reading, go_on = threading.Event(), threading.Event()
+
+    def slow(*_args):
+        reading.set()
+        go_on.wait(10)
+        yield []
+
+    monkeypatch.setattr(ingest_module, "_piece_rows", slow)
+    doc_id = await add_document(async_session, s3, uuid.uuid4(), b"Hello there.")
+    tick = asyncio.create_task(worker.tick())
+    try:
+        assert await asyncio.to_thread(reading.wait, 20)
+        tick.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await tick
+    finally:
+        go_on.set()
+    doc = await async_session.get(KnowledgeDocument, doc_id)
+    await async_session.refresh(doc)
+    assert doc.stored_bytes == 0
 
 
 async def test_a_failed_write_gives_its_room_back(

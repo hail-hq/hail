@@ -109,7 +109,6 @@ from contextlib import (
     AbstractAsyncContextManager,
     AsyncExitStack,
     asynccontextmanager,
-    closing,
 )
 from dataclasses import dataclass, replace
 from datetime import datetime, timedelta, timezone
@@ -1115,9 +1114,11 @@ class KnowledgeIngestWorker:
             # A few at a time from the file, off the event loop: a long file
             # is never held whole.
             ids = {"document_id": document_id, "organization_id": org_id}
-            with closing(_piece_rows(cut.pieces_path, ids)) as batches:
-                while rows := await asyncio.to_thread(next, batches, None):
-                    await db.execute(_INSERT_PIECES, rows)
+            # Never closed by hand: a stop can come while the thread still
+            # reads, and closing it then hides the stop behind an error.
+            batches = _piece_rows(cut.pieces_path, ids)
+            while rows := await asyncio.to_thread(next, batches, None):
+                await db.execute(_INSERT_PIECES, rows)
             doc.status = "ready"
             doc.piece_count = cut.count
             doc.error = None
