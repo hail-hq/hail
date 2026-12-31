@@ -167,6 +167,32 @@ async def test_a_voice_that_fails_mid_line_leaves_the_line_to_the_greeting():
     assert opening.audio_for(LINE) is None
 
 
+async def test_a_voice_that_fails_while_it_plays_is_reported():
+    """The handle of a say that was handed audio never shows it."""
+    opening = _Opening()
+    opening.start(_line)
+    await opening.feed.put(_frame())
+    await asyncio.sleep(0)
+    played = asyncio.create_task(_frames(opening.audio_for(LINE)))
+    await asyncio.sleep(0)
+    assert opening.cut_short == set()
+    await opening.feed.put(RuntimeError("voice dropped"))
+    await played
+    assert opening.cut_short == {LINE}
+
+
+async def test_a_line_synthesized_again_that_fails_is_reported():
+    opening = _Opening()
+    opening.start(_line)
+    await asyncio.sleep(0)
+    played = asyncio.create_task(_frames(opening.audio_for(LINE)))
+    await asyncio.sleep(0)
+    await opening.feed.put(None)  # no audio ahead of time
+    await opening.feed.put(RuntimeError("voice dropped"))
+    assert await played == []
+    assert opening.cut_short == {LINE}
+
+
 async def test_audio_being_played_survives_aclose():
     opening = _Opening()
     opening.start(_line)
@@ -340,6 +366,7 @@ async def test_an_opening_in_parts_synthesizes_every_part_before_it_plays(
             self.lines: list[str] = []
             self.asked: list[str] = []
             self.closed = False
+            self.cut_short: set[str] = set()
             made.append(self)
 
         def prepare(self, lines):

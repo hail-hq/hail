@@ -212,6 +212,8 @@ from hailhq.voicebot.pipeline import (
 from hailhq.voicebot.recording import (
     CallRecorder,
     is_recorded,
+    mark_recording_told,
+    recording_told,
     start_recording,
     stop_recording,
     will_record,
@@ -2379,6 +2381,16 @@ def opening_parts(
     return [(told, interruptible), (line, True)]
 
 
+def said_whole(handle: Any) -> bool:
+    """Whether a finished ``session.say`` played to its end. Awaiting its
+    handle never raises: a line cut off or a voice that failed shows only on
+    the handle."""
+    error = getattr(handle, "exception", None)
+    return not getattr(handle, "interrupted", False) and (
+        error is None or error() is None
+    )
+
+
 async def speak_greeting(
     session: AgentSession,
     metadata: dict[str, Any],
@@ -2394,8 +2406,8 @@ async def speak_greeting(
 ) -> None:
     """Open the call: disclosure (unless opted out), the recording notice
     when the agent records the call (:func:`_recording_notice`), then the
-    first message. ``on_told`` runs once the part with the notice has
-    played: the recording starts only then.
+    first message. ``on_told`` runs once the first part (with the notice)
+    has played: until then a call that ends keeps no recording.
     ``fitted`` returns the first message as fitted to the disclosure, when
     that is ready (see :func:`fit_first_message`). ``opening`` holds the
     line's audio when it was synthesized during answering machine detection.
@@ -2498,14 +2510,17 @@ async def speak_greeting(
         for i, handle in enumerate(handles):
             await handle
             # The first part holds the AI line and the recording notice. Cut
-            # off (the session closed), it told nobody: nothing is recorded.
+            # off (the session closed, the voice failed), it told nobody: no
+            # audio is kept.
             if i == 0 and on_told is not None:
-                if getattr(handle, "interrupted", False):
-                    logger.warning(
-                        "opening cut off before its recording notice: not recorded"
-                    )
-                else:
+                if said_whole(handle) and (
+                    opening is None or parts[0][0] not in opening.cut_short
+                ):
                     on_told()
+                else:
+                    logger.warning(
+                        "opening cut off before its recording notice: no audio kept"
+                    )
         if first_message:
             return
         if wait_for_answer is not None and told:
@@ -3348,10 +3363,11 @@ async def say_fixed_line(
     line: str,
     language: str | None,
     seconds: float,
-) -> None:
+) -> bool:
     """Say ``line`` once in Hail's house voice for ``language`` (no STT or
     LLM, no recording) on call ``call_id``. Best effort, at most
-    ``seconds``. Errors are logged by type only: a line may hold a code."""
+    ``seconds``. True when it played to its end. Errors are logged by type
+    only: a line may hold a code."""
     session: AgentSession | None = None
     try:
         async with asyncio.timeout(seconds):
@@ -3363,7 +3379,9 @@ async def say_fixed_line(
                 room_options=room_io.RoomOptions(audio_input=False, text_input=False),
                 session_host=False,
             )
-            await session.say(line, allow_interruptions=False)
+            handle = session.say(line, allow_interruptions=False)
+            await handle
+            return said_whole(handle)
     except Exception as exc:
         logger.warning(
             "call_id=%s fixed line not played (%s)", call_id, type(exc).__name__
@@ -3376,6 +3394,7 @@ async def say_fixed_line(
                 logger.warning(
                     "fixed line session did not close (%s)", type(exc).__name__
                 )
+    return False
 
 
 async def play_check_line(
@@ -4369,23 +4388,39 @@ def recording_role(identity: str, call_id: UUID) -> str:
     return "caller"
 
 
-async def start_call_recording(ctx: JobContext, call_id: UUID) -> CallRecorder | None:
+async def start_call_recording(
+    ctx: JobContext, call_id: UUID, told: asyncio.Event
+) -> CallRecorder | None:
     """Start recording an answered call: in this process (``RECORDED_BY``
-    "hail", the recorder is returned) or with LiveKit Egress (None)."""
+    "hail", the recorder is returned) or with LiveKit Egress (None).
+
+    This process records at once: it uploads nothing at the end unless the
+    person was ``told`` (:meth:`CallRecorder.finish`). An Egress uploads by
+    itself, also when this process dies, so it waits for ``told``."""
     if call_recording.RECORDED_BY == "hail":
         return await CallRecorder.start(
             call_id,
             ctx.room,
             role_of=lambda identity: recording_role(identity, call_id),
         )
+    await told.wait()
     await start_recording(call_id, ctx.room.name, ctx.api)
     return None
 
 
-def stop_walk_capture(task: asyncio.Future | None) -> None:
-    """The call ended: a recording the call flow walk started adds no more
-    audio, also one whose start is still running (it stops the moment the
-    start returns). The upload comes later (:func:`finish_walk_recording`)."""
+async def record_answered_call(
+    ctx: JobContext, call_id: UUID, answered: asyncio.Event, told: asyncio.Event
+) -> CallRecorder | None:
+    """Record the call from its answer: nothing during ringing, and nothing
+    on a call nobody answers."""
+    await answered.wait()
+    return await start_call_recording(ctx, call_id, told)
+
+
+def stop_recording_capture(task: asyncio.Future | None) -> None:
+    """The call ended: its recording adds no more audio, also one whose start
+    is still running (it stops the moment the start returns). The upload
+    comes later (:func:`finish_call_recording`)."""
     if task is None:
         return
 
@@ -4402,19 +4437,25 @@ def stop_walk_capture(task: asyncio.Future | None) -> None:
         task.add_done_callback(_stop)
 
 
-def agent_stops_egress(walk_recording: asyncio.Future | None) -> bool:
-    """The agent's shutdown stops a LiveKit Egress it started itself; one the
-    call flow walk started is stopped once, by :func:`finish_walk_recording`."""
-    return call_recording.RECORDED_BY != "hail" and walk_recording is None
-
-
-async def finish_walk_recording(
-    ctx: JobContext, call_id: UUID, task: asyncio.Future | None
+async def finish_call_recording(
+    ctx: JobContext,
+    call_id: UUID,
+    task: asyncio.Future | None,
+    *,
+    answered: bool,
+    told: bool,
 ) -> None:
-    """End a recording the call flow walk started, when no agent took the
-    call over: stop it and save the file (or stop the Egress). A slow or
-    failed start never holds the shutdown more than a few seconds."""
+    """Last in every shutdown chain: stop the recording ``task`` started and
+    save the file (or stop the Egress). When the person was never ``told``
+    the call is recorded, its audio is deleted instead. A slow or failed
+    start never holds the shutdown more than a few seconds."""
     if task is None:
+        return
+    waits_for_told = call_recording.RECORDED_BY != "hail" and not told
+    if not task.done() and (not answered or waits_for_told):
+        # Still waiting for the answer or the notice: nothing was recorded.
+        task.cancel()
+        await asyncio.wait({task}, timeout=6)
         return
     started: CallRecorder | None = None
     # Only a cancel sent during the wait below is for this task: it stops
@@ -4439,27 +4480,12 @@ async def finish_walk_recording(
     elif started is not None:
         started.stop_capture()
         try:
-            await started.finish()
+            await started.finish(told=told)
         finally:
             if own_cancel is not None:
                 raise own_cancel
     if own_cancel is not None:
         raise own_cancel
-
-
-async def finish_recorders(
-    ctx: JobContext,
-    call_id: UUID,
-    recorder: list[CallRecorder],
-    walk_recording: asyncio.Future | None,
-) -> None:
-    """Last in an agent's shutdown chain: save this agent's recording, and a
-    recording the call flow walk started before the agent took the call."""
-    try:
-        if recorder:
-            await recorder[0].finish()
-    finally:
-        await finish_walk_recording(ctx, call_id, walk_recording)
 
 
 def flow_records(metadata: dict[str, Any]) -> bool:
@@ -4493,16 +4519,19 @@ def stop_ringback_at_speech(
         task.add_done_callback(tasks.discard)
 
 
-async def say_recording_notice(session: AgentSession, language: str | None) -> None:
+async def say_recording_notice(session: AgentSession, language: str | None) -> bool:
     """Tell the caller the call is recorded, in the flow's language, and
-    wait until it is said. Best effort: an error is logged."""
+    wait until it is said. True when it played to its end. Best effort: an
+    error is logged."""
     try:
         handle = session.say(
             spoken_lines(language).recording_notice, allow_interruptions=False
         )
         await handle
+        return said_whole(handle)
     except Exception as exc:
         logger.warning("recording notice not said (%s)", type(exc).__name__)
+        return False
 
 
 async def opening_tells_recording(
@@ -4512,7 +4541,7 @@ async def opening_tells_recording(
     line: when the agent records the call and no call flow told the caller
     (a flow that records says it before the greeting, or in its walk).
     Read after the walk: an agent step can turn recording on."""
-    if flow_records(metadata) or bridge_state.get("recording_notice_said"):
+    if flow_records(metadata) or recording_told(bridge_state).is_set():
         return False
     return await will_record(call_id)
 
@@ -4566,11 +4595,12 @@ async def _walk_flow(
         else None
     )
     shutdown_identity = get_identity()
+    told = recording_told(bridge_state)
 
     async def _walk_shutdown_body() -> None:
         recorded = False
         # The recording ends with the call, before the walk's cleanup.
-        stop_walk_capture(bridge_state.get("recording_task"))
+        stop_recording_capture(bridge_state.get("recording_task"))
         try:
             walk = bridge_state.get("walk_task")
             if walk is not None and not walk.done():
@@ -4579,7 +4609,7 @@ async def _walk_flow(
             await cancel_flow_cap(bridge_state)
             recording = bridge_state.pop("recording_task", None)
             # A start that finished meanwhile: stop its capture too.
-            stop_walk_capture(recording)
+            stop_recording_capture(recording)
             # Worker shutdown while a leg rings or is connected: drop both.
             await drop_handover_leg(ctx, bridge_state, call_id)
             await record_call_legs(call_id, legs.records())
@@ -4600,7 +4630,13 @@ async def _walk_flow(
             # with the job process, nor wait behind the recording upload.
             await finish_room_teardown(bridge_state, call_id)
             # After the call row: billing never waits on the upload.
-            await finish_walk_recording(ctx, call_id, recording)
+            await finish_call_recording(
+                ctx,
+                call_id,
+                recording,
+                answered=answer_event.is_set(),
+                told=told.is_set(),
+            )
         finally:
             if not recorded:
                 await record_call_legs(call_id, legs.records())
@@ -4625,8 +4661,8 @@ async def _walk_flow(
     if settlement_registered is not None:
         settlement_registered[0] = True
 
-    async def _say(line: str, language: str | None, seconds: float) -> None:
-        await say_fixed_line(ctx, call_id, line, language, seconds)
+    async def _say(line: str, language: str | None, seconds: float) -> bool:
+        return await say_fixed_line(ctx, call_id, line, language, seconds)
 
     walk = asyncio.ensure_future(
         walk_until_agent(
@@ -4639,7 +4675,7 @@ async def _walk_flow(
             org_cfgs=await _detect_configs(metadata),
             vad=ctx.proc.userdata.get("vad"),
             api=api,
-            record=lambda: start_call_recording(ctx, call_id),
+            record=lambda: record_answered_call(ctx, call_id, answer_event, told),
         )
     )
     bridge_state["walk_task"] = walk
@@ -4965,6 +5001,16 @@ async def _run_call(
             return
         metadata = walked
 
+    # Recorded from the answer on, before the agent is set up or speaks. The
+    # audio is kept only when the person is told the call is recorded; every
+    # path that ends the call passes ``told`` to finish_call_recording. A
+    # recording the call flow walk started goes on through this agent.
+    told = recording_told(bridge_state)
+    if bridge_state.get("recording_task") is None:
+        bridge_state["recording_task"] = asyncio.ensure_future(
+            record_answered_call(ctx, call_id, answer_event, told)
+        )
+
     vad = ctx.proc.userdata["vad"]
     voice_cfg = metadata.get("voice_config") or {}
     voice_id_override = voice_cfg.get("voice_id")
@@ -5066,9 +5112,8 @@ async def _run_call(
         # This path ends the call itself: a call flow walk before it no
         # longer does.
         bridge_state["agent_started"] = True
-        # A recording the walk started ends with the call, not after the
-        # steps below.
-        stop_walk_capture(bridge_state.get("recording_task"))
+        # The recording ends with the call, not after the steps below.
+        stop_recording_capture(bridge_state.get("recording_task"))
         await on_call_end(
             call_id,
             ctx.room.name,
@@ -5088,9 +5133,12 @@ async def _run_call(
                     type(exc).__name__,
                 )
         await record_call_legs(call_id, legs.records())
-        # A recording the call flow walk started ends with the call.
-        await finish_walk_recording(
-            ctx, call_id, bridge_state.pop("recording_task", None)
+        await finish_call_recording(
+            ctx,
+            call_id,
+            bridge_state.pop("recording_task", None),
+            answered=answer_event.is_set(),
+            told=told.is_set(),
         )
         await finish_pending()
         ctx.shutdown(reason="provider_key_error")
@@ -5476,77 +5524,9 @@ async def _run_call(
     # spoke, so the shutdown bills nothing.
     talked = browser_person is None or not bridge_state.get("ending")
 
-    # A call flow that records the call tells the caller before the
-    # recording starts: just before the greeting, unless the walk did.
-    notice_done = asyncio.Event()
-    if not flow_records(metadata) or bridge_state.get("recording_notice_said"):
-        notice_done.set()
-    # When the agent's opening says the call is recorded (recording_notice,
-    # see speak_greeting), the recording starts once that part has played.
-    opening_told = asyncio.Event()
-    if not metadata.get("recording_notice"):
-        opening_told.set()
-    # The in-process recorder, once the call is answered and records.
-    recorder: list[CallRecorder] = []
-    # Set when shutdown begins: a recorder that starts later adds no audio.
-    capture_over = {"done": False}
-
-    # The call flow walk's recording, read now: the same recording goes on
-    # through this agent, and this agent's shutdown stops and saves it
-    # (finish_recorders), whatever happens to record_answered_call.
-    walk_recording = bridge_state.get("recording_task")
-
-    async def record_answered_call() -> None:
-        if walk_recording is not None:
-            return
-        # Record nothing during ringing or on unanswered calls.
-        await answer_event.wait()
-        await notice_done.wait()
-        await opening_told.wait()
-        started = await start_call_recording(ctx, call_id)
-        if started is not None:
-            recorder.append(started)
-            if capture_over["done"]:
-                started.stop_capture()
-
-    recording_task = asyncio.create_task(record_answered_call())
-
-    async def finish_recording() -> None:
-        # Runs after _shutdown (chained below): billing never waits on upload.
-        if not answered["done"] or not opening_told.is_set():
-            # Unanswered, or the opening never told the person the call is
-            # recorded: nothing was recorded.
-            recording_task.cancel()
-            await asyncio.gather(recording_task, return_exceptions=True)
-            return
-        # This runs in finally blocks after an earlier cancel: only a cancel
-        # sent during the wait below (cancelling() goes up) is for this task.
-        cancels = asyncio.current_task().cancelling()
-        own_cancel: asyncio.CancelledError | None = None
-        try:
-            await asyncio.wait_for(asyncio.shield(recording_task), timeout=6)
-        except (Exception, asyncio.CancelledError) as exc:
-            # A job shutdown that cancels this task stops it, after the
-            # cleanup below. A start that ended on its own cancel does not.
-            if (
-                isinstance(exc, asyncio.CancelledError)
-                and asyncio.current_task().cancelling() > cancels
-            ):
-                own_cancel = exc
-            # A failed or slow start never stops the shutdown chain.
-            logger.warning("call_id=%s recording start did not finish", call_id)
-            recording_task.cancel()
-            # Bounded: the start's cleanup writes to the database and can
-            # wait on the call's row lock. The stale recording sweep fixes a
-            # row it leaves behind.
-            await asyncio.wait({recording_task}, timeout=6)
-        # The hail upload runs after the room teardown (below). An Egress
-        # is stopped even on a cancel: LiveKit may have started it, and the
-        # row must not stay "starting".
-        if agent_stops_egress(walk_recording):
-            await stop_recording(call_id, ctx.api, ctx.room.name)
-        if own_cancel is not None:
-            raise own_cancel
+    # This agent's shutdown stops and saves the call's recording, also one the
+    # call flow walk started.
+    recording_task = bridge_state.get("recording_task")
 
     room_name = ctx.room.name
 
@@ -5728,38 +5708,47 @@ async def _run_call(
 
     async def _shutdown_then_finish_recording() -> None:
         # Shutdown callbacks run concurrently in the agents SDK, so chain
-        # explicitly: finalizer and usage write first, recording stop after.
+        # explicitly: finalizer and usage write first, the recording file last.
         # The recording ends with the call, not after the slow steps below.
-        capture_over["done"] = True
-        if recorder:
-            recorder[0].stop_capture()
-        stop_walk_capture(walk_recording)
+        stop_recording_capture(recording_task)
         try:
             await _shutdown()
         finally:
             try:
-                await finish_recording()
+                # A room teardown still running must not die with the job
+                # process, nor wait behind a recording upload.
+                await finish_room_teardown(bridge_state, call_id)
             finally:
+                # The upload needs no room, and can take seconds.
                 try:
-                    # A room teardown still running must not die with the
-                    # job process, nor wait behind a recording upload.
-                    await finish_room_teardown(bridge_state, call_id)
+                    await finish_call_recording(
+                        ctx,
+                        call_id,
+                        recording_task,
+                        answered=answer_event.is_set(),
+                        told=told.is_set(),
+                    )
                 finally:
-                    # The upload needs no room, and can take seconds.
-                    try:
-                        await finish_recorders(ctx, call_id, recorder, walk_recording)
-                    finally:
-                        # Last: the job process exits after this, and a price
-                        # request still on its way would be lost.
-                        await finish_pending()
+                    # Last: the job process exits after this, and a price
+                    # request still on its way would be lost.
+                    await finish_pending()
 
     # From here this shutdown ends the call; a call flow walk's no longer.
-    # It also ends a recording the walk started (finish_recorders).
+    # It also ends a recording the walk started.
     bridge_state["agent_started"] = True
     bridge_state.pop("recording_task", None)
     ctx.add_shutdown_callback(_shutdown_then_finish_recording)
     if settlement_registered is not None:
         settlement_registered[0] = True
+
+    # The opening says the call is recorded (recording_notice): the person is
+    # told once that part has played. Without the notice in it, the opening
+    # tells nothing.
+    on_told = (
+        partial(mark_recording_told, bridge_state)
+        if metadata.get("recording_notice")
+        else None
+    )
 
     # Answering machine detection: classify the greeting before we say
     # anything. The event is written on every call, machine or not, so
@@ -5943,7 +5932,7 @@ async def _run_call(
             classifier=models.llm,
             opening=opening_language,
             fitted=fitted_line,
-            on_told=opening_told.set,
+            on_told=on_told,
         )
         session.generate_reply(
             instructions=ivr_navigation_instructions(amd_result.transcript, tool_names)
@@ -5964,20 +5953,22 @@ async def _run_call(
                 # written, would play in it. speak_greeting makes them again.
                 await opening.aclose()
                 opening = None
-            if not notice_done.is_set():
-                try:
-                    # In the opening's language when it is not the call's:
-                    # the voice speaks that language now.
-                    await say_recording_notice(
-                        session,
-                        (
-                            spoken
-                            if spoken != call_voices.configured
-                            else flow_language(metadata)
-                        ),
-                    )
-                finally:
-                    notice_done.set()
+            # A call flow that records the call tells the caller before the
+            # greeting, unless its walk did. In the opening's language when
+            # it is not the call's: the voice speaks that language now.
+            if (
+                flow_records(metadata)
+                and not told.is_set()
+                and await say_recording_notice(
+                    session,
+                    (
+                        spoken
+                        if spoken != call_voices.configured
+                        else flow_language(metadata)
+                    ),
+                )
+            ):
+                mark_recording_told(bridge_state)
             await speak_greeting(
                 session,
                 metadata,
@@ -5986,7 +5977,7 @@ async def _run_call(
                 language=spoken,
                 fitted=opening_language.fitted(fitted_line),
                 opening=opening,
-                on_told=opening_told.set,
+                on_told=on_told,
                 # Nobody spoke at pickup (a no-speech timeout, or another
                 # unsure verdict with no words). Wait as long as an unclassified
                 # menu turn does before greeting (see PhoneMenu).

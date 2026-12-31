@@ -16,10 +16,10 @@ With no agent on the call, the time limit is :func:`flow_cap_hangup`: the
 call's ``max_duration_seconds`` until a forward ring connects, then the
 handover limit capped by what the balance pays for.
 
-A flow that records the call (its ``recording_enabled`` switch) tells the
-caller first, in the flow's language, and only then starts the recording,
-before any phone rings. ``state["recording_notice_said"]`` keeps an agent
-that takes over from saying it again.
+A flow that records the call (its ``recording_enabled`` switch) records it
+from the answer on, and tells the caller in the flow's language before any
+phone rings. ``recording.recording_told`` keeps an agent that takes over from
+saying it again; until it is set, a call that ends keeps no audio.
 """
 
 from __future__ import annotations
@@ -38,6 +38,7 @@ from hailhq.core.inbound_calls import start_agent_step
 from hailhq.voicebot import answer_check
 from hailhq.voicebot.call_time import call_limit_seconds
 from hailhq.voicebot.forward_ring import RingResult, run_forward_ring
+from hailhq.voicebot.recording import mark_recording_told
 from hailhq.voicebot.sip_legs import start_room_teardown
 from hailhq.voicebot.spoken_lines import spoken_lines
 
@@ -49,7 +50,8 @@ CAP_LINE_SECONDS = 10.0
 # the first ring (the ring needs the call in progress).
 ANSWER_WAIT_SECONDS = 10.0
 
-Say = Callable[[str, str | None, float], Awaitable[None]]
+# True when the line played to its end.
+Say = Callable[[str, str | None, float], Awaitable[bool]]
 
 
 async def _hang_up(
@@ -243,10 +245,13 @@ async def _walk(
             except TimeoutError:
                 logger.warning("call_id=%s caller leg not answered yet", call_id)
     if snap.recording_enabled and record is not None and not state.get("ending"):
-        # Told first, then recorded.
-        await say(spoken_lines(language).recording_notice, language, CAP_LINE_SECONDS)
-        state["recording_notice_said"] = True
+        # Recorded from the answer on. The audio is kept only when the caller
+        # was told: a notice that did not play leaves it to the agent, if any.
         state["recording_task"] = asyncio.ensure_future(record())
+        if await say(
+            spoken_lines(language).recording_notice, language, CAP_LINE_SECONDS
+        ):
+            mark_recording_told(state)
     while True:
         if state.get("ending"):
             return None

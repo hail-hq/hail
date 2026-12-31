@@ -91,6 +91,7 @@ from hailhq.voicebot.agent import (
 )
 from hailhq.voicebot.amd import IVR_TOOL_LINES, ivr_navigation_instructions
 from hailhq.voicebot.forward_ring import forward_identity
+from hailhq.voicebot.recording import recording_told
 from hailhq.voicebot.spoken_lines import SPOKEN_LINES, spoken_lines
 from hailhq.voicebot.tools import _record_outcome as tools_record_outcome
 from livekit import rtc
@@ -412,7 +413,7 @@ async def test_provider_key_exit_after_a_walk_stops_its_recording_first(
         def stop_capture(self) -> None:
             events.append("stop_capture")
 
-        async def finish(self) -> None:
+        async def finish(self, *, told: bool) -> None:
             events.append("finish")
 
     async def walked(_ctx, metadata, bridge_state, *_a, **_k):
@@ -1390,14 +1391,20 @@ async def test_a_first_message_with_markup_is_said_apart_from_the_ai_line(
     assert told == [2]
 
 
-async def test_an_opening_cut_off_before_the_notice_starts_no_recording() -> None:
-    """The part with the notice was cut off (the session closed): nobody was
-    told, so ``on_told`` never runs and the call is not recorded."""
+@pytest.mark.parametrize(
+    "ends",
+    [{"interrupted": True}, {"exception": lambda: RuntimeError("voice failed")}],
+)
+async def test_a_notice_that_did_not_play_tells_nobody(ends) -> None:
+    """The part with the notice was cut off (the session closed) or its voice
+    failed: nobody was told, so ``on_told`` never runs and the call keeps no
+    recording."""
 
     class Session(FakeAnnouncingSession):
         def say(self, text, *, allow_interruptions):
             handle = super().say(text, allow_interruptions=allow_interruptions)
-            handle.interrupted = True
+            for name, value in ends.items():
+                setattr(handle, name, value)
             return handle
 
     told: list[bool] = []
@@ -1470,7 +1477,8 @@ async def test_the_opening_tells_recording_once(monkeypatch) -> None:
     recorded.assert_awaited_once_with(call_id)
     flow = {"flow": {"recording_enabled": True}}
     assert await agent_module.opening_tells_recording(flow, {}, call_id) is False
-    said = {"recording_notice_said": True}
+    said: dict[str, Any] = {}
+    recording_told(said).set()
     assert await agent_module.opening_tells_recording({}, said, call_id) is False
     recorded.return_value = False
     assert await agent_module.opening_tells_recording({}, {}, call_id) is False
@@ -4739,6 +4747,9 @@ def walk_job(monkeypatch):
         captured["status"] = "no_answer"
         captured["end_reason"] = "user_unavailable"
         if walk_result["recording"]:
+            _kw["answered"].set()
+            if walk_result.get("told"):
+                recording_told(state).set()
             done = asyncio.get_running_loop().create_future()
             # The in-process recorder, or None (LiveKit Egress).
             done.set_result(walk_result.get("recorder"))
@@ -4796,7 +4807,7 @@ async def test_walk_shutdown_ends_and_bills_the_call(walk_job) -> None:
 
 async def test_walk_shutdown_stops_the_egress_it_started(walk_job, monkeypatch) -> None:
     monkeypatch.setattr(agent_mod.call_recording, "RECORDED_BY", "livekit")
-    walk_job.result["recording"] = True
+    walk_job.result.update(recording=True, told=True)
     await walk_job.run()
     await walk_job.callbacks[0]()
     assert walk_job.seen["stopped"] == [CALL_ID]
@@ -4816,7 +4827,7 @@ async def test_walk_shutdown_saves_the_recording_it_started(
         def stop_capture(self) -> None:
             events.append(f"stop_capture:{len(walk_job.seen['ended'])}")
 
-        async def finish(self) -> None:
+        async def finish(self, *, told: bool) -> None:
             events.append(f"finish:{len(walk_job.seen['ended'])}")
 
     walk_job.result["recording"] = True
@@ -4840,7 +4851,7 @@ async def test_walk_shutdown_stops_the_capture_before_its_cleanup(
         def stop_capture(self) -> None:
             events.append("stop_capture")
 
-        async def finish(self) -> None:
+        async def finish(self, *, told: bool) -> None:
             events.append("finish")
 
     walk_job.result["recording"] = True

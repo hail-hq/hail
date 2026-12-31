@@ -8,6 +8,7 @@ Storage is a fake S3 client.
 from __future__ import annotations
 
 import asyncio
+import io
 import itertools
 import os
 import queue
@@ -40,13 +41,12 @@ class FakeStorage:
         self.objects: dict[str, bytes] = {}
         self.deleted: list[str] = []
 
-    def upload_file(self, path, bucket, key, ExtraArgs=None):
+    def upload_fileobj(self, file, bucket, key, ExtraArgs=None):
         if self.fail:
             raise RuntimeError("storage down")
         assert bucket == settings.s3_bucket
         assert ExtraArgs == {"ContentType": "audio/ogg"}
-        with open(path, "rb") as f:
-            self.objects[key] = f.read()
+        self.objects[key] = file.read()
 
     def delete_object(self, Bucket, Key):
         self.deleted.append(Key)
@@ -194,7 +194,7 @@ async def test_file_holds_everyone_on_their_side(async_session, storage, tmp_pat
         caller.play(1.0, None), agent.play(1.0, 700), contact.play(1.0, 1100)
     )
     rec.stop_capture()
-    await rec.finish()
+    await rec.finish(told=True)
 
     call = await _call(async_session, call_id)
     meta = call.metadata_
@@ -203,7 +203,7 @@ async def test_file_holds_everyone_on_their_side(async_session, storage, tmp_pat
     assert meta["recording_channels"] == "agent,others"
     assert call.recording_s3_key == key
     assert 2_500 <= call.recording_duration_ms <= 4_000
-    assert not os.path.exists(rec._path)
+    assert rec._file.closed and not os.path.exists(rec._marker)
 
     left, right = _decode(storage.objects[key], tmp_path / "call.ogg")
     # Timing on a loaded machine can shift by a few hundred ms, so check who
@@ -248,6 +248,78 @@ async def test_file_holds_everyone_on_their_side(async_session, storage, tmp_pat
     assert max(left_peaks[: loud(right_peaks) + 1]) < 10
 
 
+async def _recording(async_session) -> tuple[UUID, CallRecorder]:
+    """A call recorded from its answer, with half a second of the agent."""
+    call_id = await _requested_call(async_session)
+    room = FakeRoom()
+    agent = Source("agent", 24_000)
+    room.local_participant.track_publications["agent"] = agent.pub
+    rec = await CallRecorder.start(call_id, room)
+    assert rec is not None
+    await agent.play(0.5, 440)
+    return call_id, rec
+
+
+async def test_a_call_that_ends_before_the_notice_keeps_no_audio(
+    async_session, storage, spool
+):
+    call_id, rec = await _recording(async_session)
+    rec.stop_capture()
+    await rec.finish(told=False)
+    call = await _call(async_session, call_id)
+    assert call.metadata_["recording_status"] == "erased"
+    assert call.metadata_["recording_told"] is False
+    assert call.recording_s3_key is None and call.recording_duration_ms is None
+    assert "recording_speakers" not in call.metadata_
+    assert "recording_waveform" not in call.metadata_
+    assert storage.objects == {}
+    assert rec._file.closed and list(spool.iterdir()) == []
+
+
+async def test_a_deleted_recording_cannot_start_or_come_back(async_session, storage):
+    call_id, rec = await _recording(async_session)
+    await rec.finish(told=False)
+    assert await CallRecorder.start(call_id, FakeRoom()) is None
+    async with session_scope() as db:
+        await core_recordings.link_recording(db, call_id, "late.ogg", 1000)
+        await core_recordings.recording_state(db, call_id, recording_status="ready")
+        await db.commit()
+    call = await _call(async_session, call_id)
+    assert call.recording_s3_key is None
+    assert call.metadata_["recording_status"] == "erased"
+
+
+async def test_audio_is_deleted_also_when_the_row_cannot_be_written(
+    async_session, storage, spool, monkeypatch
+):
+    call_id, rec = await _recording(async_session)
+
+    async def down(*_a, **_k):
+        raise RuntimeError("database down")
+
+    monkeypatch.setattr(recording, "recording_state", down)
+    await rec.finish(told=False)
+    assert storage.objects == {}
+    assert rec._file.closed and list(spool.iterdir()) == []
+    # The stale recording sweep closes the row.
+    call = await _call(async_session, call_id)
+    assert call.metadata_["recording_status"] == "recording"
+
+
+async def test_audio_has_no_name_on_disk_while_the_call_runs(
+    async_session, storage, spool
+):
+    """The job process can die at any moment: the system then deletes an open
+    file with no name. Only an empty marker stays behind."""
+    _, rec = await _recording(async_session)
+    try:
+        await asyncio.sleep(1.5)  # The encoder writes a page a second.
+        assert os.fstat(rec._file.fileno()).st_nlink == 0
+        assert [p.stat().st_size for p in spool.iterdir()] == [0]
+    finally:
+        await rec.finish(told=False)
+
+
 async def test_key_presses_are_written_as_tones(async_session, storage, tmp_path):
     """A caller's keypad press on the right, the agent's on the left."""
     call_id = await _requested_call(async_session)
@@ -260,7 +332,7 @@ async def test_key_presses_are_written_as_tones(async_session, storage, tmp_path
     await agent.play(0.5, None)
     recording.note_dtmf(room, "#")
     await agent.play(0.5, None)
-    await rec.finish()
+    await rec.finish(told=True)
 
     key = (await _call(async_session, call_id)).recording_s3_key
     left, right = _decode(storage.objects[key], tmp_path / "keys.ogg")
@@ -293,7 +365,7 @@ async def test_a_silent_person_still_has_a_timeline_entry(
     assert rec is not None
     await agent.play(0.5, 700)  # the caller's line sends nothing
     rec.stop_capture()
-    await rec.finish()
+    await rec.finish(told=True)
     call = await _call(async_session, call_id)
     speakers = {sp["speaker"] for sp in call.metadata_["recording_speakers"]}
     assert speakers == {"agent", "caller"}
@@ -315,7 +387,7 @@ async def test_a_track_the_recorder_refuses_has_no_timeline_entry(
     room.emit(
         "track_subscribed", late.track, late.pub, SimpleNamespace(identity="human-x")
     )
-    await rec.finish()
+    await rec.finish(told=True)
     call = await _call(async_session, call_id)
     speakers = {sp["speaker"] for sp in call.metadata_["recording_speakers"]}
     assert speakers == {"agent"}
@@ -344,8 +416,8 @@ async def test_busy_host_skips_the_recording_not_the_call(
 async def test_running_recordings_count_and_dead_ones_are_swept(
     async_session, storage, spool, monkeypatch
 ):
-    """A file a live recorder holds counts against the cap; a file whose job
-    died is deleted once stale."""
+    """A marker a live recorder holds counts against the cap; a marker whose
+    job died is deleted once stale."""
     monkeypatch.setattr(recording.os, "cpu_count", lambda: 1)
     monkeypatch.setattr(recording, "MAX_RECORDINGS_PER_CPU", 1)
     room = FakeRoom()
@@ -355,7 +427,7 @@ async def test_running_recordings_count_and_dead_ones_are_swept(
     first = await CallRecorder.start(first_id, room)
     assert first is not None
     number_id = (await _call(async_session, first_id)).from_number_id
-    dead = spool / "dead.ogg"
+    dead = spool / "dead"
     dead.write_bytes(b"x")
     os.utime(dead, (0, 0))
 
@@ -373,7 +445,7 @@ async def test_running_recordings_count_and_dead_ones_are_swept(
     second = second.id
     assert await CallRecorder.start(second, FakeRoom()) is None
     assert not dead.exists()
-    await first.finish()
+    await first.finish(told=True)
     assert list(spool.iterdir()) == []
 
 
@@ -387,7 +459,7 @@ async def test_length_limit_stops_and_marks_partial(
     room.local_participant.track_publications["agent"] = agent.pub
     rec = await CallRecorder.start(call_id, room)
     await agent.play(1.0, 440)
-    await rec.finish()
+    await rec.finish(told=True)
 
     call = await _call(async_session, call_id)
     assert call.metadata_["recording_status"] == "ready"
@@ -417,7 +489,7 @@ async def test_erasing_drops_the_waveform_with_the_audio(async_session, storage)
     room.local_participant.track_publications["agent"] = agent.pub
     rec = await CallRecorder.start(call_id, room)
     await agent.play(0.5, 440)
-    await rec.finish()
+    await rec.finish(told=True)
     call = await _call(async_session, call_id)
     assert call.metadata_["recording_waveform"]
 
@@ -441,7 +513,7 @@ async def test_erased_during_the_call_keeps_no_audio(async_session, storage):
     call = await _call(async_session, call_id)
     await delete_recording(call)
     await async_session.commit()
-    await rec.finish()
+    await rec.finish(told=True)
 
     call = await _call(async_session, call_id)
     assert call.metadata_["recording_status"] == "erased"
@@ -459,7 +531,7 @@ async def test_erased_while_uploading_deletes_the_upload(
     rec = await CallRecorder.start(call_id, room)
     await agent.play(0.5, 440)
 
-    upload = storage.upload_file
+    upload = storage.upload_fileobj
     loop = asyncio.get_running_loop()
 
     async def erase():
@@ -467,13 +539,13 @@ async def test_erased_while_uploading_deletes_the_upload(
             await delete_recording(await db.get(Call, call_id))
             await db.commit()
 
-    def upload_then_erase(path, bucket, key, ExtraArgs=None):
+    def upload_then_erase(file, bucket, key, ExtraArgs=None):
         # The upload runs in a thread: erase on the call's loop meanwhile.
-        upload(path, bucket, key, ExtraArgs)
+        upload(file, bucket, key, ExtraArgs)
         asyncio.run_coroutine_threadsafe(erase(), loop).result(timeout=10)
 
-    monkeypatch.setattr(storage, "upload_file", upload_then_erase)
-    await rec.finish()
+    monkeypatch.setattr(storage, "upload_fileobj", upload_then_erase)
+    await rec.finish(told=True)
 
     call = await _call(async_session, call_id)
     assert call.metadata_["recording_status"] == "erased"
@@ -490,12 +562,12 @@ async def test_upload_failure_marks_failed_and_never_raises(async_session, stora
     rec = await CallRecorder.start(call_id, room)
     await agent.play(0.3, 440)
 
-    await rec.finish()
+    await rec.finish(told=True)
 
     call = await _call(async_session, call_id)
     assert call.metadata_["recording_status"] == "failed"
     assert call.recording_s3_key is None
-    assert not os.path.exists(rec._path)
+    assert rec._file.closed and not os.path.exists(rec._marker)
 
 
 async def test_dropped_audio_marks_the_recording_partial(async_session, storage):
@@ -507,7 +579,7 @@ async def test_dropped_audio_marks_the_recording_partial(async_session, storage)
     await agent.play(0.3, 440)
     rec._dropped = 3  # the encoder queue was full three times
 
-    await rec.finish()
+    await rec.finish(told=True)
 
     call = await _call(async_session, call_id)
     assert call.metadata_["recording_status"] == "ready"
@@ -542,7 +614,7 @@ async def test_a_delete_that_fails_leaves_the_row_for_the_sweep(
     room.local_participant.track_publications["agent"] = agent.pub
     rec = await CallRecorder.start(call_id, room)
     await agent.play(0.3, 440)
-    upload = storage.upload_file
+    upload = storage.upload_fileobj
 
     def slow_upload(*args, **kwargs):
         time.sleep(1.0)
@@ -551,9 +623,9 @@ async def test_a_delete_that_fails_leaves_the_row_for_the_sweep(
     def broken_delete(**kwargs):
         raise RuntimeError("storage down")
 
-    monkeypatch.setattr(storage, "upload_file", slow_upload)
+    monkeypatch.setattr(storage, "upload_fileobj", slow_upload)
     monkeypatch.setattr(storage, "delete_object", broken_delete)
-    await rec.finish()
+    await rec.finish(told=True)
 
     call = await _call(async_session, call_id)
     assert call.metadata_["recording_status"] == "processing"
@@ -573,7 +645,7 @@ async def test_time_with_no_audio_is_silence_in_the_file(
     await agent.play(0.3, 440)
     await asyncio.sleep(1.5)  # no track sends anything
     await agent.play(0.3, 880)
-    await rec.finish()
+    await rec.finish(told=True)
 
     call = await _call(async_session, call_id)
     key = call.metadata_["recording_object_key"]
@@ -593,7 +665,7 @@ async def test_blocks_dropped_at_the_end_are_silence(async_session, storage, tmp
     rec.stop_capture()
     rec._dropped, rec._gap = 10, 10  # the encoder queue was full at the end
     samples_before = rec._out["samples"]
-    await rec.finish()
+    await rec.finish(told=True)
 
     call = await _call(async_session, call_id)
     assert call.metadata_["recording_partial"] is True
@@ -658,13 +730,12 @@ def test_dropped_blocks_become_silence_so_file_time_stays_call_time(tmp_path):
     done = threading.Event()
     done.set()
     out: dict = {"samples": 0}
-    path = str(tmp_path / "gap.ogg")
+    file = io.BytesIO()
 
-    recording._encode(path, blocks, done, out)
+    recording._encode(file, blocks, done, out)
 
     assert out["samples"] == 5 * recording.SAMPLE_RATE // 10
-    with open(path, "rb") as f:
-        left, _ = _decode(f.read(), tmp_path / "gap-copy.ogg")
+    left, _ = _decode(file.getvalue(), tmp_path / "gap.ogg")
     assert abs(left.size - 5 * 4800) <= 4800  # decoded at 48 kHz, 0.5 s
 
 
@@ -702,14 +773,14 @@ async def test_upload_past_the_deadline_is_deleted(async_session, storage, monke
     room.local_participant.track_publications["agent"] = agent.pub
     rec = await CallRecorder.start(call_id, room)
     await agent.play(0.3, 440)
-    upload = storage.upload_file
+    upload = storage.upload_fileobj
 
     def slow_upload(*args, **kwargs):
         time.sleep(1.0)
         upload(*args, **kwargs)
 
-    monkeypatch.setattr(storage, "upload_file", slow_upload)
-    await rec.finish()
+    monkeypatch.setattr(storage, "upload_fileobj", slow_upload)
+    await rec.finish(told=True)
 
     call = await _call(async_session, call_id)
     assert call.metadata_["recording_status"] == "failed"
@@ -765,12 +836,12 @@ async def test_cancel_during_finish_marks_failed_and_reaches_the_caller(
     await agent.play(0.3, 440)
     finishing = asyncio.Event()
 
-    async def slow_finish():
+    async def slow_finish(_told):
         finishing.set()
         await asyncio.sleep(3600)
 
     monkeypatch.setattr(rec, "_finish", slow_finish)
-    task = asyncio.create_task(rec.finish())
+    task = asyncio.create_task(rec.finish(told=True))
     await finishing.wait()
     task.cancel()
 
@@ -778,7 +849,7 @@ async def test_cancel_during_finish_marks_failed_and_reaches_the_caller(
         await task
     call = await _call(async_session, call_id)
     assert call.metadata_["recording_status"] == "failed"
-    assert not os.path.exists(rec._path)
+    assert rec._file.closed and not os.path.exists(rec._marker)
 
 
 async def test_a_cancel_not_sent_to_finish_is_not_raised(
@@ -794,7 +865,7 @@ async def test_a_cancel_not_sent_to_finish_is_not_raised(
     rec = await CallRecorder.start(call_id, room)
     await agent.play(0.3, 440)
 
-    async def cancelled_step():
+    async def cancelled_step(_told):
         raise asyncio.CancelledError
 
     monkeypatch.setattr(rec, "_finish", cancelled_step)
@@ -804,7 +875,7 @@ async def test_a_cancel_not_sent_to_finish_is_not_raised(
             await asyncio.sleep(3600)
         except asyncio.CancelledError:
             pass  # cancelling() stays 1, as in the shutdown chain's finally
-        await rec.finish()
+        await rec.finish(told=True)
 
     task = asyncio.create_task(after_a_cancel())
     await asyncio.sleep(0)
@@ -813,4 +884,4 @@ async def test_a_cancel_not_sent_to_finish_is_not_raised(
 
     call = await _call(async_session, call_id)
     assert call.metadata_["recording_status"] == "failed"
-    assert not os.path.exists(rec._path)
+    assert rec._file.closed and not os.path.exists(rec._marker)
