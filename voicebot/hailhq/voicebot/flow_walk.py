@@ -26,6 +26,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import time
 from collections.abc import Awaitable, Callable
 from typing import Any
 from uuid import UUID
@@ -46,6 +47,9 @@ logger = logging.getLogger("hailhq.voicebot")
 
 # How long the time-limit line may take.
 CAP_LINE_SECONDS = 10.0
+# With less time than this left, the recording notice is not tried again: it
+# would be cut off.
+NOTICE_MIN_SECONDS = 4.0
 # How long the walk waits for the caller's leg to count as answered before
 # the first ring (the ring needs the call in progress).
 ANSWER_WAIT_SECONDS = 10.0
@@ -248,12 +252,16 @@ async def _walk(
         # Recorded from the answer on. The audio is kept only when the caller
         # was told: a notice that did not play leaves it to the agent, if any.
         state["recording_task"] = asyncio.ensure_future(record())
-        await tell_recording(
-            state,
-            lambda: say(
-                spoken_lines(language).recording_notice, language, CAP_LINE_SECONDS
-            ),
-        )
+        # Both tries share one time limit: the caller waits for the ring.
+        until = time.monotonic() + CAP_LINE_SECONDS
+
+        async def _notice() -> bool:
+            left = until - time.monotonic()
+            return left >= NOTICE_MIN_SECONDS and await say(
+                spoken_lines(language).recording_notice, language, left
+            )
+
+        await tell_recording(state, _notice)
     while True:
         if state.get("ending"):
             return None

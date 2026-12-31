@@ -1388,7 +1388,8 @@ async def test_a_first_message_with_markup_is_said_apart_from_the_ai_line(
         (disclosure, not recorded),
         ("Hi ~~there.~~ How can I help?", True),
     ]
-    assert told == [2]
+    # The first message is queued only once the notice has played.
+    assert told == [1]
 
 
 @pytest.mark.parametrize("cut_off, tells", [(2, False), (1, True)])
@@ -1407,12 +1408,15 @@ async def test_a_notice_that_did_not_play_is_said_once_more(cut_off, tells) -> N
 
     said: list[bool] = []
     told: list[bool] = []
+    session = Session()
     await speak_greeting(
-        Session(),
+        session,
         {"recording_notice": True, "first_message": "Hi!"},
         on_told=lambda: told.append(True),
     )
     assert len(said) == 2
+    # The repeat comes before the first message, never over the answer to it.
+    assert [text for text, _ in session.say_calls][-1] == "Hi!"
     assert told == ([True] if tells else [])
 
 
@@ -4778,6 +4782,7 @@ def walk_job(monkeypatch):
             captured,
             LegTracker(True, lambda _i: False),
             answer_event=asyncio.Event(),
+            sip_answered=asyncio.Event(),
             answer_tasks=set(),
             telemetry_span=None,
             settlement_registered=[False],

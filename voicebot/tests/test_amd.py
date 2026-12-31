@@ -865,19 +865,21 @@ def _cut_off_say(self: Any, text: str, **_kwargs: Any) -> Any:
 
 
 @pytest.mark.parametrize(
-    ("answered", "category", "cut_off", "told"),
+    ("answered", "category", "cut_off", "told", "saved"),
     [
-        (False, "human", False, False),
-        (True, "human", False, True),
-        (True, "human", True, False),
+        (False, "human", False, False, True),
+        (True, "human", False, True, True),
+        # The database did not take the answer: still recorded.
+        (True, "human", False, True, False),
+        (True, "human", True, False, True),
         # Voicemail: the call hangs up without a word.
-        (True, "machine-vm", False, False),
+        (True, "machine-vm", False, False, True),
         # A phone menu: the opening waits for a person, who never came.
-        (True, "machine-ivr", False, False),
+        (True, "machine-ivr", False, False, True),
     ],
 )
 async def test_worker_recorder_lifecycle(
-    async_session, monkeypatch, answered, category, cut_off, told
+    async_session, monkeypatch, answered, category, cut_off, told, saved
 ):
     """Answered calls start one recorder; its capture stops before shutdown
     runs, and the upload (or the deletion, when the person was not told) runs
@@ -886,7 +888,7 @@ async def test_worker_recorder_lifecycle(
     if cut_off:
         monkeypatch.setattr(_FakeAmdSession, "say", _cut_off_say)
     monkeypatch.setattr(recording, "RECORDED_BY", "hail")
-    monkeypatch.setattr(agent_mod, "mark_call_answered", AsyncMock(return_value=True))
+    monkeypatch.setattr(agent_mod, "mark_call_answered", AsyncMock(return_value=saved))
     order: list[str] = []
     recorder = Mock(
         stop_capture=Mock(side_effect=lambda: order.append("stop_capture")),

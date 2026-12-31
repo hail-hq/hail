@@ -2500,21 +2500,21 @@ async def speak_greeting(
             own_opening = opening = OpeningAudio(session, session.current_agent)
             opening.prepare([text for text, _ in parts])
         handles = []
-        for text, interruptible in parts:
+        for i, (text, interruptible) in enumerate(parts):
             audio = opening.audio_for(text) if opening is not None else None
-            handles.append(
-                session.say(
-                    text,
-                    allow_interruptions=interruptible,
-                    **({"audio": audio} if audio is not None else {}),
-                )
+            handle = session.say(
+                text,
+                allow_interruptions=interruptible,
+                **({"audio": audio} if audio is not None else {}),
             )
-        for i, handle in enumerate(handles):
-            await handle
             # The first part holds the AI line and the recording notice. Cut
             # off (the voice failed), it told nobody: say the notice again,
-            # once. Still not said: no audio is kept.
-            if i == 0 and on_told is not None:
+            # once. Still not said: no audio is kept. The next part is queued
+            # only then, so a repeated notice never plays after it.
+            if i > 0 or on_told is None:
+                handles.append(handle)
+            else:
+                await handle
                 if (
                     said_whole(handle)
                     and (opening is None or parts[0][0] not in opening.cut_short)
@@ -2523,6 +2523,8 @@ async def speak_greeting(
                     on_told()
                 else:
                     logger.warning("the recording notice did not play: no audio kept")
+        for handle in handles:
+            await handle
         if first_message:
             return
         if wait_for_answer is not None and told:
@@ -4417,7 +4419,8 @@ async def record_answered_call(
     ctx: JobContext, call_id: UUID, answered: asyncio.Event, told: asyncio.Event
 ) -> CallRecorder | None:
     """Record the call from its answer: nothing during ringing, and nothing
-    on a call nobody answers."""
+    on a call nobody answers. ``answered`` is the phone's own answer signal:
+    an answer the database could not save is still recorded."""
     await answered.wait()
     return await start_call_recording(ctx, call_id, told)
 
@@ -4581,6 +4584,7 @@ async def _walk_flow(
     legs: LegTracker,
     *,
     answer_event: asyncio.Event,
+    sip_answered: asyncio.Event,
     answer_tasks: set[asyncio.Task[None]],
     telemetry_span: Any,
     settlement_registered: list[bool] | None,
@@ -4639,7 +4643,7 @@ async def _walk_flow(
                 ctx,
                 call_id,
                 recording,
-                answered=answer_event.is_set(),
+                answered=sip_answered.is_set(),
                 told=told.is_set(),
             )
         finally:
@@ -4680,7 +4684,7 @@ async def _walk_flow(
             org_cfgs=await _detect_configs(metadata),
             vad=ctx.proc.userdata.get("vad"),
             api=api,
-            record=lambda: record_answered_call(ctx, call_id, answer_event, told),
+            record=lambda: record_answered_call(ctx, call_id, sip_answered, told),
         )
     )
     bridge_state["walk_task"] = walk
@@ -4954,6 +4958,7 @@ async def _run_call(
                 await _leave_closed_talk(ctx, call_id)
                 return
             answered["done"] = True
+            sip_answered.set()
             answer_event.set()
         if bridge_state.get("ending"):
             # They joined and left again: the disconnect handler started the
@@ -4998,6 +5003,7 @@ async def _run_call(
             captured,
             legs,
             answer_event=answer_event,
+            sip_answered=sip_answered,
             answer_tasks=answer_tasks,
             telemetry_span=telemetry_span,
             settlement_registered=settlement_registered,
@@ -5013,7 +5019,7 @@ async def _run_call(
     told = recording_told(bridge_state)
     if bridge_state.get("recording_task") is None:
         bridge_state["recording_task"] = asyncio.ensure_future(
-            record_answered_call(ctx, call_id, answer_event, told)
+            record_answered_call(ctx, call_id, sip_answered, told)
         )
 
     vad = ctx.proc.userdata["vad"]
@@ -5142,7 +5148,7 @@ async def _run_call(
             ctx,
             call_id,
             bridge_state.pop("recording_task", None),
-            answered=answer_event.is_set(),
+            answered=sip_answered.is_set(),
             told=told.is_set(),
         )
         await finish_pending()
@@ -5730,7 +5736,7 @@ async def _run_call(
                         ctx,
                         call_id,
                         recording_task,
-                        answered=answer_event.is_set(),
+                        answered=sip_answered.is_set(),
                         told=told.is_set(),
                     )
                 finally:

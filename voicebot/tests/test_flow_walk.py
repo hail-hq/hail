@@ -969,6 +969,35 @@ async def test_an_unanswered_call_records_nothing(monkeypatch):
     assert task.cancelled() and started == []
 
 
+async def test_both_tries_of_the_notice_share_one_time_limit(monkeypatch):
+    """A voice that hangs does not hold the caller for a second full wait."""
+    limits: list[float] = []
+    clock = [0.0]
+    monkeypatch.setattr(flow_walk, "time", SimpleNamespace(monotonic=lambda: clock[0]))
+
+    async def say(line, language, seconds):
+        limits.append(seconds)
+        clock[0] += spent
+        return False
+
+    for spent, expected in ((flow_walk.CAP_LINE_SECONDS, [10.0]), (1.0, [10.0, 9.0])):
+        limits.clear()
+        clock[0] = 0.0
+        w = Walk([RingResult("no_answer")])
+        await walk_until_agent(
+            FakeJobContext(),
+            _metadata(_recording_snapshot(True)),
+            {},
+            captured={"status": None, "end_reason": None},
+            say=say,
+            ring=w.ring,
+            start_agent=w.start_agent,
+            record=lambda: asyncio.sleep(0),
+        )
+        assert limits[: len(expected)] == expected
+        assert len(limits) == len(expected)
+
+
 async def test_an_egress_starts_once_told_and_is_stopped(monkeypatch):
     """LiveKit uploads by itself, also when this process is gone: it starts
     only once the person was told."""
