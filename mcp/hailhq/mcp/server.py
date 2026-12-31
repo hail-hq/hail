@@ -32,6 +32,7 @@ from urllib.parse import urljoin, urlsplit
 
 import httpx
 import logfire
+from hailhq.core import access_log
 from hailhq.core.config import settings
 from hailhq.core.telemetry import (
     configure_telemetry,
@@ -69,6 +70,7 @@ from mcp.types import Icon
 # method, e.g. "tools/call place_call"), so there is no MCP instrumentation
 # to install; logfire.instrument_mcp() is a no-op with it.
 _telemetry = configure_telemetry("hail-mcp")
+access_log.install()
 _PUBLIC_MCP_URL = "https://mcp.hail.so"
 
 

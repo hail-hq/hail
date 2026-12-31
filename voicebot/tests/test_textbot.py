@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import logging
 import threading
 import uuid
 from datetime import datetime, timedelta, timezone
@@ -708,6 +709,38 @@ def _no_api(monkeypatch, aclose=None) -> None:
         textbot,
         "AgentApiClient",
         lambda *a, **k: SimpleNamespace(aclose=aclose or AsyncMock()),
+    )
+
+
+async def test_routine_worker_start_and_drain_are_quiet(
+    monkeypatch, tmp_path, caplog
+) -> None:
+    flag = tmp_path / "hail-draining"
+    flag.touch()
+    monkeypatch.setattr(textbot, "DRAIN_FLAG", flag)
+    monkeypatch.setattr(settings, "hail_text_reply_concurrency", 3)
+    monkeypatch.setattr(textbot, "dispose_engine", AsyncMock())
+    _no_api(monkeypatch)
+    with caplog.at_level(logging.DEBUG, logger=textbot.logger.name):
+        await asyncio.wait_for(textbot.run_forever(), timeout=2)
+    assert not any(r.name == textbot.logger.name for r in caplog.records)
+
+
+async def test_worker_failure_keeps_the_exception(
+    monkeypatch, tmp_path, caplog
+) -> None:
+    monkeypatch.setattr(textbot, "DRAIN_FLAG", tmp_path / "hail-draining")
+    monkeypatch.setattr(textbot, "POLL_SECONDS", 0)
+    stop = threading.Event()
+
+    async def fail(_api):
+        stop.set()
+        raise OSError("worker failure")
+
+    await asyncio.wait_for(textbot._poll("text", fail, object(), stop), timeout=1)
+    assert any(
+        r.name == textbot.logger.name and r.levelno == logging.ERROR and r.exc_info
+        for r in caplog.records
     )
 
 

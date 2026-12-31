@@ -5436,8 +5436,6 @@ async def _run_call(
         agent_tools = for_other_party(agent_tools, member=member)
         agent_tools = without_trial_extend(agent_tools, metadata)
         tool_names = [t.info.name for t in agent_tools]
-        if agent_tools:
-            logger.info("call_id=%s agent tools enabled: %s", call_id, tool_names)
     finally:
         # A lookup still running here (setup failed or was cancelled) must not
         # outlive the call setup.

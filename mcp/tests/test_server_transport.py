@@ -10,11 +10,13 @@ from __future__ import annotations
 
 import importlib
 import json
+import logging
 from pathlib import Path
 
 import httpx
 import pytest
 import respx
+from hailhq.core.access_log import AccessLogFilter
 from hailhq.mcp import discovery_auth
 from hailhq.mcp.metadata import DESCRIPTION, INSTRUCTIONS, TITLE, server_version
 
@@ -41,6 +43,14 @@ def _boot(
     import hailhq.mcp.server as srv
 
     return importlib.reload(srv)
+
+
+def test_access_log_filter_is_installed_once_on_reload(monkeypatch):
+    logger = logging.getLogger("uvicorn.access")
+    monkeypatch.setattr(logger, "filters", [])
+    _boot(monkeypatch, oauth=True)
+    _boot(monkeypatch, oauth=False)
+    assert sum(isinstance(f, AccessLogFilter) for f in logger.filters) == 1
 
 
 @pytest.mark.asyncio
