@@ -3911,14 +3911,19 @@ async def on_call_end(
     *,
     failure_code: str | None = None,
     talked: bool = True,
+    ended_at: datetime | None = None,
 ) -> None:
     """Finalize the ``Call`` row when the session ends.
 
     Called from a shutdown callback registered against ``ctx``. Egress handles
     the recording on its own (see :mod:`hailhq.voicebot.recording`). This marks
     the call with the final status (``"completed"`` by default), sets
-    ``ended_at = now()``, and records one raw ``usage_events`` row with the
-    call duration in milliseconds.
+    ``ended_at``, and records one raw ``usage_events`` row with the call
+    duration in milliseconds.
+
+    ``ended_at``: when the line went down (``start_room_teardown`` notes it).
+    The shutdown runs later, after the job's set-up or opening line was
+    waited for. Without it the call ended now.
 
     ``status_override`` lets the entrypoint pass a SIP-derived terminal
     status (e.g. ``"no_answer"`` from ``DisconnectReason.USER_UNAVAILABLE``)
@@ -3945,6 +3950,8 @@ async def on_call_end(
     can query directly.
     """
     now = datetime.now(timezone.utc)
+    if ended_at is not None:
+        now = min(ended_at, now)
 
     async with session_scope() as session:
         # Pull started_at + organization_id in the same txn we'll write back.
@@ -3987,6 +3994,8 @@ async def on_call_end(
         # recorded answer.
         billed_from = answered_at or started_at
         if billed_from is not None:
+            # A hang-up noted while the answer was still being written.
+            now = max(now, billed_from)
             duration_ms = max(0, int((now - billed_from).total_seconds() * 1000))
         elif recording_duration_ms is not None:
             duration_ms = int(recording_duration_ms)
@@ -4634,6 +4643,7 @@ async def _walk_flow(
                 status_override=captured["status"],
                 end_reason_override=captured["end_reason"],
                 failure_code=captured.get("failure_code"),
+                ended_at=bridge_state.get("ended_at"),
             )
             # A ring room close or room teardown still running must not die
             # with the job process, nor wait behind the recording upload.
@@ -5720,6 +5730,7 @@ async def _run_call(
                 status_override=captured["status"],
                 end_reason_override=captured["end_reason"],
                 failure_code=captured.get("failure_code"),
+                ended_at=bridge_state.get("ended_at"),
                 talked=talked,
             )
         finally:

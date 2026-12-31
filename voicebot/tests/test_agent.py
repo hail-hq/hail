@@ -584,6 +584,36 @@ async def test_on_call_end_marks_call_completed(async_session: AsyncSession) -> 
     assert refreshed.recording_s3_key is None
 
 
+@pytest.mark.parametrize(
+    "hung_up,seconds",
+    [(-20, 40), (-61, 0), (3600, 60)],
+    ids=["hang-up", "before the answer", "never after now"],
+)
+async def test_on_call_end_takes_the_time_of_the_hang_up(
+    async_session: AsyncSession, hung_up: int, seconds: int
+) -> None:
+    """The row and the bill end at the hang-up, never before the answer and
+    never after the shutdown."""
+    now = datetime.now(timezone.utc)
+    answered = now - timedelta(seconds=60)
+    call_id = await _make_call_row(async_session)
+    await async_session.execute(
+        update(Call).where(Call.id == call_id).values(answered_at=answered)
+    )
+    await async_session.commit()
+    await on_call_end(
+        call_id,
+        room_name=f"hail-{call_id}",
+        ended_at=now + timedelta(seconds=hung_up),
+    )
+    ended = await async_session.scalar(select(Call.ended_at).where(Call.id == call_id))
+    assert abs((ended - answered).total_seconds() - seconds) < 5
+    units = await async_session.scalar(
+        select(UsageEvent.units).where(UsageEvent.ref == str(call_id))
+    )
+    assert abs((units or 0) - seconds * 1000) < 5000
+
+
 async def test_on_call_end_inserts_usage_event(async_session: AsyncSession) -> None:
     """A call with a non-zero duration writes one ``voice`` usage_events row.
 
@@ -4805,6 +4835,7 @@ async def test_walk_shutdown_ends_and_bills_the_call(walk_job) -> None:
             "status_override": "no_answer",
             "end_reason_override": "user_unavailable",
             "failure_code": None,
+            "ended_at": None,
         }
     ]
     assert len(walk_job.seen["legs"]) == 1
