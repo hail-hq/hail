@@ -455,3 +455,91 @@ def test_a_deployment_without_a_limit_still_limits_calls(monkeypatch, default):
 def test_a_calls_own_limit_wins(monkeypatch):
     monkeypatch.setattr(core_settings, "hail_voice_max_duration_seconds", 300)
     assert call_time.call_limit_seconds({"max_duration_seconds": 900}) == 900
+
+
+class MenuSession(QuietSession):
+    """A call in a phone menu's queue. ``cut_off`` turns are interrupted by
+    the next announcement; ``on_reply`` runs in the others."""
+
+    def __init__(self, *, cut_off: int = 0, on_reply=lambda: None) -> None:
+        super().__init__()
+        self.cut_off = cut_off
+        self.on_reply = on_reply
+
+    def generate_reply(self, *, instructions: str):
+        super().generate_reply(instructions=instructions)
+        interrupted = len(self.replies) <= self.cut_off
+        if not interrupted:
+            self.on_reply()
+        handle = asyncio.get_running_loop().create_future()
+        handle.set_result(None)
+        return _Handle(handle, interrupted)
+
+
+class _Handle:
+    def __init__(self, done, interrupted: bool) -> None:
+        self._done = done
+        self.interrupted = interrupted
+
+    def __await__(self):
+        return self._done.__await__()
+
+
+async def _run_note(session, limit, **kwargs):
+    options = {"has_extend_tool": True, "ready": lambda: True} | kwargs
+    return asyncio.create_task(warn_before_end(session, limit, CALL_ID, **options))
+
+
+async def _stop(task) -> None:
+    task.cancel()
+    await asyncio.gather(task, return_exceptions=True)
+
+
+@pytest.mark.parametrize("cut_off", [0, 2])
+async def test_a_queue_gets_the_note_until_a_turn_is_not_cut_off(monkeypatch, cut_off):
+    """Nobody has answered yet, and the limit is near: the agent can add
+    time. An announcement that cuts its turn off does not lose the note."""
+    _lead(monkeypatch, 5)
+    limit = CallLimit(6, {})
+    session = MenuSession(cut_off=cut_off, on_reply=lambda: limit.set_limit(600))
+    task = await _run_note(session, limit, in_menu=lambda: True)
+    try:
+        await _before_the_end(limit, lambda: limit.limit_seconds == 600)
+        await asyncio.sleep(0.2)
+        assert len(session.replies) == cut_off + 1
+        assert all("no person has answered yet" in r for r in session.replies)
+    finally:
+        await _stop(task)
+
+
+async def test_a_person_who_answers_after_the_queue_note_gets_the_usual_one(
+    monkeypatch,
+):
+    """The agent added no time in the menu, then a person answered."""
+    _lead(monkeypatch, 5)
+    menu = [True]
+    session = MenuSession()
+    limit = CallLimit(6, {})
+    task = await _run_note(session, limit, in_menu=lambda: menu[0])
+    try:
+        await _before_the_end(limit, lambda: session.replies)
+        await asyncio.sleep(0.2)
+        assert len(session.replies) == 1  # once in the menu
+        menu[0] = False
+        await _before_the_end(limit, lambda: len(session.replies) == 2)
+        assert "Finish the task" in session.replies[1]
+    finally:
+        await _stop(task)
+
+
+async def test_no_queue_note_when_no_time_can_be_added(monkeypatch):
+    _lead(monkeypatch, 5)
+    session = MenuSession()
+    task = await _run_note(
+        session, CallLimit(6, {}), has_extend_tool=False, in_menu=lambda: True
+    )
+    try:
+        await asyncio.sleep(1.3)
+        assert session.replies == []
+    finally:
+        await _stop(task)

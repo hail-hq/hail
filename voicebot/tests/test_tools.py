@@ -1157,6 +1157,99 @@ async def test_a_send_ending_beside_a_transfer_keeps_the_transfer_held(
     assert reply.allow_interruptions is False
 
 
+def _run_only(execute):
+    return dataclasses.replace(
+        _spec(name="extend_call", tier="session_control", execute=execute),
+        waits_for_speech=False,
+        uninterruptible=True,
+        held_only_while_running=True,
+    )
+
+
+@pytest.mark.parametrize("fails", [False, True])
+async def test_the_reply_after_a_run_only_hold_can_be_interrupted(fails):
+    """LiveKit skips a person's turn while a held reply is written: extend_call
+    holds only its own run."""
+    reply = Reply()
+    seen = []
+
+    async def execute(_ctx, _args):
+        seen.append(reply.allow_interruptions)
+        await asyncio.sleep(0.01)
+        if fails:
+            raise RuntimeError("api")
+        return "Added 5 minutes."
+
+    handler = _make_handler(_run_only(execute), _tctx())
+    contexts = [ReplyRunContext(QuietSession(), reply) for _ in range(2)]
+    await asyncio.gather(*(handler({}, rc) for rc in contexts))
+    assert seen == [False, False]
+    assert reply.allow_interruptions is True
+
+
+async def test_a_run_only_hold_beside_a_transfer_keeps_the_transfer_held():
+    reply = Reply()
+    transfer = dataclasses.replace(
+        _spec(name="transfer_call", tier="outbound_send", execute=_slow(0.05)),
+        uninterruptible=True,
+    )
+    await asyncio.gather(
+        _make_handler(_run_only(_slow(0.01)), _tctx())(
+            {}, ReplyRunContext(QuietSession(), reply)
+        ),
+        _make_handler(transfer, _tctx())({}, ReplyRunContext(QuietSession(), reply)),
+    )
+    assert reply.allow_interruptions is False
+
+
+@pytest.mark.parametrize("send_first", [False, True])
+async def test_a_run_only_hold_beside_a_send_lasts_until_both_end(
+    monkeypatch, send_first
+):
+    monkeypatch.setattr(tools_mod, "SLOW_TOOL_QUIET_SECONDS", 0.02)
+    session, reply = QuietSession(), Reply()
+    send_ends, run_ends = asyncio.Event(), asyncio.Event()
+
+    def until(event):
+        async def execute(_ctx, _args):
+            await event.wait()
+            return "done"
+
+        return execute
+
+    def start(spec):
+        handler = _make_handler(spec, _tctx())
+        return asyncio.ensure_future(handler({}, ReplyRunContext(session, reply)))
+
+    send = start(
+        _spec(name="send_email", tier="outbound_send", execute=until(send_ends))
+    )
+    while not tools_mod.still_working(session):
+        await asyncio.sleep(0.01)
+    run = start(_run_only(until(run_ends)))
+    await asyncio.sleep(0.01)
+    order = [(send_ends, send), (run_ends, run)]
+    for last, (event, task) in enumerate(order if send_first else order[::-1]):
+        assert reply.allow_interruptions is False
+        event.set()
+        await task
+        assert reply.allow_interruptions is bool(last)
+
+
+def test_a_record_made_during_a_run_only_hold_does_not_keep_the_reply_held():
+    """A lookup is counted while extend_call runs, and a send joins after it."""
+    session, reply = QuietSession(), Reply()
+    rc = ReplyRunContext(session, reply)
+    tools_mod._hold_for_run(rc, reply)
+    tools_mod._hold_interruptions(rc, session, reply, None, False)
+    tools_mod._end_run_hold(reply)
+    tools_mod._hold_interruptions(rc, session, reply, None, True)
+    assert reply.allow_interruptions is False
+    tools_mod._release_interruptions(session, reply, True)
+    tools_mod._release_interruptions(session, reply, False)
+    assert reply.allow_interruptions is True
+
+
 async def test_a_slow_file_read_counts_toward_the_quiet(monkeypatch):
     monkeypatch.setattr(tools_mod, "SLOW_TOOL_QUIET_SECONDS", 0.05)
 

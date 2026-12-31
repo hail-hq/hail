@@ -274,7 +274,8 @@ Shortly before the limit, your agent is reminded to finish the task and
 confirm the details it still needs, such as a reference number, an amount
 or a date. When the task needs more time, your agent adds it with the
 `extend_call` tool, after asking the other person how long they need or
-on its own judgment. At the limit your agent says goodbye and the call
+on its own judgment. This also works while your agent waits in a phone
+queue, before anyone answers. At the limit your agent says goodbye and the call
 ends.
 
 - Added time is billed like the rest of the call. On Hail's cloud it is
