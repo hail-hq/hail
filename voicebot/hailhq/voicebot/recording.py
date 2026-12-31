@@ -84,9 +84,9 @@ def recording_told(state: dict[str, Any]) -> asyncio.Event:
 
 
 def mark_recording_told(state: dict[str, Any]) -> None:
-    """The recording notice played to its end. Not once the call is ending:
-    nobody heard it then."""
-    if not state.get("ending"):
+    """The recording notice played to its end. Not once the call is ending
+    or the caller dropped off: nobody heard it then."""
+    if not (state.get("ending") or state.get("caller_left")):
         recording_told(state).set()
 
 

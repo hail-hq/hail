@@ -3146,6 +3146,9 @@ def handle_sip_disconnect(
         sip_legs.start_room_teardown(ctx, bridge_state, call_id)
         ctx.shutdown(reason="handover_ended")
         return
+    # Whatever the reason: a lost connection does not end the call at once
+    # below, and the recording notice can still play out to an empty line.
+    bridge_state["caller_left"] = True
     leg_open = handover_leg_open(bridge_state)
     status, end_reason = disconnect_reason_to_status(participant.disconnect_reason)
     if status is not None:

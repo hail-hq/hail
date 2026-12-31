@@ -16,7 +16,7 @@ import statistics
 import threading
 import time
 from types import SimpleNamespace
-from uuid import UUID
+from uuid import UUID, uuid4
 
 import av
 import numpy as np
@@ -26,7 +26,7 @@ from hailhq.core.config import settings
 from hailhq.core.db import session_scope
 from hailhq.core.models import Call
 from hailhq.core.recordings import delete_recording
-from hailhq.voicebot import recording
+from hailhq.voicebot import agent, recording
 from hailhq.voicebot.recording import CallRecorder
 from livekit import rtc
 
@@ -885,3 +885,23 @@ async def test_a_cancel_not_sent_to_finish_is_not_raised(
     call = await _call(async_session, call_id)
     assert call.metadata_["recording_status"] == "failed"
     assert rec._file.closed and not os.path.exists(rec._marker)
+
+
+def test_a_notice_that_ends_after_the_caller_dropped_off_tells_nobody():
+    """A lost connection is no normal hang-up, so the call is not marked as
+    ending and the notice can still play out, to an empty line."""
+    state: dict = {}
+    agent.handle_sip_disconnect(
+        SimpleNamespace(shutdown=lambda reason: None),
+        SimpleNamespace(
+            identity="caller",
+            kind=rtc.ParticipantKind.PARTICIPANT_KIND_SIP,
+            disconnect_reason=rtc.DisconnectReason.CONNECTION_TIMEOUT,
+        ),
+        {"status": None, "end_reason": None},
+        state,
+        uuid4(),
+    )
+    assert not state.get("ending")
+    recording.mark_recording_told(state)
+    assert not recording.recording_told(state).is_set()
