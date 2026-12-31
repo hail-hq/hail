@@ -728,6 +728,7 @@ async def test_from_the_browser_the_agent_passes_the_call_to_the_phone_after_it(
     agent passes them on and ends it, and dials nobody itself."""
     spec = transfer_call.bind({**META, "transport": "browser", "pass_to_phone": True})
     assert "no phone rings" not in spec.description
+    assert "still here while it rings" not in spec.description
     ctx, api, bridge = _ctx({"ok": False, "spoken": "No phone rings."})
     said = await spec.execute(ctx, {"contact": "Sam"})
     assert not isinstance(said, Refusal)

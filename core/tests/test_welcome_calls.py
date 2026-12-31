@@ -92,7 +92,7 @@ def test_the_passed_call_opens_from_what_happened() -> None:
     went_on = sample_caller_instructions(business, passed=True, earlier=earlier)
     fresh = sample_caller_instructions(business, passed=True)
     assert went_on.startswith(plain) and "move my cleaning" in went_on
-    claim = "you talked with the business's AI agent and asked for a person"
+    claim = "Say you asked for a person only if you did"
     assert claim in went_on
     # No pass on the agent call: a request of its own, nothing claimed.
     assert fresh.startswith(plain) and fresh != plain

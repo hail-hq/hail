@@ -31,7 +31,12 @@ from hailhq.core.db import get_session
 from hailhq.core.livekit import LiveKitClient
 from hailhq.core.models import Call, OrganizationMember, User
 from hailhq.core.pool import phone_proved_by_code
-from hailhq.core.schemas import BROWSER, BROWSER_TRIAL_META, TERMINAL_CALL_STATUSES
+from hailhq.core.schemas import (
+    BROWSER,
+    BROWSER_TRIAL_META,
+    PASS_TO_PHONE_META,
+    TERMINAL_CALL_STATUSES,
+)
 from livekit import api
 from pydantic import BaseModel, Field
 from sqlalchemy import func, select
@@ -231,7 +236,7 @@ async def start(
             token=_token(call),
             seconds=call.max_duration_seconds or 0,
             free=bool(call.metadata_.get(BROWSER_TRIAL_META)),
-            pass_to_phone=passes,
+            pass_to_phone=opened.metadata.get(PASS_TO_PHONE_META) is True,
         )
     except Exception:
         logger.warning("browser call_id=%s did not start", call.id, exc_info=True)

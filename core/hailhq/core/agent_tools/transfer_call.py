@@ -179,13 +179,12 @@ def bind(metadata: dict[str, Any]) -> ToolSpec | None:
     # dialed: the agent says it passes the call, and Hail rings the person
     # next with the passed call. The same in a conversation from the browser
     # whose passed call rings after it.
-    sample = sample_step(metadata) == "agent" or (
-        metadata.get("transport") == BROWSER
-        and metadata.get(PASS_TO_PHONE_META) is True
-    )
+    from_browser = metadata.get("transport") == BROWSER
+    rings_after = from_browser and metadata.get(PASS_TO_PHONE_META) is True
+    sample = rings_after or sample_step(metadata) == "agent"
     # A conversation from the browser has no phone number to ring from: the
     # tool's answer says who a phone call would reach.
-    browser = metadata.get("transport") == BROWSER and not sample
+    browser = from_browser and not sample
     on_call = set() if sample else {t["label"] for t in targets if t.get("on_call")}
 
     def _entry(t: dict) -> str:
@@ -361,10 +360,16 @@ def bind(metadata: dict[str, Any]) -> ToolSpec | None:
         "connected: say nothing before you call this tool, then tell the "
         "caller what its answer says. Never say that you are connecting them."
         if browser
-        else "First tell the caller you are connecting them, and that you are "
-        "still here while it rings so they can say stop if they change their "
-        "mind. This tool starts the ring and returns at once; say nothing "
-        "more unless the caller speaks."
+        else (
+            "Say nothing before you call this tool, then do what its answer "
+            "says. The person's phone rings after this conversation ends, so never "
+            "say that you stay on while it rings."
+            if rings_after
+            else "First tell the caller you are connecting them, and that you are "
+            "still here while it rings so they can say stop if they change their "
+            "mind. This tool starts the ring and returns at once; say nothing "
+            "more unless the caller speaks."
+        )
     )
     return dataclasses.replace(
         SPEC,

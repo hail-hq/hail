@@ -7,6 +7,7 @@ from __future__ import annotations
 import json
 import uuid
 from datetime import datetime, timedelta, timezone
+from unittest.mock import AsyncMock
 
 import pytest
 from hailhq.api import welcome_calls as worker
@@ -2042,3 +2043,24 @@ async def test_the_passed_call_waits_until_the_browser_talk_is_closed(
     await _make_due(async_session, row)
     assert await worker.dial_next(livekit_mock)
     assert "Put me through." in _dispatched(livekit_mock)["system_prompt"]
+
+
+async def test_the_passed_call_rings_before_the_text_and_email_are_written(
+    async_session, monkeypatch
+) -> None:
+    """Writing them takes the model seconds, and the person waits for the
+    ring. With no dial soon, they go anyway."""
+    monkeypatch.setattr(worker, "_write_sample", AsyncMock(return_value=None))
+    agent = await _agent(async_session, uuid.uuid4())
+    row = await _sample_row(
+        async_session, agent=agent, steps=["passed"], email_status="scheduled"
+    )
+    mail = AsyncMock()
+    assert not await worker.send_next_sample_message(mail)
+    await async_session.execute(
+        update(WelcomeCall)
+        .where(WelcomeCall.id == row.id)
+        .values(created_at=datetime.now(timezone.utc) - timedelta(minutes=1))
+    )
+    await async_session.commit()
+    assert await worker.send_next_sample_message(mail)

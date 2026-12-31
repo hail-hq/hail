@@ -194,7 +194,8 @@ async def open_browser_call(
     minutes stay counted, and their money stays held until that close.
     ``keep_call``: a free one leaves the seconds of a phone call after it.
     ``pass_to_phone``: a caller who asks for a person is passed on, and the
-    website rings the person's phone after it (``PASS_TO_PHONE_META``)."""
+    website rings the person's phone after it (``PASS_TO_PHONE_META``). Only
+    for an agent with people to pass callers to."""
     org_id = organization_id
     agent = await db.get(Agent, agent_id)
     if agent is None or agent.organization_id != org_id:
@@ -319,7 +320,7 @@ async def open_browser_call(
             "transport": BROWSER,
             "browser_identity": browser_identity(call.id),
             BROWSER_TRIAL_META: free,
-            **({PASS_TO_PHONE_META: True} if pass_to_phone else {}),
+            **({PASS_TO_PHONE_META: True} if pass_to_phone and targets else {}),
             "organization_id": str(org_id),
             "from_e164": None,
             "to_e164": None,

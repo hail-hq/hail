@@ -134,6 +134,7 @@ from hailhq.core.webhook_fanout import call_event_data, fanout_call_event
 from hailhq.core.welcome_calls import (
     CALL_SOURCE,
     CARRIER_RETRY,
+    HOURLY_CAP,
     MAX_ATTEMPTS,
     MAX_DURATION_SECONDS,
     NO_ANSWER_RETRY,
@@ -458,8 +459,9 @@ async def passed_call_would_ring(
     """Whether a test run asked for right after a conversation from the
     browser would ring ``phone``: the agent says it passes the caller on only
     then. The rules of the run itself: one per person, phone and workspace,
-    nobody who asked for no more calls, then :func:`_refusal` and what is
-    left of the free calls, with a minute kept beside the conversation."""
+    nobody who asked for no more calls, the hourly cap on new runs, then
+    :func:`_refusal` and what is left of the free calls, with a minute kept
+    beside the conversation."""
     row = WelcomeCall(
         kind="sample",
         organization_id=organization_id,
@@ -492,6 +494,13 @@ async def passed_call_would_ring(
         .limit(1)
     )
     if taken is not None or await _refusal(db, row) is not None:
+        return False
+    recent = await db.scalar(
+        select(func.count())
+        .select_from(WelcomeCall)
+        .where(WelcomeCall.created_at > func.now() - timedelta(hours=1))
+    )
+    if (recent or 0) >= HOURLY_CAP:
         return False
     left = await _free_left(db, row)
     return (
@@ -1234,7 +1243,9 @@ def _one_line(text: str, limit: int) -> str:
 def _messages_due():
     """A sample row with a text or email waiting, nobody opted out, and the
     phone proved by a code (the email too: only a person who proved their
-    phone gets anything sent)."""
+    phone gets anything sent). A call passed on from the browser rings first:
+    the model that writes these takes seconds, and the loop would dial only
+    after it. They wait for that dial, at most ``_EAGER_FOR_SECONDS``."""
     return (
         WelcomeCall.kind == "sample",
         or_(
@@ -1244,6 +1255,13 @@ def _messages_due():
         WelcomeCall.opted_out_at.is_(None),
         not_opted_out(),
         proved_phone_clause(WelcomeCall.organization_id, WelcomeCall.phone_e164),
+        or_(
+            WelcomeCall.steps != ["passed"],
+            WelcomeCall.status != "scheduled",
+            WelcomeCall.attempts > 0,
+            WelcomeCall.created_at
+            <= func.now() - timedelta(seconds=_EAGER_FOR_SECONDS),
+        ),
     )
 
 

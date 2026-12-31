@@ -581,10 +581,35 @@ async def test_the_voicebot_gets_what_a_phone_call_gets(
         assert row.metadata_[key] == first.metadata_[key]
 
 
+async def _person(session, agent: Agent) -> None:
+    """Someone the agent can pass callers to."""
+    contact = Contact(
+        organization_id=agent.organization_id,
+        name="Sam Lee",
+        phone_e164="+12025550123",
+    )
+    session.add(contact)
+    await session.flush()
+    session.add(
+        AgentHandoverContact(
+            agent_id=agent.id, contact_id=contact.id, note="Owner", position=0
+        )
+    )
+    await session.commit()
+
+
+async def test_an_agent_with_nobody_to_pass_callers_to_passes_none(
+    async_session,
+) -> None:
+    opened = await _open(async_session, await _agent(async_session), pass_to_phone=True)
+    assert "pass_to_phone" not in opened.metadata
+
+
 async def test_a_free_talk_that_passes_the_call_on_leaves_time_for_that_call(
     async_session,
 ) -> None:
     agent = await _agent(async_session)
+    await _person(async_session, agent)
     opened = await _open(async_session, agent, keep_call=True, pass_to_phone=True)
     assert isinstance(opened, Opened)
     assert opened.metadata["pass_to_phone"] is True

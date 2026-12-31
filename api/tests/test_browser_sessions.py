@@ -8,6 +8,7 @@ from unittest.mock import call as mock_call
 
 import jwt
 import pytest
+from hailhq.api import welcome_calls
 from hailhq.core import browser_calls
 from hailhq.core.browser_calls import browser_identity, close_unanswered
 from hailhq.core.config import settings
@@ -526,8 +527,29 @@ def _passes(livekit_mock) -> bool:
     return sent.get("pass_to_phone", False)
 
 
+async def _person(db, body) -> None:
+    """Someone the agent can pass callers to."""
+    contact = Contact(
+        organization_id=uuid.UUID(body["organization_id"]),
+        name="Sam Lee",
+        phone_e164=PHONE,
+    )
+    db.add(contact)
+    await db.flush()
+    db.add(
+        AgentHandoverContact(
+            agent_id=uuid.UUID(body["agent_id"]),
+            contact_id=contact.id,
+            note="Owner",
+            position=0,
+        )
+    )
+    await db.commit()
+
+
 async def test_the_signup_talk_passes_the_call_on(client, async_session, livekit_mock):
     body = await seed(async_session)
+    await _person(async_session, body)
     response = await post(client, START, {**body, "ring_user_id": str(uuid.uuid4())})
     assert response.status_code == 200, response.text
     # A minute stays for the call after it.
@@ -536,13 +558,17 @@ async def test_the_signup_talk_passes_the_call_on(client, async_session, livekit
     assert _passes(livekit_mock)
 
 
-@pytest.mark.parametrize("why", ["not_proved", "ran", "opted_out"])
+@pytest.mark.parametrize("why", ["not_proved", "ran", "opted_out", "nobody", "cap"])
 async def test_the_agent_never_promises_a_ring_that_will_not_come(
-    client, async_session, livekit_mock, why
+    client, async_session, livekit_mock, monkeypatch, why
 ):
     body = await seed(async_session, verified=why != "not_proved")
+    if why != "nobody":
+        await _person(async_session, body)
+    if why == "cap":
+        monkeypatch.setattr(welcome_calls, "HOURLY_CAP", 0)
     user = uuid.uuid4()
-    if why != "not_proved":
+    if why in ("ran", "opted_out"):
         async_session.add(
             WelcomeCall(
                 kind="sample" if why == "ran" else "welcome",
