@@ -4,6 +4,17 @@ All notable changes to Hail are documented here. The format is based on [Keep a 
 
 ## [Unreleased]
 
+## [0.79.1] (2026-12-31)
+
+Your agent can stay on hold longer, and routine health checks no longer fill the server logs.
+
+Component versions cut alongside this release:
+**MCP server `0.26.1`**. The SDK and CLI are unchanged.
+
+### Changed
+
+- Server logs: successful health checks, routine MCP setup and idle HTTP measurements no longer repeat. Failed checks and worker errors stay visible.
+
 ### Fixed
 
 - Calls: your agent can add time while it waits in a phone queue, so a long queue no longer ends the call before a person answers.
