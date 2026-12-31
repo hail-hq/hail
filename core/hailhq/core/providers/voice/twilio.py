@@ -237,15 +237,18 @@ def _service_refusal(exc: TwilioServiceException) -> CarrierRequestError:
 
 
 async def purchase_ordered_number(
-    e164: str, order_ref: UUID, bundle_sid: str | None
+    e164: str, order_ref: UUID, bundle_sid: str | None, address_sid: str | None = None
 ) -> str:
     """Buy one exact number once; returns its SID. The friendly name lets
-    ``find_ordered_number`` recover an outcome the response never delivered."""
+    ``find_ordered_number`` recover an outcome the response never delivered.
+    ``address_sid``: the address of a number whose rules ask for one."""
 
     def create() -> str:
         kwargs = {"phone_number": e164, "friendly_name": _order_name(order_ref)}
         if bundle_sid:
             kwargs["bundle_sid"] = bundle_sid
+        if address_sid:
+            kwargs["address_sid"] = address_sid
         return _order_client().incoming_phone_numbers.create(**kwargs).sid
 
     try:
@@ -447,6 +450,28 @@ def _inventory_sync(
     return inventory
 
 
+# Address SID -> its country, kept for the process: Twilio never changes the
+# country of an address, so each is read once.
+_address_countries: dict[str, str] = {}
+
+
+def _asks_address(number) -> bool:
+    return number.address_requirements not in (None, "none")
+
+
+def _address_fits(rule: str, address_country: str | None, country: str) -> bool:
+    """Whether an address in ``address_country`` meets a number's address
+    rule, as Twilio names them: ``any`` (an address anywhere), ``local`` (in
+    the number's country) or ``foreign`` (outside it). A rule not known here
+    is met by no address."""
+    if not address_country:
+        return False
+    here = address_country.upper() == country.upper()
+    return (
+        rule == "any" or (rule == "local" and here) or (rule == "foreign" and not here)
+    )
+
+
 def _region(number, country: str) -> str | None:
     # Twilio sometimes puts the country here ("US"), not a state.
     return number.region if number.region and number.region != country else None
@@ -568,7 +593,8 @@ async def twilio_offers(
             task.cancel()
 
     def discover() -> list[CarrierOffer]:
-        compliance = _search_client(timeout).numbers.v2.regulatory_compliance
+        api = _search_client(timeout)
+        compliance = api.numbers.v2.regulatory_compliance
         # Some countries return a regulation resource with no required fields
         # (US local is one). Presence of a resource alone is not a bundle gate.
         if any(not isinstance(r.requirements, dict) for r in all_rules):
@@ -598,9 +624,37 @@ async def twilio_offers(
                 if a.verification_id
                 and approved.get(a.verification_id) == a.subject_type
             ]
+        # The country of each approval's address, read only when a number
+        # asks for an address. One Twilio no longer has fits no number.
+        address_country = _address_countries
+        if any(_asks_address(n) for n in inventory):
+            for sid in {a.address_id for a in valid if a.address_id}:
+                if sid in address_country:
+                    continue
+                try:
+                    address_country[sid] = api.addresses(sid).fetch().iso_country
+                except (TwilioRestException, TwilioServiceException) as exc:
+                    # Either error format (``purchase_ordered_number``); the
+                    # newer one can carry its status as text.
+                    if str(exc.status) != "404":
+                        raise
         result = []
         for n in inventory:
-            address_required = n.address_requirements not in (None, "none")
+            address_required = _asks_address(n)
+            # The approvals that buy this number: with an address rule, only
+            # those whose address meets it, and the purchase sends that address.
+            if address_required:
+                buys = [
+                    a
+                    for a in valid
+                    if _address_fits(
+                        n.address_requirements,
+                        address_country.get(a.address_id),
+                        country,
+                    )
+                ]
+            else:
+                buys = [a.model_copy(update={"address_id": None}) for a in valid]
             needs_documents = bool(
                 rules
                 and not valid
@@ -617,7 +671,7 @@ async def twilio_offers(
                 if rules and not valid
                 else []
             )
-            if address_required:
+            if address_required and not buys:
                 labels.append("Verified address for this number")
             result.append(
                 CarrierOffer(
@@ -640,7 +694,7 @@ async def twilio_offers(
                     ),
                     requirements=labels,
                     subject_types=subject_types,
-                    approvals=valid,
+                    approvals=buys or valid,
                     locality=_place_name(n.locality),
                     region=_region(n, country),
                 )
@@ -768,7 +822,9 @@ async def stock(
 
 async def place_order(number_id: UUID, offer: CarrierOffer) -> str:
     """Twilio buys at once: the result is the owned number's SID."""
-    return await purchase_ordered_number(offer.e164, number_id, offer.verification_id)
+    return await purchase_ordered_number(
+        offer.e164, number_id, offer.verification_id, offer.address_id
+    )
 
 
 async def order_outcome(

@@ -191,7 +191,7 @@ async def test_place_order_reaches_each_carrier(monkeypatch) -> None:
     assert await carrier(TWILIO).place_order(number_id, _offer(TWILIO)) == "PN1"
     assert await carrier(TELNYX).place_order(number_id, _offer(TELNYX)) == "order-t"
     assert await carrier(DIDWW).place_order(number_id, _offer(DIDWW)) == "order-d"
-    twilio.assert_awaited_once_with("+351300000001", number_id, "ver-1")
+    twilio.assert_awaited_once_with("+351300000001", number_id, "ver-1", "addr-1")
     telnyx.assert_awaited_once_with(number_id, "+351300000001", "ver-1", ["voice"])
     didww.assert_awaited_once_with(number_id, "+351300000001", "addr-1")
 

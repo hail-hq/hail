@@ -11,6 +11,7 @@ All notable changes to Hail are documented here. The format is based on [Keep a 
 
 ### Fixed
 
+- Numbers: a number whose country asks for an address is bought with the address of your approved registration.
 - Phone check codes: after a few codes in a row, the next one is ready within 3 minutes.
 - Integrations: searching for a tool is faster.
 - Texts: when you have no credits yet, the error says how to send a free trial text to your own phone.
