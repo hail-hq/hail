@@ -450,6 +450,11 @@ def _inventory_sync(
     return inventory
 
 
+# Address SID -> its country, kept for the process: Twilio never changes the
+# country of an address, so each is read once.
+_address_countries: dict[str, str] = {}
+
+
 def _asks_address(number) -> bool:
     return number.address_requirements not in (None, "none")
 
@@ -621,13 +626,17 @@ async def twilio_offers(
             ]
         # The country of each approval's address, read only when a number
         # asks for an address. One Twilio no longer has fits no number.
-        address_country: dict[str, str] = {}
+        address_country = _address_countries
         if any(_asks_address(n) for n in inventory):
             for sid in {a.address_id for a in valid if a.address_id}:
+                if sid in address_country:
+                    continue
                 try:
                     address_country[sid] = api.addresses(sid).fetch().iso_country
-                except TwilioRestException as exc:
-                    if exc.status != 404:
+                except (TwilioRestException, TwilioServiceException) as exc:
+                    # Either error format (``purchase_ordered_number``); the
+                    # newer one can carry its status as text.
+                    if str(exc.status) != "404":
                         raise
         result = []
         for n in inventory:

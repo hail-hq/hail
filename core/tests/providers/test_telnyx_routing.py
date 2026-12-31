@@ -24,7 +24,11 @@ from hailhq.core.providers.telnyx import (
 from hailhq.core.providers.voice import twilio as twilio_module
 from hailhq.core.providers.voice.telnyx import telnyx_offers, telnyx_stock
 from hailhq.core.providers.voice.twilio import twilio_offers, twilio_stock
-from twilio.base.exceptions import TwilioException, TwilioRestException
+from twilio.base.exceptions import (
+    TwilioException,
+    TwilioRestException,
+    TwilioServiceException,
+)
 
 
 def test_signature_rejects_tampering_and_replay():
@@ -1652,6 +1656,7 @@ def _twilio_fr_local(monkeypatch, org, address_rule, address_country):
     monkeypatch.setattr(settings, "twilio_account_sid", "AC_test")
     monkeypatch.setattr(settings, "twilio_auth_token", "test")
     monkeypatch.setattr(twilio_module, "TwilioClient", lambda *a, **kw: api)
+    monkeypatch.setattr(twilio_module, "_address_countries", {})
     return api
 
 
@@ -1702,6 +1707,25 @@ async def test_twilio_address_rule_is_not_met_without_an_address(monkeypatch):
     api.addresses.assert_not_called()
 
 
+async def test_twilio_address_gone_is_read_in_the_newer_error_format(monkeypatch):
+    """An address the carrier no longer has fits no number, also when the
+    carrier says so in its newer error format (RFC 9457)."""
+    org = uuid4()
+    api = _twilio_fr_local(monkeypatch, org, "local", "FR")
+    api.addresses.return_value.fetch.side_effect = TwilioServiceException(
+        "https://x", "Not found", 404, 20404
+    )
+    business = Approval(
+        row_id=uuid4(),
+        subject_type="business",
+        verification_id="BU_business",
+        address_id="AD_business",
+    )
+    (offer,) = await twilio_offers(org, "FR", "local", ["voice"], approvals=[business])
+    assert offer.readiness == "verification_required"
+    assert offer.requirements == ["Verified address for this number"]
+
+
 async def test_twilio_number_with_no_address_rule_sends_no_address(monkeypatch):
     """The approval's address goes with the purchase only when the number
     asks for one."""
@@ -1717,3 +1741,20 @@ async def test_twilio_number_with_no_address_rule_sends_no_address(monkeypatch):
     assert offer.readiness == "ready"
     assert [a.address_id for a in offer.approvals] == [None]
     api.addresses.assert_not_called()
+
+
+async def test_twilio_reads_an_address_country_once(monkeypatch):
+    org = uuid4()
+    api = _twilio_fr_local(monkeypatch, org, "local", "FR")
+    business = Approval(
+        row_id=uuid4(),
+        subject_type="business",
+        verification_id="BU_business",
+        address_id="AD_business",
+    )
+    for _ in range(2):
+        (offer,) = await twilio_offers(
+            org, "FR", "local", ["voice"], approvals=[business]
+        )
+        assert offer.readiness == "ready"
+    api.addresses.assert_called_once_with("AD_business")
