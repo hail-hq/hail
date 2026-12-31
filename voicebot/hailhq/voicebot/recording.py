@@ -565,8 +565,22 @@ class CallRecorder:
                 raise
             return None
 
+    async def _clock_silence(self) -> AsyncIterator[rtc.AudioFrame]:
+        """Silence at the pace of the call clock, from the recording's start.
+        The mixer gives nothing while no track sends audio (before the first
+        one, a person who muted or left while the agent is not set up yet):
+        this keeps the file as long as the timeline."""
+        frame = _stereo(np.zeros(SAMPLE_RATE * FRAME_MS // 1000, np.int16), 0)
+        sent = 0
+        while True:
+            sent += 1
+            due = self._t0 + sent * FRAME_MS / 1000
+            await asyncio.sleep(max(0.0, due - time.monotonic()))
+            yield frame
+
     def _start(self) -> None:
         self._encoder.start()
+        self._mixer.add_stream(self._clock_silence())
         self._pump_task = asyncio.create_task(self._pump())
         room = self._room
         _recorders[id(room)] = self
@@ -740,24 +754,16 @@ class CallRecorder:
     async def _pump(self) -> None:
         """Mixed blocks to the encoder queue. Never waits on the encoder."""
         filed = 0  # blocks in the file, silence included
-        started = False
         try:
             async for frame in self._mixer:
                 if not self._capturing:
                     break
-                if not started:
-                    # The mixer gives nothing before the first track: that
-                    # time is silence, so the file starts with the timeline.
-                    started = True
-                    waited = int((time.monotonic() - self._t0) * 1000) - BLOCK_MS
-                    self._gap = max(0, round(waited / BLOCK_MS))
-                    filed = self._gap
                 if self._limit_reached(filed):
                     self._capturing = False
                     break
                 # Dropped blocks become silence, so the file follows the call
-                # clock like the timeline. Later quiet time needs nothing:
-                # the agent's track sends silence frames while the agent is quiet.
+                # clock like the timeline. Quiet time needs nothing:
+                # _clock_silence fills it.
                 filed += 1
                 block = np.frombuffer(frame.data, dtype=np.int16).reshape(1, -1)
                 try:
@@ -943,7 +949,8 @@ class CallRecorder:
             )
             return
         samples = self._out["samples"]
-        if samples == 0 or self._size() == 0:
+        # No track at all: the file is only the clock's silence.
+        if samples == 0 or self._size() == 0 or not self._speakers:
             await _set_status(self.call_id, "failed")
             return
         partial = bool(self._dropped or self._out["error"] or self._limited)

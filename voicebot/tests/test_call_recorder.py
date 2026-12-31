@@ -907,11 +907,11 @@ def test_a_notice_that_ends_after_the_caller_dropped_off_tells_nobody():
     assert not recording.recording_told(state).is_set()
 
 
-async def test_time_before_the_first_track_is_silence_in_the_file(
+async def test_the_file_keeps_the_call_clock_while_nobody_sends_audio(
     async_session, storage, tmp_path
 ):
-    """Nobody publishes audio for the first second: the file still starts
-    with the recording, so its sound is where the timeline says."""
+    """No track in the first second, then a person who mutes for a second
+    before the agent is set up: every sound is where the timeline says."""
     call_id = await _requested_call(async_session)
     room = FakeRoom()
     rec = await CallRecorder.start(call_id, room, role_of=_role)
@@ -923,16 +923,37 @@ async def test_time_before_the_first_track_is_silence_in_the_file(
         caller.pub,
         SimpleNamespace(identity="caller-1"),
     )
-    await caller.play(1.0, 300)
+    await caller.play(0.6, 300)
+    room.emit("track_unsubscribed", caller.track, caller.pub, None)
+    await asyncio.sleep(1.0)
+    back = Source("back")
+    room.emit(
+        "track_subscribed",
+        back.track,
+        back.pub,
+        SimpleNamespace(identity="caller-1"),
+    )
+    await back.play(0.6, 700)
     rec.stop_capture()
     await rec.finish(told=True)
 
     meta = (await _call(async_session, call_id)).metadata_
     (path,) = storage.objects
     _, right = _decode(storage.objects[path], tmp_path / "call.ogg")
-    begins = meta["recording_speakers"][0]["active_ms"][0][0] / 1000
-    assert begins >= 1.0
-    assert abs(_heard(right, 300)[0] - begins) < 0.35
+    (first, _), (second, _) = meta["recording_speakers"][0]["active_ms"]
+    assert first >= 1000 and second >= first + 1500
+    assert abs(_heard(right, 300)[0] - first / 1000) < 0.35
+    assert abs(_heard(right, 700)[0] - second / 1000) < 0.35
+
+
+async def test_a_call_with_no_track_has_no_recording(async_session, storage):
+    call_id = await _requested_call(async_session)
+    rec = await CallRecorder.start(call_id, FakeRoom(), role_of=_role)
+    await asyncio.sleep(0.3)
+    rec.stop_capture()
+    await rec.finish(told=True)
+    meta = (await _call(async_session, call_id)).metadata_
+    assert meta["recording_status"] == "failed" and not storage.objects
 
 
 @pytest.mark.parametrize(
