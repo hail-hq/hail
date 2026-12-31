@@ -5022,6 +5022,21 @@ async def _run_call(
             record_answered_call(ctx, call_id, sip_answered, told)
         )
 
+        async def _finish_unowned_recording() -> None:
+            # An error in the agent's setup below leaves the recording to no
+            # other shutdown: every path that ends it takes the task out.
+            task = bridge_state.pop("recording_task", None)
+            stop_recording_capture(task)
+            await finish_call_recording(
+                ctx,
+                call_id,
+                task,
+                answered=sip_answered.is_set(),
+                told=told.is_set(),
+            )
+
+        ctx.add_shutdown_callback(_finish_unowned_recording)
+
     vad = ctx.proc.userdata["vad"]
     voice_cfg = metadata.get("voice_config") or {}
     voice_id_override = voice_cfg.get("voice_id")

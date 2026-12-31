@@ -283,6 +283,25 @@ async def test_an_agent_that_cannot_be_set_up_leaves_no_audio(
     assert recorder.log[0] == "start" and recorder.log[-1] == "delete"
 
 
+async def test_an_agent_whose_setup_crashes_leaves_no_audio(
+    async_session, run, recorder
+):
+    """An error no other path catches: the recording still ends, deleted."""
+    call = await _call(async_session)
+    ctx, session = run(call)
+
+    async def broken(*_a, **_k):
+        raise RuntimeError("no session")
+
+    session.start = broken
+    ctx.room.join(browser_identity(call.id))
+    with pytest.raises(RuntimeError):
+        await agent_mod.entrypoint(ctx)
+    await _finish(ctx)
+    assert recorder.log[0] == "start" and recorder.log[-1] == "delete"
+    assert recorder.log.count("delete") == 1
+
+
 async def test_numbers_are_read_as_where_the_business_is(async_session, run):
     call = await _call(async_session)
     ctx, session = run(call, business_e164="+442079460000")

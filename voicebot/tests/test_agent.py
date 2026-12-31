@@ -350,6 +350,9 @@ class _FakeEntrypointCtx:
     async def connect(self) -> None:
         return None
 
+    def add_shutdown_callback(self, _callback: Any) -> None:
+        pass
+
     def shutdown(self, reason: str = "") -> None:
         self.shutdown_calls.append(reason)
 
