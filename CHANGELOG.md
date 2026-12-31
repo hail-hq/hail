@@ -4,6 +4,10 @@ All notable changes to Hail are documented here. The format is based on [Keep a 
 
 ## [Unreleased]
 
+### Fixed
+
+- Calls: your agent can add time while it waits in a phone queue, so a long queue no longer ends the call before a person answers.
+
 ## [0.79.0] (2026-12-31)
 
 You can choose who answers a number while it waits for approval: an agent, your own phone, or your phone first and then the agent. Your agent can work in GoHighLevel, and the knowledge base takes files as large as your plan's storage.
@@ -26,7 +30,6 @@ Component versions cut alongside this release:
 
 - Numbers: a number whose country asks for an address is bought with the address of your approved registration.
 - Phone check codes: after a few codes in a row, the next one is ready within 30 seconds.
-- Calls: your agent can add time while it waits in a phone queue, so a long queue no longer ends the call before a person answers.
 - Integrations: searching for a tool is faster.
 - Texts: when you have no credits yet, the error says how to send a free trial text to your own phone.
 - Texts and emails: after your agent books an appointment, its next replies remember it and stand by the time.
