@@ -167,6 +167,62 @@ async def test_new_agent_gets_an_email_inbox_named_after_it(
     assert by_hand.json()["agent_scope"] == "members"
 
 
+async def _audit_rows(session: AsyncSession, resource_id: uuid.UUID) -> list:
+    rows = await session.execute(
+        select(AuditLog.action, AuditLog.payload, AuditLog.resource_type).where(
+            AuditLog.resource_id == resource_id
+        )
+    )
+    return sorted(rows.all(), key=lambda r: r.action)
+
+
+async def test_the_audit_log_has_the_lines_of_an_email_inbox_made_by_hand(
+    client: httpx.AsyncClient,
+    org_and_key: tuple,
+    async_session: AsyncSession,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(settings, "hail_mail_default_user_prefix", "hail")
+    org, _, plain = org_and_key
+    # Made with the agent, on an address made with the agent.
+    first = await _create(client, plain, "Front Desk")
+    (inbox,) = await _inboxes(async_session, org)
+    (made,) = await _audit_rows(async_session, inbox.id)
+    assert (made.action, made.resource_type) == ("email_inbox.create", "email_inbox")
+    assert made.payload == {
+        "email_domain_id": str(inbox.email_domain_id),
+        "name": "front-desk",
+        "agent_id": first["id"],
+        "agent_scope": "anyone",
+        "with_agent": True,
+    }
+    (address,) = await _audit_rows(async_session, inbox.email_domain_id)
+    assert address.action == "email_domain.create"
+    assert address.payload["kind"] == "hail_mail" and address.payload["with_agent"]
+
+    # Taken over by the next agent of that name: the line of a change.
+    gone = await client.delete(f"/agents/{first['id']}", headers=_auth(plain))
+    assert gone.status_code == 204, gone.text
+    second = await _create(client, plain, "Front Desk")
+    assert [i["id"] for i in second["email_inboxes"]] == [str(inbox.id)]
+    _, taken = await _audit_rows(async_session, inbox.id)
+    assert taken.action == "email_inbox.patch"
+    assert taken.payload == {**made.payload, "agent_id": second["id"]}
+    # The address was there: no second line for it.
+    assert len(await _audit_rows(async_session, inbox.email_domain_id)) == 1
+
+    # None made: no line.
+    off = await _create(client, plain, "Billing", email_enabled=False)
+    lines = await async_session.execute(
+        select(AuditLog.action).where(
+            AuditLog.organization_id == org,
+            AuditLog.action.like("email_inbox.%"),
+        )
+    )
+    assert sorted(lines.scalars()) == ["email_inbox.create", "email_inbox.patch"]
+    assert off["email_inboxes"] == []
+
+
 async def test_a_taken_name_gets_a_number(
     client: httpx.AsyncClient, org_and_key: tuple, async_session: AsyncSession
 ) -> None:
@@ -405,7 +461,7 @@ async def test_an_email_inbox_left_with_no_agent_goes_to_the_next_agent_of_that_
             select(AuditLog.action).where(AuditLog.resource_id == by_name["agent-0"].id)
         )
     ).scalars()
-    assert sorted(actions) == ["email_inbox.create", "email_inbox.update"]
+    assert sorted(actions) == ["email_inbox.create", "email_inbox.patch"]
 
 
 async def test_a_taken_over_email_inbox_keeps_who_it_answers(

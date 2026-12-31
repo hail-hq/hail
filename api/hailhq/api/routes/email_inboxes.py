@@ -200,15 +200,19 @@ class NewAgentInbox:
     inbox: EmailInbox | None = None
     # False for an email inbox that was there with no agent.
     created: bool = False
+    # True when the workspace's hail-mail address was made here too.
+    domain_created: bool = False
     reason: NoEmailInboxReason | None = None
 
 
-async def _agent_domain(db: AsyncSession, organization_id: UUID) -> EmailDomain:
+async def _agent_domain(
+    db: AsyncSession, organization_id: UUID
+) -> tuple[EmailDomain, bool]:
     """Where a new agent's email inbox goes, its row locked: the workspace's
     own domain when an agent may answer its mail (``refuse_unready_domain``,
     as for an email inbox made by hand), else its hail-mail address. Oldest
     first. A workspace with no hail-mail address gets one here, as on its
-    first send."""
+    first send; the flag says so."""
     rows = (
         (
             await db.execute(
@@ -233,10 +237,10 @@ async def _agent_domain(db: AsyncSession, organization_id: UUID) -> EmailDomain:
             )
         except HTTPException:
             continue
-        return sd
+        return sd, False
     for sd in rows:
         if sd.kind == "hail_mail":
-            return sd
+            return sd, False
     sd = new_hail_mail_row(organization_id)
     try:
         async with db.begin_nested():
@@ -260,8 +264,8 @@ async def _agent_domain(db: AsyncSession, organization_id: UUID) -> EmailDomain:
         ).scalar_one_or_none()
         if made is None:
             raise
-        return made
-    return sd
+        return made, False
+    return sd, True
 
 
 async def _new_agent_inbox(db: AsyncSession, agent: Agent) -> NewAgentInbox:
@@ -269,12 +273,15 @@ async def _new_agent_inbox(db: AsyncSession, agent: Agent) -> NewAgentInbox:
     # The same locks as POST /email-domains/{id}/inboxes, so the two never
     # pick one name at the same moment.
     await org_lock(db, org)
-    sd = await _agent_domain(db, org)
+    sd, domain_created = await _agent_domain(db, org)
     existing = {
         row.local_part: row
         for row in (
             await db.execute(
                 select(EmailInbox).where(EmailInbox.email_domain_id == sd.id)
+                # Rows as the database has them now: deleting an agent
+                # clears its email inboxes there, not in this session.
+                .execution_options(populate_existing=True)
             )
         ).scalars()
     }
@@ -315,7 +322,7 @@ async def _new_agent_inbox(db: AsyncSession, agent: Agent) -> NewAgentInbox:
             inbox.email_agent_id = agent.id
             inbox.updated_at = datetime.now(timezone.utc)
             await db.flush()
-            return NewAgentInbox(sd, inbox)
+            return NewAgentInbox(sd, inbox, domain_created=domain_created)
     else:
         return NewAgentInbox(reason="unavailable")
     if await _limit_reached(db, org) is not None:
@@ -329,7 +336,7 @@ async def _new_agent_inbox(db: AsyncSession, agent: Agent) -> NewAgentInbox:
     )
     db.add(inbox)
     await db.flush()
-    return NewAgentInbox(sd, inbox, created=True)
+    return NewAgentInbox(sd, inbox, created=True, domain_created=domain_created)
 
 
 async def give_agent_inbox(db: AsyncSession, agent: Agent) -> NewAgentInbox:
@@ -358,12 +365,31 @@ async def give_agent_inbox(db: AsyncSession, agent: Agent) -> NewAgentInbox:
 
 
 async def audit_agent_inbox(principal: Principal, made: NewAgentInbox) -> None:
-    """The audit line of the email inbox a new agent got."""
+    """The audit lines of the email inbox a new agent got: the one a
+    hand-made or hand-changed email inbox writes, marked ``with_agent``."""
     if made.inbox is None or made.domain is None:
         return
+    if made.domain_created:
+        # The line POST /email-domains writes for a hail-mail address.
+        actor_user_id, actor_kind = actor_of(principal)
+        await write_audit_log(
+            organization_id=principal.organization_id,
+            api_key_id=principal.api_key_id,
+            action="email_domain.create",
+            resource_type="email_domain",
+            resource_id=made.domain.id,
+            payload={
+                "kind": "hail_mail",
+                "domain": made.domain.domain,
+                "with_agent": True,
+            },
+            actor_user_id=actor_user_id,
+            actor_kind=actor_kind,
+        )
     await _audit(
         principal,
-        "email_inbox.create" if made.created else "email_inbox.update",
+        # A takeover is logged as the change PATCH /email-inboxes/{id} logs.
+        "email_inbox.create" if made.created else "email_inbox.patch",
         made.inbox.id,
         {
             "email_domain_id": str(made.domain.id),
