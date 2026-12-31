@@ -1607,3 +1607,113 @@ async def test_telnyx_with_no_numbers_does_not_wait_for_the_rules(monkeypatch, s
             with pytest.raises(httpx.HTTPStatusError):
                 await look
     assert running == 0
+
+
+def _twilio_fr_local(monkeypatch, org, address_rule, address_country):
+    """One France local number with an address rule, an approved business
+    bundle, and the country of the address filed with it."""
+    api = MagicMock()
+    api.available_phone_numbers.return_value.local.list.return_value = [
+        SimpleNamespace(
+            phone_number="+33155550100",
+            capabilities={"voice": True},
+            address_requirements=address_rule,
+            locality="Paris",
+            region=None,
+        )
+    ]
+    api.pricing.v1.phone_numbers.countries.return_value.fetch.return_value = (
+        SimpleNamespace(
+            price_unit="USD",
+            phone_number_prices=[{"number_type": "local", "current_price": "1.35"}],
+        )
+    )
+    compliance = api.numbers.v2.regulatory_compliance
+    compliance.regulations.list.return_value = [
+        SimpleNamespace(
+            sid="RN_business",
+            end_user_type="business",
+            requirements={"supporting_document": [{"name": "Proof of address"}]},
+        )
+    ]
+    compliance.bundles.list.return_value = [
+        SimpleNamespace(
+            sid="BU_business", friendly_name=f"hail-{org}", regulation_sid="RN_business"
+        )
+    ]
+    if address_country is None:
+        api.addresses.return_value.fetch.side_effect = TwilioRestException(
+            404, "https://x", "not found"
+        )
+    else:
+        api.addresses.return_value.fetch.return_value = SimpleNamespace(
+            iso_country=address_country
+        )
+    monkeypatch.setattr(settings, "twilio_account_sid", "AC_test")
+    monkeypatch.setattr(settings, "twilio_auth_token", "test")
+    monkeypatch.setattr(twilio_module, "TwilioClient", lambda *a, **kw: api)
+    return api
+
+
+@pytest.mark.parametrize(
+    "address_rule,address_country,ready",
+    [
+        ("local", "FR", True),
+        ("local", "DE", False),
+        ("foreign", "DE", True),
+        ("foreign", "FR", False),
+        ("any", "DE", True),
+        # An address the carrier no longer has, and a rule not known here.
+        ("local", None, False),
+        ("other", "FR", False),
+    ],
+)
+async def test_twilio_approved_address_meets_a_numbers_address_rule(
+    monkeypatch, address_rule, address_country, ready
+):
+    """A number that asks for an address is ready once an approved
+    verification's address meets its rule, and the purchase sends it."""
+    org = uuid4()
+    api = _twilio_fr_local(monkeypatch, org, address_rule, address_country)
+    business = Approval(
+        row_id=uuid4(),
+        subject_type="business",
+        verification_id="BU_business",
+        address_id="AD_business",
+    )
+    (offer,) = await twilio_offers(org, "FR", "local", ["voice"], approvals=[business])
+    assert offer.readiness == ("ready" if ready else "verification_required")
+    assert offer.requirements == ([] if ready else ["Verified address for this number"])
+    assert offer.approvals == [business]
+    api.addresses.assert_called_with("AD_business")
+
+
+async def test_twilio_address_rule_is_not_met_without_an_address(monkeypatch):
+    org = uuid4()
+    api = _twilio_fr_local(monkeypatch, org, "local", "FR")
+    no_address = Approval(
+        row_id=uuid4(), subject_type="business", verification_id="BU_business"
+    )
+    (offer,) = await twilio_offers(
+        org, "FR", "local", ["voice"], approvals=[no_address]
+    )
+    assert offer.readiness == "verification_required"
+    assert offer.requirements == ["Verified address for this number"]
+    api.addresses.assert_not_called()
+
+
+async def test_twilio_number_with_no_address_rule_sends_no_address(monkeypatch):
+    """The approval's address goes with the purchase only when the number
+    asks for one."""
+    org = uuid4()
+    api = _twilio_fr_local(monkeypatch, org, "none", "FR")
+    business = Approval(
+        row_id=uuid4(),
+        subject_type="business",
+        verification_id="BU_business",
+        address_id="AD_business",
+    )
+    (offer,) = await twilio_offers(org, "FR", "local", ["voice"], approvals=[business])
+    assert offer.readiness == "ready"
+    assert [a.address_id for a in offer.approvals] == [None]
+    api.addresses.assert_not_called()
