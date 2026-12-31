@@ -40,6 +40,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import time
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, replace
 from datetime import datetime, timedelta, timezone
@@ -81,6 +82,7 @@ from hailhq.core.free_tests import (
     free_emails_sent,
     lines_over_cost,
     minute_micros,
+    phone_call_fits,
 )
 from hailhq.core.handover import country_of, handover_targets
 from hailhq.core.livekit import LiveKitClient, WorkerGaveUp
@@ -117,7 +119,7 @@ from hailhq.core.providers.llm.document_reader import (
     text_reader_configured,
 )
 from hailhq.core.recordings import recording_call_metadata
-from hailhq.core.schemas import TERMINAL_CALL_STATUSES
+from hailhq.core.schemas import BROWSER, TERMINAL_CALL_STATUSES
 from hailhq.core.sms_setup import org_messaging_service_sid
 from hailhq.core.sms_trial import (
     code_sender,
@@ -164,6 +166,13 @@ __all__ = [
 
 # Due rows wait at most this long past due_at.
 POLL_SECONDS = 10
+# :func:`ring_soon`: the loop runs now, then every ``_EAGER_SECONDS`` for
+# ``_EAGER_FOR_SECONDS``, since a passed call waits for the conversation
+# before it to close.
+_wake = asyncio.Event()
+_eager_until = 0.0
+_EAGER_SECONDS = 1.0
+_EAGER_FOR_SECONDS = 30.0
 # Dials and summary emails per tick, each.
 _BATCH = 5
 # The summary model's whole time limit.
@@ -316,6 +325,10 @@ _TRY_LATER = frozenset({_CATALOG_UNREADABLE, _VELOCITY})
 # free seconds. It ends in minutes at most: ask again soon.
 _FREE_CALL_GOING = "free_call_going"
 FREE_CALL_RETRY = timedelta(seconds=5)
+# The conversation from the browser that the passed call goes on from is not
+# closed yet: its last words and its unused free seconds are still to come.
+_TALK_OPEN = "browser_talk_open"
+_TALK_OPEN_RETRY = timedelta(seconds=1)
 
 
 async def _free_left(db: AsyncSession, row: WelcomeCall) -> FreeCallsLeft:
@@ -387,7 +400,10 @@ async def _earlier_transcript(db: AsyncSession, row: WelcomeCall) -> str | None:
     person on in it (it used transfer_call): the passed call goes on from
     there. None when it did not: the passed call then claims no earlier
     talk. Not the row's last call: a retry of the passed call would read
-    that unanswered try."""
+    that unanswered try. A run with no ``agent`` step comes after a
+    conversation from the browser, and goes on from that one."""
+    if _after_browser_talk(row):
+        return await _browser_transcript(db, row)
     agent_call = await db.scalar(
         select(Call.id)
         .where(
@@ -413,6 +429,96 @@ async def _earlier_transcript(db: AsyncSession, row: WelcomeCall) -> str | None:
         return None
     turns = await call_transcript(db, agent_call)
     return transcript_text(turns) if turns else None
+
+
+def _after_browser_talk(row: WelcomeCall) -> bool:
+    """The run is only the call the agent passed on in a conversation from
+    the browser."""
+    return row.kind == "sample" and row.steps == ["passed"]
+
+
+async def _browser_talk_open(db: AsyncSession, row: WelcomeCall) -> bool:
+    return (
+        await db.scalar(
+            select(Call.id)
+            .where(
+                Call.organization_id == row.organization_id,
+                Call.transport == BROWSER,
+                Call.answered_at.is_not(None),
+                Call.status.not_in(TERMINAL_CALL_STATUSES),
+            )
+            .limit(1)
+        )
+    ) is not None
+
+
+async def passed_call_would_ring(
+    db: AsyncSession, organization_id: UUID, user_id: UUID, phone: str
+) -> bool:
+    """Whether a test run asked for right after a conversation from the
+    browser would ring ``phone``: the agent says it passes the caller on only
+    then. The rules of the run itself: one per person, phone and workspace,
+    nobody who asked for no more calls, then :func:`_refusal` and what is
+    left of the free calls, with a minute kept beside the conversation."""
+    row = WelcomeCall(
+        kind="sample",
+        organization_id=organization_id,
+        user_id=user_id,
+        phone_e164=phone,
+        steps=["passed"],
+        attempts=1,
+    )
+    taken = await db.scalar(
+        select(WelcomeCall.id)
+        .where(
+            or_(
+                and_(
+                    WelcomeCall.kind == "sample",
+                    or_(
+                        WelcomeCall.organization_id == organization_id,
+                        WelcomeCall.user_id == user_id,
+                        WelcomeCall.phone_e164 == phone,
+                    ),
+                ),
+                and_(
+                    WelcomeCall.opted_out_at.is_not(None),
+                    or_(
+                        WelcomeCall.user_id == user_id,
+                        WelcomeCall.phone_e164 == phone,
+                    ),
+                ),
+            )
+        )
+        .limit(1)
+    )
+    if taken is not None or await _refusal(db, row) is not None:
+        return False
+    left = await _free_left(db, row)
+    return (
+        left.seconds >= 2 * MIN_PHONE_SECONDS
+        and await phone_call_fits(db, phone, left) is True
+    )
+
+
+async def _browser_transcript(db: AsyncSession, row: WelcomeCall) -> str | None:
+    """What was said in the last conversation from the browser with the run's
+    agent before the run was asked for. None when the person said nothing."""
+    talk = await db.scalar(
+        select(Call.id)
+        .where(
+            Call.organization_id == row.organization_id,
+            Call.agent_id == row.agent_id,
+            Call.transport == BROWSER,
+            Call.answered_at.is_not(None),
+            Call.created_at <= row.created_at,
+        )
+        .order_by(Call.created_at.desc())
+        .limit(1)
+    )
+    turns = await call_transcript(db, talk) if talk else []
+    if not any(turn["role"] == "user" for turn in turns):
+        return None
+    return transcript_text(turns)
 
 
 async def _sample_call(db: AsyncSession, row: WelcomeCall) -> dict[str, Any] | None:
@@ -454,7 +560,9 @@ async def _sample_call(db: AsyncSession, row: WelcomeCall) -> dict[str, Any] | N
     passed = step == "passed"
     earlier = await _earlier_transcript(db, row) if passed else None
     return {
-        "prompt": sample_caller_instructions(business, passed=passed, earlier=earlier),
+        "prompt": sample_caller_instructions(
+            business, has_agent=agent is not None, passed=passed, earlier=earlier
+        ),
         "step": step,
         "voice": voice_config(language),
     }
@@ -559,6 +667,10 @@ async def _claim_due(claimed: list[UUID]) -> _Dial | bool | None:
             await db.rollback()
             return None
         claimed.append(row.id)
+        if _after_browser_talk(row) and await _browser_talk_open(db, row):
+            await _wait_or_give_up(db, row, _TALK_OPEN, _TALK_OPEN_RETRY)
+            await db.commit()
+            return True
         reason = await _refusal(db, row)
         if reason == _NOT_PROVED:
             row.due_at = _now() + POOL_BUSY_RETRY
@@ -1492,6 +1604,14 @@ async def run_once(
         logger.exception("welcome call summary email failed; will retry")
 
 
+def ring_soon() -> None:
+    """A row is due now and the person waits for the ring: look for it at
+    once, and often for a while."""
+    global _eager_until
+    _eager_until = time.monotonic() + _EAGER_FOR_SECONDS
+    _wake.set()
+
+
 async def welcome_call_loop() -> None:
     """Forever-loop for :func:`run_once`. Survives DB blips by logging and
     retrying next tick; CancelledError propagates so the lifespan can stop
@@ -1505,4 +1625,11 @@ async def welcome_call_loop() -> None:
             raise
         except Exception:  # pragma: no cover - defensive; logged + retried
             logger.exception("welcome call iteration failed; will retry")
-        await asyncio.sleep(POLL_SECONDS)
+        try:
+            eager = time.monotonic() < _eager_until
+            await asyncio.wait_for(
+                _wake.wait(), _EAGER_SECONDS if eager else POLL_SECONDS
+            )
+        except TimeoutError:
+            pass
+        _wake.clear()

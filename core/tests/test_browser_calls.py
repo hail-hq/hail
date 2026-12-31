@@ -22,7 +22,7 @@ from hailhq.core.browser_calls import (
     open_browser_call,
 )
 from hailhq.core.config import settings
-from hailhq.core.free_tests import FREE_CALL_SECONDS
+from hailhq.core.free_tests import FREE_CALL_SECONDS, MIN_PHONE_SECONDS
 from hailhq.core.integrations.store import Where, business_numbers
 from hailhq.core.internal_webhook import CallQuote
 from hailhq.core.models import (
@@ -133,13 +133,14 @@ async def _plan(session, org, minutes) -> None:
     await session.commit()
 
 
-async def _open(session, agent, *, org=None, request_id=None, contacts=None):
+async def _open(session, agent, *, org=None, request_id=None, contacts=None, **over):
     return await open_browser_call(
         session,
         organization_id=org or agent.organization_id,
         agent_id=agent.id,
         request_id=request_id or uuid.uuid4(),
         contacts=contacts or {},
+        **over,
     )
 
 
@@ -578,3 +579,21 @@ async def test_the_voicebot_gets_what_a_phone_call_gets(
     first = await async_session.get(Call, phone.metadata["call_id"])
     for key in ("recording_enabled", "recording_status", "recording_retention_days"):
         assert row.metadata_[key] == first.metadata_[key]
+
+
+async def test_a_free_talk_that_passes_the_call_on_leaves_time_for_that_call(
+    async_session,
+) -> None:
+    agent = await _agent(async_session)
+    opened = await _open(async_session, agent, keep_call=True, pass_to_phone=True)
+    assert isinstance(opened, Opened)
+    assert opened.metadata["pass_to_phone"] is True
+    assert opened.metadata["max_duration_seconds"] == (
+        FREE_CALL_SECONDS - MIN_PHONE_SECONDS
+    )
+    assert opened.call.max_duration_seconds == FREE_CALL_SECONDS - MIN_PHONE_SECONDS
+
+
+async def test_other_talks_do_not_pass_the_call_on(async_session) -> None:
+    opened = await _open(async_session, await _agent(async_session))
+    assert "pass_to_phone" not in opened.metadata

@@ -26,6 +26,7 @@ from hailhq.core.models import (
     User,
     WebhookDelivery,
     WebhookSubscription,
+    WelcomeCall,
 )
 from livekit import api
 from sqlalchemy import select
@@ -518,3 +519,48 @@ async def test_a_handover_rings_nobody_and_names_the_person(
         assert response.json() == {channel: "skipped:browser_call"}
     sms_mock.send_sms.assert_not_awaited()
     email_mock.send_email.assert_not_awaited()
+
+
+def _passes(livekit_mock) -> bool:
+    sent = livekit_mock.dispatch_agent.await_args.kwargs["metadata"]
+    return sent.get("pass_to_phone", False)
+
+
+async def test_the_signup_talk_passes_the_call_on(client, async_session, livekit_mock):
+    body = await seed(async_session)
+    response = await post(client, START, {**body, "ring_user_id": str(uuid.uuid4())})
+    assert response.status_code == 200, response.text
+    # A minute stays for the call after it.
+    assert response.json()["seconds"] == 240
+    assert response.json()["pass_to_phone"] is True
+    assert _passes(livekit_mock)
+
+
+@pytest.mark.parametrize("why", ["not_proved", "ran", "opted_out"])
+async def test_the_agent_never_promises_a_ring_that_will_not_come(
+    client, async_session, livekit_mock, why
+):
+    body = await seed(async_session, verified=why != "not_proved")
+    user = uuid.uuid4()
+    if why != "not_proved":
+        async_session.add(
+            WelcomeCall(
+                kind="sample" if why == "ran" else "welcome",
+                user_id=user,
+                organization_id=uuid.uuid4(),
+                phone_e164="+12025550188",
+                first_name="Sam",
+                workspace_name="Northgate Dental",
+                email=MINE,
+                status="answered",
+                due_at=datetime.now(timezone.utc),
+                opted_out_at=(
+                    datetime.now(timezone.utc) if why == "opted_out" else None
+                ),
+            )
+        )
+        await async_session.commit()
+    response = await post(client, START, {**body, "ring_user_id": str(user)})
+    assert response.status_code == 200, response.text
+    assert response.json()["pass_to_phone"] is False
+    assert not _passes(livekit_mock)

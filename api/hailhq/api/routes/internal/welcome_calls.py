@@ -19,7 +19,9 @@ free); the call goes out once the code is typed back.
 With ``sample``, the request asks instead for the free sample of the
 person's own setup, before they pay (``hailhq.core.welcome_calls`` KINDS):
 their agent calls them, the call it passes them, a sample caller, a sample
-text and a sample email, as their setup has them. One sample per user, per
+text and a sample email, as their setup has them. ``after_talk``: they just
+talked to their agent from the browser, so only the passed call rings, at
+once, and goes on from that conversation. One sample per user, per
 phone and per workspace, ever; a welcome call does not count against it.
 A person or phone that asked Hail not to call them again, on any row, gets
 no sample (409). Each 409 names its reason in ``Hail-Error-Code``:
@@ -48,6 +50,7 @@ from fastapi import APIRouter, Depends, HTTPException, Response
 from fastapi import status as http_status
 from hailhq.api.errors import unprocessable
 from hailhq.api.routes.internal.auth import verify_internal_request
+from hailhq.api.welcome_calls import ring_soon
 from hailhq.core.db import get_session
 from hailhq.core.free_tests import free_calls_left, phone_call_fits
 from hailhq.core.models import Agent, Call, WelcomeCall
@@ -107,6 +110,10 @@ class SampleIn(BaseModel):
     agent_id: UUID | None = None
     answer: Literal["ai", "phone_first", "phone"] | None = None
     handover: bool = False
+    # The person talked to the agent from the browser and it passes that call
+    # to their phone now: the run rings only the passed call, which goes on
+    # from that conversation.
+    after_talk: bool = False
     texts: bool = False
     # The person ticked the optional consent to test texts on the test run
     # page. A phone in the US, its territories or Canada gets the test text
@@ -127,6 +134,8 @@ class SampleIn(BaseModel):
     def _plays_something(self) -> SampleIn:
         if self.handover and self.answer != "ai":
             raise ValueError("handover needs answer 'ai'")
+        if self.after_talk and not self.handover:
+            raise ValueError("after_talk needs handover")
         if self.agent_id is None and (
             self.answer in ("ai", "phone_first") or self.texts or self.email
         ):
@@ -328,9 +337,10 @@ def _sample_values(sample: SampleIn | None, phone: str) -> dict:
         return {"kind": "welcome", "due_at": func.now() + DIAL_DELAY}
     return {
         "kind": "sample",
-        "due_at": func.now() + SAMPLE_DIAL_DELAY,
+        # A call being passed on rings at once.
+        "due_at": func.now() if sample.after_talk else func.now() + SAMPLE_DIAL_DELAY,
         "agent_id": sample.agent_id,
-        "steps": sample_steps(sample.answer, sample.handover),
+        "steps": sample_steps(sample.answer, sample.handover, sample.after_talk),
         "text_status": (
             "scheduled"
             if sample.texts and (sample.text_consent or not takes_replies(phone))
@@ -439,6 +449,8 @@ async def create_welcome_call(
     row = await db.get(WelcomeCall, inserted)
     assert row is not None
     logger.info("welcome call %s scheduled (%s)", row.id, kind)
+    if body.sample is not None and body.sample.after_talk:
+        ring_soon()
     return await _out(db, row)
 
 

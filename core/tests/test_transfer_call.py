@@ -719,3 +719,23 @@ async def test_from_the_browser_the_agent_never_says_it_connects() -> None:
     assert isinstance(said, Refusal) and '"No phone rings."' in said
     assert said.startswith("Nobody was called")
     bridge.assert_not_awaited()
+
+
+async def test_from_the_browser_the_agent_passes_the_call_to_the_phone_after_it() -> (
+    None
+):
+    """Signup: the person's phone rings right after the conversation, so the
+    agent passes them on and ends it, and dials nobody itself."""
+    spec = transfer_call.bind({**META, "transport": "browser", "pass_to_phone": True})
+    assert "no phone rings" not in spec.description
+    ctx, api, bridge = _ctx({"ok": False, "spoken": "No phone rings."})
+    said = await spec.execute(ctx, {"contact": "Sam"})
+    assert not isinstance(said, Refusal)
+    assert "passing them to Sam" in said and "end the call" in said
+    api.post.assert_not_awaited()
+    bridge.assert_not_awaited()
+
+
+def test_a_phone_call_never_passes_on_like_the_browser() -> None:
+    spec = transfer_call.bind({**META, "pass_to_phone": True})
+    assert "still here while it rings" in spec.description

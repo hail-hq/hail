@@ -33,7 +33,7 @@ from hailhq.core.agent_tools.spec import (
     ToolSpec,
 )
 from hailhq.core.handover import ON_CALL_LINE
-from hailhq.core.schemas import BROWSER
+from hailhq.core.schemas import BROWSER, PASS_TO_PHONE_META
 from hailhq.core.welcome_calls import sample_step
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -177,11 +177,15 @@ def bind(metadata: dict[str, Any]) -> ToolSpec | None:
     # The other party on this call: listed so the agent can explain, never
     # dialed (it would ring the phone already in use). In a sample nobody is
     # dialed: the agent says it passes the call, and Hail rings the person
-    # next with the passed call.
-    sample = sample_step(metadata) == "agent"
+    # next with the passed call. The same in a conversation from the browser
+    # whose passed call rings after it.
+    sample = sample_step(metadata) == "agent" or (
+        metadata.get("transport") == BROWSER
+        and metadata.get(PASS_TO_PHONE_META) is True
+    )
     # A conversation from the browser has no phone number to ring from: the
     # tool's answer says who a phone call would reach.
-    browser = metadata.get("transport") == BROWSER
+    browser = metadata.get("transport") == BROWSER and not sample
     on_call = set() if sample else {t["label"] for t in targets if t.get("on_call")}
 
     def _entry(t: dict) -> str:

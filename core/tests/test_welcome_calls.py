@@ -98,3 +98,13 @@ def test_the_passed_call_opens_from_what_happened() -> None:
     assert fresh.startswith(plain) and fresh != plain
     assert claim not in fresh and "move my cleaning" not in fresh
     assert "never say" in fresh.lower()
+
+
+def test_the_test_customer_fits_what_the_agent_does() -> None:
+    from hailhq.core.prompts import sample_caller_instructions
+
+    agent = sample_caller_instructions("Qualify leads for a solar installer.")
+    assert "the AI agent described below" in agent
+    # A number with no AI has no agent to speak of.
+    plain = sample_caller_instructions("Northgate Dental", has_agent=False)
+    assert "AI agent" not in plain and "Northgate Dental" in plain

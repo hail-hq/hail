@@ -153,12 +153,18 @@ STEP_GAP = timedelta(seconds=5)
 MAX_RESTARTS = 1
 
 
-def sample_steps(answer: str | None, handover: bool) -> list[str]:
+def sample_steps(
+    answer: str | None, handover: bool, after_talk: bool = False
+) -> list[str]:
     """The call steps of a sample run, in order. The AI answers: their agent
     calls them, then, with handover on, the passed call. Their phone rings
     first: a sample caller, then their agent, who takes a missed call. Only
-    their phone: a sample caller. No calls: none."""
+    their phone: a sample caller. No calls: none. ``after_talk``: they just
+    talked to their agent from the browser and it passed them on, so only the
+    passed call rings."""
     if answer == "ai":
+        if after_talk and handover:
+            return ["passed"]
         return ["agent", "passed"] if handover else ["agent"]
     if answer == "phone_first":
         return ["caller", "agent"]
