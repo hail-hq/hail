@@ -41,6 +41,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import time
+from collections import Counter
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, replace
 from datetime import datetime, timedelta, timezone
@@ -97,6 +98,7 @@ from hailhq.core.models import (
 from hailhq.core.phone_checks import is_hail_number
 from hailhq.core.pool import (
     CALL_META_FROM_POOL,
+    CALL_POOL,
     claim_pool_number,
     phone_proved_at,
     phone_proved_by_code,
@@ -460,8 +462,8 @@ async def passed_call_would_ring(
     browser would ring ``phone``: the agent says it passes the caller on only
     then. The rules of the run itself: one per person, phone and workspace,
     nobody who asked for no more calls, the hourly cap on new runs, then
-    :func:`_refusal` and what is left of the free calls, with a minute kept
-    beside the conversation."""
+    :func:`_refusal`, a pool line that may ring it and what is left of the
+    free calls, with a minute kept beside the conversation."""
     row = WelcomeCall(
         kind="sample",
         organization_id=organization_id,
@@ -503,6 +505,25 @@ async def passed_call_would_ring(
     if (recent or 0) >= HOURLY_CAP:
         return False
     left = await _free_left(db, row)
+    over = await lines_over_cost(db, phone, left=left)
+    if over is None:
+        return False
+    lines = (
+        await db.execute(
+            select(PhoneNumber.id, PhoneNumber.provider).where(
+                *CALL_POOL,
+                PhoneNumber.provisioning_state == "active",
+                PhoneNumber.capabilities.any("voice"),
+            )
+        )
+    ).all()
+    # The dial keeps a spare line on the same carrier (``claim_pool_number``):
+    # a carrier's only line never rings.
+    per_carrier = Counter(provider for _, provider in lines)
+    if not any(
+        line not in over and per_carrier[provider] > 1 for line, provider in lines
+    ):
+        return False
     return (
         left.seconds >= 2 * MIN_PHONE_SECONDS
         and await phone_call_fits(db, phone, left) is True
@@ -1240,6 +1261,22 @@ def _one_line(text: str, limit: int) -> str:
     return " ".join(text.split())[:limit]
 
 
+def _passed_call_waits():
+    """A call passed on from the browser that has not rung yet, for at most
+    ``_EAGER_FOR_SECONDS`` after its request."""
+    return and_(
+        WelcomeCall.kind == "sample",
+        WelcomeCall.steps == ["passed"],
+        WelcomeCall.status == "scheduled",
+        WelcomeCall.attempts == 0,
+        WelcomeCall.created_at > func.now() - timedelta(seconds=_EAGER_FOR_SECONDS),
+    )
+
+
+async def _someone_waits_for_the_ring(db: AsyncSession) -> bool:
+    return bool(await db.scalar(select(exists().where(_passed_call_waits()))))
+
+
 def _messages_due():
     """A sample row with a text or email waiting, nobody opted out, and the
     phone proved by a code (the email too: only a person who proved their
@@ -1255,13 +1292,7 @@ def _messages_due():
         WelcomeCall.opted_out_at.is_(None),
         not_opted_out(),
         proved_phone_clause(WelcomeCall.organization_id, WelcomeCall.phone_e164),
-        or_(
-            WelcomeCall.steps != ["passed"],
-            WelcomeCall.status != "scheduled",
-            WelcomeCall.attempts > 0,
-            WelcomeCall.created_at
-            <= func.now() - timedelta(seconds=_EAGER_FOR_SECONDS),
-        ),
+        ~_passed_call_waits(),
     )
 
 
@@ -1590,7 +1621,9 @@ async def run_once(
 ) -> None:
     """One tick: settle, end the calls whose phone was never proved, dial,
     send the samples' texts and emails, email the team. A failing step does
-    not stop the others."""
+    not stop the others. While a call passed on from the browser waits to
+    ring, the texts and emails of every row wait too: a model writes them,
+    and the next look for that call comes only after it."""
     try:
         async with session_scope() as db:
             await settle_finished_calls(db)
@@ -1608,6 +1641,12 @@ async def run_once(
                     break
         except Exception:
             logger.exception("welcome call dial failed; will retry")
+        try:
+            async with session_scope() as db:
+                if await _someone_waits_for_the_ring(db):
+                    return
+        except Exception:
+            logger.exception("welcome call wait check failed")
     try:
         for _ in range(_BATCH):
             if not await send_next_sample_message(mail):

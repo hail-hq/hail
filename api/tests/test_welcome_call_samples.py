@@ -2064,3 +2064,33 @@ async def test_the_passed_call_rings_before_the_text_and_email_are_written(
     )
     await async_session.commit()
     assert await worker.send_next_sample_message(mail)
+
+
+async def test_no_model_runs_for_other_rows_while_a_passed_call_waits(
+    async_session, livekit_mock, monkeypatch
+) -> None:
+    """The loop looks for the passed call again only after the texts, emails
+    and summaries of this tick."""
+    message = AsyncMock(return_value=False)
+    summary = AsyncMock(return_value=False)
+    monkeypatch.setattr(worker, "send_next_sample_message", message)
+    monkeypatch.setattr(worker, "send_next_summary", summary)
+    agent = await _agent(async_session, uuid.uuid4())
+    talk = await _browser_talk(async_session, agent, None, ago=1)
+    talk.status, talk.end_reason, talk.ended_at = "in_progress", None, None
+    await async_session.commit()
+    row = await _sample_row(async_session, agent=agent, steps=["passed"])
+
+    await worker.run_once(livekit_mock, None)
+    message.assert_not_awaited()
+    summary.assert_not_awaited()
+
+    await async_session.execute(
+        update(WelcomeCall)
+        .where(WelcomeCall.id == row.id)
+        .values(created_at=datetime.now(timezone.utc) - timedelta(minutes=1))
+    )
+    await async_session.commit()
+    await worker.run_once(livekit_mock, None)
+    message.assert_awaited()
+    summary.assert_awaited()

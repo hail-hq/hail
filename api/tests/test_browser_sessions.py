@@ -23,6 +23,7 @@ from hailhq.core.models import (
     EmailDomain,
     OrganizationMember,
     PhoneCheck,
+    PhoneNumber,
     UsageEvent,
     User,
     WebhookDelivery,
@@ -547,8 +548,28 @@ async def _person(db, body) -> None:
     await db.commit()
 
 
+async def _line(db, e164="+12025550100") -> None:
+    """A pool line for the call after the talk. The dial keeps one spare."""
+    db.add(
+        PhoneNumber(
+            organization_id=None,
+            e164=e164,
+            country_code="US",
+            number_type="local",
+            capabilities=["voice"],
+            provider="twilio",
+            provider_resource_id="PN_pool",
+            provisioning_state="active",
+            is_pool=True,
+        )
+    )
+    await db.commit()
+
+
 async def test_the_signup_talk_passes_the_call_on(client, async_session, livekit_mock):
     body = await seed(async_session)
+    await _line(async_session)
+    await _line(async_session, "+12025550101")
     await _person(async_session, body)
     response = await post(client, START, {**body, "ring_user_id": str(uuid.uuid4())})
     assert response.status_code == 200, response.text
@@ -558,11 +579,18 @@ async def test_the_signup_talk_passes_the_call_on(client, async_session, livekit
     assert _passes(livekit_mock)
 
 
-@pytest.mark.parametrize("why", ["not_proved", "ran", "opted_out", "nobody", "cap"])
+@pytest.mark.parametrize(
+    "why",
+    ["not_proved", "ran", "opted_out", "nobody", "cap", "no_line", "no_spare_line"],
+)
 async def test_the_agent_never_promises_a_ring_that_will_not_come(
     client, async_session, livekit_mock, monkeypatch, why
 ):
     body = await seed(async_session, verified=why != "not_proved")
+    if why != "no_line":
+        await _line(async_session)
+    if why not in ("no_line", "no_spare_line"):
+        await _line(async_session, "+12025550101")
     if why != "nobody":
         await _person(async_session, body)
     if why == "cap":
