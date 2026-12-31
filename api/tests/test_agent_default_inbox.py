@@ -223,6 +223,29 @@ async def test_the_audit_log_has_the_lines_of_an_email_inbox_made_by_hand(
     assert off["email_inboxes"] == []
 
 
+async def test_an_address_made_for_an_agent_that_got_no_email_inbox_is_logged(
+    client: httpx.AsyncClient,
+    org_and_key: tuple,
+    async_session: AsyncSession,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(settings, "hail_mail_default_user_prefix", "hail")
+    monkeypatch.setattr(email_inboxes, "_limit_reached", AsyncMock(return_value=3))
+    org, _, plain = org_and_key
+    agent = await _create(client, plain, "Front Desk")
+    assert agent["no_email_inbox_reason"] == "plan_limit"
+    assert await _inboxes(async_session, org) == []
+    lines = await async_session.execute(
+        select(AuditLog.action, AuditLog.payload).where(
+            AuditLog.organization_id == org,
+            AuditLog.action.like("email_%"),
+        )
+    )
+    ((action, payload),) = lines.all()
+    assert action == "email_domain.create"
+    assert payload["kind"] == "hail_mail" and payload["with_agent"] is True
+
+
 async def test_a_taken_name_gets_a_number(
     client: httpx.AsyncClient, org_and_key: tuple, async_session: AsyncSession
 ) -> None:

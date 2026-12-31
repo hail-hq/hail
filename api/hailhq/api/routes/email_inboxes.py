@@ -324,9 +324,10 @@ async def _new_agent_inbox(db: AsyncSession, agent: Agent) -> NewAgentInbox:
             await db.flush()
             return NewAgentInbox(sd, inbox, domain_created=domain_created)
     else:
-        return NewAgentInbox(reason="unavailable")
+        # The domain stays: a hail-mail address made here is kept and audited.
+        return NewAgentInbox(sd, domain_created=domain_created, reason="unavailable")
     if await _limit_reached(db, org) is not None:
-        return NewAgentInbox(reason="plan_limit")
+        return NewAgentInbox(sd, domain_created=domain_created, reason="plan_limit")
     inbox = EmailInbox(
         organization_id=org,
         email_domain_id=sd.id,
@@ -367,7 +368,7 @@ async def give_agent_inbox(db: AsyncSession, agent: Agent) -> NewAgentInbox:
 async def audit_agent_inbox(principal: Principal, made: NewAgentInbox) -> None:
     """The audit lines of the email inbox a new agent got: the one a
     hand-made or hand-changed email inbox writes, marked ``with_agent``."""
-    if made.inbox is None or made.domain is None:
+    if made.domain is None:
         return
     if made.domain_created:
         # The line POST /email-domains writes for a hail-mail address.
@@ -386,6 +387,8 @@ async def audit_agent_inbox(principal: Principal, made: NewAgentInbox) -> None:
             actor_user_id=actor_user_id,
             actor_kind=actor_kind,
         )
+    if made.inbox is None:
+        return
     await _audit(
         principal,
         # A takeover is logged as the change PATCH /email-inboxes/{id} logs.
