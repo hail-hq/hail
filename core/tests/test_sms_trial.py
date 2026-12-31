@@ -436,7 +436,7 @@ async def test_start_refuses_phone_verified_elsewhere(async_session):
         await _start(async_session, b)
 
 
-async def test_codes_in_a_row_wait_three_minutes(async_session):
+async def test_codes_in_a_row_wait_half_a_minute(async_session):
     org = await _org(async_session)
     for _ in range(3):
         await _start(async_session, org)
@@ -444,10 +444,10 @@ async def test_codes_in_a_row_wait_three_minutes(async_session):
         await _start(async_session, org)
     assert str(e.value) == (
         "Your workspace asked for many codes in a short time. "
-        "Try again in 3 minutes."
+        "Try again in 30 seconds."
     )
-    assert e.value.retry_after == timedelta(minutes=3)
-    issued = await _start(async_session, org, now=NOW + timedelta(minutes=3))
+    assert e.value.retry_after == timedelta(seconds=30)
+    issued = await _start(async_session, org, now=NOW + timedelta(seconds=30))
     assert issued.code is not None
     assert len(issued.row.code_send_log) == 4
 
@@ -615,13 +615,13 @@ async def test_phone_code_cap_spans_workspaces(async_session):
         await _start(async_session, b)
     with pytest.raises(CodeBudgetExceeded) as e:
         await _start(async_session, c)
-    assert e.value.retry_after == timedelta(minutes=3)
+    assert e.value.retry_after == timedelta(seconds=30)
     assert str(e.value) == (
-        "This phone got many codes in a short time. Try again in 3 minutes."
+        "This phone got many codes in a short time. Try again in 30 seconds."
     )
     other = await _start(async_session, c, phone="+14155550143")
     assert other.code is not None
-    later = await _start(async_session, c, now=NOW + timedelta(minutes=3))
+    later = await _start(async_session, c, now=NOW + timedelta(seconds=30))
     assert later.code is not None
 
 
