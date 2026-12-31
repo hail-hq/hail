@@ -291,7 +291,8 @@ async def _new_agent_inbox(db: AsyncSession, agent: Agent) -> NewAgentInbox:
         inbox = existing.get(name)
         if inbox is None:
             break
-        if inbox.email_agent_id is not None or agent.status != "live":
+        if n > 1 or inbox.email_agent_id is not None or agent.status != "live":
+            # Only the agent's own name is taken over, never a numbered one.
             # One that has an agent is never touched. A paused agent takes
             # over none either: it would stop the address being answered.
             continue

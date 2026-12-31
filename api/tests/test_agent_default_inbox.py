@@ -497,6 +497,26 @@ async def test_a_workspace_address_made_at_the_same_moment_is_used(
     assert str(inbox.email_agent_id) == agent["id"]
 
 
+async def test_only_the_agents_own_name_is_taken_over(
+    client: httpx.AsyncClient, org_and_key: tuple, async_session: AsyncSession
+) -> None:
+    org, _, plain = org_and_key
+    domain = await _address(client, plain)
+    await _create(client, plain, "Front Desk")
+    # Made by hand with no agent: the domain's agent answers it.
+    made = await client.post(
+        f"/email-domains/{domain['id']}/inboxes",
+        json={"name": "front-desk-2"},
+        headers=_auth(plain),
+    )
+    assert made.status_code == 201, made.text
+    agent = await _create(client, plain, "Front-Desk")
+
+    by_name = {i.local_part: i for i in await _inboxes(async_session, org)}
+    assert by_name["front-desk-2"].email_agent_id is None
+    assert str(by_name["front-desk-3"].email_agent_id) == agent["id"]
+
+
 async def test_an_email_inbox_that_has_an_agent_is_never_taken_over(
     client: httpx.AsyncClient, org_and_key: tuple, async_session: AsyncSession
 ) -> None:
