@@ -38,7 +38,7 @@ from hailhq.core.inbound_calls import start_agent_step
 from hailhq.voicebot import answer_check
 from hailhq.voicebot.call_time import call_limit_seconds
 from hailhq.voicebot.forward_ring import RingResult, run_forward_ring
-from hailhq.voicebot.recording import mark_recording_told
+from hailhq.voicebot.recording import tell_recording
 from hailhq.voicebot.sip_legs import start_room_teardown
 from hailhq.voicebot.spoken_lines import spoken_lines
 
@@ -248,10 +248,12 @@ async def _walk(
         # Recorded from the answer on. The audio is kept only when the caller
         # was told: a notice that did not play leaves it to the agent, if any.
         state["recording_task"] = asyncio.ensure_future(record())
-        if await say(
-            spoken_lines(language).recording_notice, language, CAP_LINE_SECONDS
-        ):
-            mark_recording_told(state)
+        await tell_recording(
+            state,
+            lambda: say(
+                spoken_lines(language).recording_notice, language, CAP_LINE_SECONDS
+            ),
+        )
     while True:
         if state.get("ending"):
             return None

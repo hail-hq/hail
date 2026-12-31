@@ -216,6 +216,7 @@ from hailhq.voicebot.recording import (
     recording_told,
     start_recording,
     stop_recording,
+    tell_recording,
     will_record,
 )
 from hailhq.voicebot.recovery import ConversationRecovery
@@ -2383,11 +2384,12 @@ def opening_parts(
 
 def said_whole(handle: Any) -> bool:
     """Whether a finished ``session.say`` played to its end. Awaiting its
-    handle never raises: a line cut off or a voice that failed shows only on
-    the handle."""
-    error = getattr(handle, "exception", None)
-    return not getattr(handle, "interrupted", False) and (
-        error is None or error() is None
+    handle never raises, and LiveKit keeps a failed voice only on the
+    handle's tasks: ``handle.exception()`` is None then. Private in
+    livekit-agents 1.8.10; test_opening_audio.py fails if it moves."""
+    return not getattr(handle, "interrupted", False) and not any(
+        task.cancelled() or task.exception() is not None
+        for task in getattr(handle, "_tasks", ())
     )
 
 
@@ -2510,17 +2512,17 @@ async def speak_greeting(
         for i, handle in enumerate(handles):
             await handle
             # The first part holds the AI line and the recording notice. Cut
-            # off (the session closed, the voice failed), it told nobody: no
-            # audio is kept.
+            # off (the voice failed), it told nobody: say the notice again,
+            # once. Still not said: no audio is kept.
             if i == 0 and on_told is not None:
-                if said_whole(handle) and (
-                    opening is None or parts[0][0] not in opening.cut_short
+                if (
+                    said_whole(handle)
+                    and (opening is None or parts[0][0] not in opening.cut_short)
+                    or await say_recording_notice(session, language)
                 ):
                     on_told()
                 else:
-                    logger.warning(
-                        "opening cut off before its recording notice: no audio kept"
-                    )
+                    logger.warning("the recording notice did not play: no audio kept")
         if first_message:
             return
         if wait_for_answer is not None and told:
@@ -5959,19 +5961,16 @@ async def _run_call(
             # A call flow that records the call tells the caller before the
             # greeting, unless its walk did. In the opening's language when
             # it is not the call's: the voice speaks that language now.
-            if (
-                flow_records(metadata)
-                and not told.is_set()
-                and await say_recording_notice(
-                    session,
-                    (
-                        spoken
-                        if spoken != call_voices.configured
-                        else flow_language(metadata)
-                    ),
+            if flow_records(metadata) and not told.is_set():
+                notice_language = (
+                    spoken
+                    if spoken != call_voices.configured
+                    else flow_language(metadata)
                 )
-            ):
-                mark_recording_told(bridge_state)
+                await tell_recording(
+                    bridge_state,
+                    lambda: say_recording_notice(session, notice_language),
+                )
             await speak_greeting(
                 session,
                 metadata,

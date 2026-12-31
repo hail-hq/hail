@@ -836,7 +836,9 @@ async def test_recording_starts_before_the_notice(said, ending, told):
     )
     await state["recording_task"]
     notice = spoken_lines("de").recording_notice
-    assert order == ["record", f"say:de:{notice}"] + ([] if ending else ["ring"])
+    # A notice that did not play is said once more before the phone rings.
+    says = [f"say:de:{notice}"] * (1 if said else 2)
+    assert order == ["record", *says] + ([] if ending else ["ring"])
     assert recording_told(state).is_set() is told
 
 

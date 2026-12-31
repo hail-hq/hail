@@ -1391,29 +1391,29 @@ async def test_a_first_message_with_markup_is_said_apart_from_the_ai_line(
     assert told == [2]
 
 
-@pytest.mark.parametrize(
-    "ends",
-    [{"interrupted": True}, {"exception": lambda: RuntimeError("voice failed")}],
-)
-async def test_a_notice_that_did_not_play_tells_nobody(ends) -> None:
-    """The part with the notice was cut off (the session closed) or its voice
-    failed: nobody was told, so ``on_told`` never runs and the call keeps no
-    recording."""
+@pytest.mark.parametrize("cut_off, tells", [(2, False), (1, True)])
+async def test_a_notice_that_did_not_play_is_said_once_more(cut_off, tells) -> None:
+    """The part with the notice was cut off: it is said once more, alone.
+    Cut off again, nobody was told: ``on_told`` never runs and the call keeps
+    no recording."""
 
     class Session(FakeAnnouncingSession):
         def say(self, text, *, allow_interruptions):
             handle = super().say(text, allow_interruptions=allow_interruptions)
-            for name, value in ends.items():
-                setattr(handle, name, value)
+            handle.interrupted = said.count(True) < cut_off
+            if spoken_lines(None).recording_notice in text:
+                said.append(True)
             return handle
 
+    said: list[bool] = []
     told: list[bool] = []
     await speak_greeting(
         Session(),
         {"recording_notice": True, "first_message": "Hi!"},
         on_told=lambda: told.append(True),
     )
-    assert told == []
+    assert len(said) == 2
+    assert told == ([True] if tells else [])
 
 
 async def test_a_custom_line_that_says_recorded_is_not_followed_by_the_notice() -> None:

@@ -24,7 +24,7 @@ import sys
 import tempfile
 import threading
 import time
-from collections.abc import AsyncIterator, Callable
+from collections.abc import AsyncIterator, Awaitable, Callable
 from typing import IO, Any
 from uuid import UUID
 
@@ -88,6 +88,21 @@ def mark_recording_told(state: dict[str, Any]) -> None:
     or the caller dropped off: nobody heard it then."""
     if not (state.get("ending") or state.get("caller_left")):
         recording_told(state).set()
+
+
+async def tell_recording(
+    state: dict[str, Any], say: Callable[[], Awaitable[bool]]
+) -> None:
+    """Say the recording notice with ``say`` (True when it played to its
+    end), and once more when it did not: without it the whole call keeps no
+    audio."""
+    for _ in range(2):
+        if state.get("ending") or state.get("caller_left"):
+            return
+        if await say():
+            mark_recording_told(state)
+            return
+    logger.warning("the recording notice did not play: no audio kept")
 
 
 class _OnePerMinute(logging.Filter):
@@ -725,16 +740,24 @@ class CallRecorder:
     async def _pump(self) -> None:
         """Mixed blocks to the encoder queue. Never waits on the encoder."""
         filed = 0  # blocks in the file, silence included
+        started = False
         try:
             async for frame in self._mixer:
                 if not self._capturing:
                     break
+                if not started:
+                    # The mixer gives nothing before the first track: that
+                    # time is silence, so the file starts with the timeline.
+                    started = True
+                    waited = int((time.monotonic() - self._t0) * 1000) - BLOCK_MS
+                    self._gap = max(0, round(waited / BLOCK_MS))
+                    filed = self._gap
                 if self._limit_reached(filed):
                     self._capturing = False
                     break
                 # Dropped blocks become silence, so the file follows the call
-                # clock like the timeline. Quiet time needs nothing: the
-                # agent's track sends silence frames while the agent is quiet.
+                # clock like the timeline. Later quiet time needs nothing:
+                # the agent's track sends silence frames while the agent is quiet.
                 filed += 1
                 block = np.frombuffer(frame.data, dtype=np.int16).reshape(1, -1)
                 try:

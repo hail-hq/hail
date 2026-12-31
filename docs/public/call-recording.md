@@ -21,7 +21,8 @@ does not say it again.
 The recording starts when the call is answered, on calls in, calls out and
 calls from the browser, so it holds the first words too. If the call ends
 before the notice has played in full, that audio is deleted and never stored:
-a short hang-up, a voicemail box, or a notice the voice did not finish.
+a short hang-up, a voicemail box, or a notice the voice did not finish (the
+agent says it once more before that).
 The recording status is then `erased`, and the call's `metadata` has
 `recording_told` set to false.
 

@@ -905,3 +905,50 @@ def test_a_notice_that_ends_after_the_caller_dropped_off_tells_nobody():
     assert not state.get("ending")
     recording.mark_recording_told(state)
     assert not recording.recording_told(state).is_set()
+
+
+async def test_time_before_the_first_track_is_silence_in_the_file(
+    async_session, storage, tmp_path
+):
+    """Nobody publishes audio for the first second: the file still starts
+    with the recording, so its sound is where the timeline says."""
+    call_id = await _requested_call(async_session)
+    room = FakeRoom()
+    rec = await CallRecorder.start(call_id, room, role_of=_role)
+    await asyncio.sleep(1.0)
+    caller = Source("caller")
+    room.emit(
+        "track_subscribed",
+        caller.track,
+        caller.pub,
+        SimpleNamespace(identity="caller-1"),
+    )
+    await caller.play(1.0, 300)
+    rec.stop_capture()
+    await rec.finish(told=True)
+
+    meta = (await _call(async_session, call_id)).metadata_
+    (path,) = storage.objects
+    _, right = _decode(storage.objects[path], tmp_path / "call.ogg")
+    begins = meta["recording_speakers"][0]["active_ms"][0][0] / 1000
+    assert begins >= 1.0
+    assert abs(_heard(right, 300)[0] - begins) < 0.35
+
+
+@pytest.mark.parametrize(
+    "played, tries, told",
+    [([True], 1, True), ([False, True], 2, True), ([False, False], 2, False)],
+)
+async def test_a_notice_that_did_not_play_is_said_once_more(played, tries, told):
+    state: dict = {}
+    said = iter(played)
+    count = 0
+
+    async def say() -> bool:
+        nonlocal count
+        count += 1
+        return next(said)
+
+    await recording.tell_recording(state, say)
+    assert count == tries
+    assert recording.recording_told(state).is_set() is told

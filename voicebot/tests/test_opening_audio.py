@@ -7,12 +7,18 @@ import inspect
 from types import SimpleNamespace
 
 import pytest
-from hailhq.voicebot.agent import SpeechSanitizingAgent, opening_parts, speak_greeting
+from hailhq.voicebot.agent import (
+    SpeechSanitizingAgent,
+    opening_parts,
+    say_recording_notice,
+    speak_greeting,
+)
 from hailhq.voicebot.opening_audio import OpeningAudio
 from livekit import rtc
 from livekit.agents import AgentSession, APIConnectionError
 from livekit.agents import tts as agents_tts
 from livekit.agents.types import DEFAULT_API_CONNECT_OPTIONS
+from livekit.agents.voice import io
 from livekit.agents.voice.generation import _TTSGenerationData, perform_tts_inference
 
 from ._fakes import FakeAnnouncingSession
@@ -397,3 +403,37 @@ async def test_an_opening_in_parts_synthesizes_every_part_before_it_plays(
     made.clear()
     await speak_greeting(Session(), {"first_message": "Calling about your order."})
     assert made == []
+
+
+class _Speaker(io.AudioOutput):
+    """Plays every frame at once."""
+
+    def __init__(self) -> None:
+        super().__init__(
+            label="test", capabilities=io.AudioOutputCapabilities(pause=False)
+        )
+        self._played = 0.0
+
+    async def capture_frame(self, frame) -> None:
+        await super().capture_frame(frame)
+        self._played += frame.duration
+
+    def flush(self) -> None:
+        super().flush()
+        if self._played:
+            self.on_playback_finished(playback_position=self._played, interrupted=False)
+            self._played = 0.0
+
+    def clear_buffer(self) -> None:
+        self._played = 0.0
+
+
+@pytest.mark.parametrize("fails, whole", [(0, True), (100, False)])
+async def test_a_notice_whose_voice_failed_was_not_said(fails, whole):
+    """A real session: LiveKit ends the say of a failed voice like any other,
+    so say_recording_notice has to find the failure itself."""
+    async with AgentSession(tts=_Voice(fails=fails)) as session:
+        session.output.audio = _Speaker()
+        await session.start(agent=SpeechSanitizingAgent(instructions="test"))
+        async with asyncio.timeout(30):
+            assert await say_recording_notice(session, "en") is whole
