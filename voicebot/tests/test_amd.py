@@ -824,6 +824,7 @@ async def test_noise_recovery_preserves_recording_lifecycle(
 ):
 
     monkeypatch.setattr(recording, "RECORDED_BY", "livekit")
+    monkeypatch.setattr(agent_mod, "will_record", AsyncMock(return_value=True))
     monkeypatch.setattr(core_settings, "livekit_url", "wss://test.livekit.cloud")
     monkeypatch.setattr(agent_mod, "mark_call_answered", AsyncMock(return_value=True))
     start = AsyncMock()
@@ -850,16 +851,48 @@ async def test_noise_recovery_preserves_recording_lifecycle(
         stop.assert_not_awaited()
 
 
-@pytest.mark.parametrize("answered", [False, True])
-async def test_worker_recorder_lifecycle(async_session, monkeypatch, answered):
+def _cut_off_say(self: Any, text: str, **_kwargs: Any) -> Any:
+    """The person hung up while the line played."""
+    self.say_calls.append(text)
+
+    class Handle:
+        interrupted = True
+
+        def __await__(self):
+            return asyncio.sleep(0).__await__()
+
+    return Handle()
+
+
+@pytest.mark.parametrize(
+    ("answered", "category", "cut_off", "told", "saved"),
+    [
+        (False, "human", False, False, True),
+        (True, "human", False, True, True),
+        # The database did not take the answer: still recorded.
+        (True, "human", False, True, False),
+        (True, "human", True, False, True),
+        # Voicemail: the call hangs up without a word.
+        (True, "machine-vm", False, False, True),
+        # A phone menu: the opening waits for a person, who never came.
+        (True, "machine-ivr", False, False, True),
+    ],
+)
+async def test_worker_recorder_lifecycle(
+    async_session, monkeypatch, answered, category, cut_off, told, saved
+):
     """Answered calls start one recorder; its capture stops before shutdown
-    runs, and the upload runs after it. Egress is never used."""
+    runs, and the upload (or the deletion, when the person was not told) runs
+    after it. Egress is never used."""
+    monkeypatch.setattr(agent_mod, "will_record", AsyncMock(return_value=True))
+    if cut_off:
+        monkeypatch.setattr(_FakeAmdSession, "say", _cut_off_say)
     monkeypatch.setattr(recording, "RECORDED_BY", "hail")
-    monkeypatch.setattr(agent_mod, "mark_call_answered", AsyncMock(return_value=True))
+    monkeypatch.setattr(agent_mod, "mark_call_answered", AsyncMock(return_value=saved))
     order: list[str] = []
     recorder = Mock(
         stop_capture=Mock(side_effect=lambda: order.append("stop_capture")),
-        finish=AsyncMock(side_effect=lambda: order.append("finish")),
+        finish=AsyncMock(side_effect=lambda *, told: order.append(f"finish:{told}")),
     )
     start = AsyncMock(return_value=recorder)
     monkeypatch.setattr(agent_mod.CallRecorder, "start", start)
@@ -875,7 +908,7 @@ async def test_worker_recorder_lifecycle(async_session, monkeypatch, answered):
     monkeypatch.setattr(agent_mod, "stop_recording", egress)
 
     call_id, ctx, _ = await _drive_entrypoint(
-        async_session, monkeypatch, amd_result=_prediction("human"), answered=answered
+        async_session, monkeypatch, amd_result=_prediction(category), answered=answered
     )
 
     egress.assert_not_awaited()
@@ -885,7 +918,13 @@ async def test_worker_recorder_lifecycle(async_session, monkeypatch, answered):
         role_of = start.await_args.kwargs["role_of"]
         assert role_of(f"human-{call_id}-1") == "handover_contact"
         assert role_of(f"caller-{call_id}") == "caller"
-        assert order == ["stop_capture", "on_call_end", "finish"]
+        # finish_call_recording stops it again, for a start that ended late.
+        assert order == [
+            "stop_capture",
+            "on_call_end",
+            "stop_capture",
+            f"finish:{told}",
+        ]
     else:
         start.assert_not_awaited()
         assert order == ["on_call_end"]
@@ -959,6 +998,7 @@ async def test_cancel_during_the_egress_start_wait_still_stops_egress(
     still stops the Egress (LiveKit may have started it), then the
     CancelledError reaches the caller."""
     monkeypatch.setattr(recording, "RECORDED_BY", "livekit")
+    monkeypatch.setattr(agent_mod, "will_record", AsyncMock(return_value=True))
     monkeypatch.setattr(core_settings, "livekit_url", "wss://test.livekit.cloud")
     monkeypatch.setattr(agent_mod, "mark_call_answered", AsyncMock(return_value=True))
     starting = asyncio.Event()
@@ -1006,6 +1046,7 @@ async def test_a_failed_recording_start_after_a_cancel_still_stops_egress(
     failed recording start (an error, or a cancel of the start's own) into
     a re-raise: the egress is still stopped."""
     monkeypatch.setattr(recording, "RECORDED_BY", "livekit")
+    monkeypatch.setattr(agent_mod, "will_record", AsyncMock(return_value=True))
     monkeypatch.setattr(core_settings, "livekit_url", "wss://test.livekit.cloud")
     monkeypatch.setattr(agent_mod, "mark_call_answered", AsyncMock(return_value=True))
     starting = asyncio.Event()
@@ -1651,6 +1692,7 @@ async def test_a_recording_starts_only_after_the_opening_says_so(
     starts once that part has played; a call that never heard it is not
     recorded."""
     monkeypatch.setattr(recording, "RECORDED_BY", "livekit")
+    monkeypatch.setattr(agent_mod, "will_record", AsyncMock(return_value=True))
     monkeypatch.setattr(core_settings, "livekit_url", "wss://test.livekit.cloud")
     monkeypatch.setattr(agent_mod, "mark_call_answered", AsyncMock(return_value=True))
     monkeypatch.setattr(agent_mod, "will_record", AsyncMock(return_value=True))

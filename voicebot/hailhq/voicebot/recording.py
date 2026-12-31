@@ -6,8 +6,11 @@ API, personal data export and deletion read both the same way
 
 - ``"hail"`` (:class:`CallRecorder`): this job process records every audio
   track in the room into one stereo Ogg/Opus file and uploads it at call end.
+  It records from the answer on, and uploads only when the person was told
+  the call is recorded (:func:`recording_told`); else the audio is deleted.
 - ``"livekit"`` (:func:`start_recording`, :func:`stop_recording`): a LiveKit
-  room composite Egress. It spends LiveKit's monthly recording minutes.
+  room composite Egress. It spends LiveKit's monthly recording minutes. An
+  Egress uploads by itself, so it starts only once the person was told.
 """
 
 from __future__ import annotations
@@ -21,7 +24,8 @@ import sys
 import tempfile
 import threading
 import time
-from collections.abc import AsyncIterator, Callable
+from collections.abc import AsyncIterator, Awaitable, Callable
+from typing import IO, Any
 from uuid import UUID
 
 import av
@@ -69,6 +73,36 @@ async def will_record(call_id: UUID) -> bool:
     except Exception:
         logger.exception("call_id=%s recording state unreadable", call_id)
         return True
+
+
+def recording_told(state: dict[str, Any]) -> asyncio.Event:
+    """Set once the person on this call was told it is recorded. ``state``
+    is the call's ``bridge_state``. Starts unset, and only a notice that
+    really played sets it (:func:`mark_recording_told`): every other ending
+    (a hang-up before it, a failed notice, a crash) keeps no audio."""
+    return state.setdefault("recording_told", asyncio.Event())
+
+
+def mark_recording_told(state: dict[str, Any]) -> None:
+    """The recording notice played to its end. Not once the call is ending
+    or the caller dropped off: nobody heard it then."""
+    if not (state.get("ending") or state.get("caller_left")):
+        recording_told(state).set()
+
+
+async def tell_recording(
+    state: dict[str, Any], say: Callable[[], Awaitable[bool]]
+) -> None:
+    """Say the recording notice with ``say`` (True when it played to its
+    end), and once more when it did not: without it the whole call keeps no
+    audio."""
+    for _ in range(2):
+        if state.get("ending") or state.get("caller_left"):
+            return
+        if await say():
+            mark_recording_told(state)
+            return
+    logger.warning("the recording notice did not play: no audio kept")
 
 
 class _OnePerMinute(logging.Filter):
@@ -145,8 +179,10 @@ ENCODE_QUEUE_BLOCKS = 50
 # the CPU.
 MAX_RECORDINGS_PER_CPU = 3
 MAX_LOAD_PER_CPU = 1.0
-# Disk: files live in SPOOL_DIR only until upload (about 360 KB per
-# call-minute). A call is not recorded below MIN_FREE_DISK; a recording
+# Disk: the audio is an open file with no name in SPOOL_DIR, only until
+# upload (about 360 KB per call-minute): it is gone the moment its job
+# process ends, also on a crash. An empty marker file next to it counts the
+# running recordings. A call is not recorded below MIN_FREE_DISK; a recording
 # stops (partial) below STOP_FREE_DISK or after MAX_SECONDS of audio
 # (10 h, about 220 MB).
 SPOOL_DIR = os.path.join(tempfile.gettempdir(), "hail-recordings")
@@ -155,7 +191,7 @@ STOP_FREE_DISK = 1024**3
 MAX_SECONDS = 10 * 3600
 # Checked every this many blocks (5 s).
 LIMIT_CHECK_BLOCKS = 50
-# A file no recorder holds (its job process died) is deleted after this.
+# A marker no recorder holds (its job process died) is deleted after this.
 STALE_FILE_SECONDS = 3600
 # Upload and status write at call end, after billing. The job process does
 # not wait longer than this for the recording.
@@ -244,7 +280,7 @@ def _free_disk() -> int:
 
 
 def _held(path: str) -> bool:
-    """True while a live recorder holds this file (its lock dies with it)."""
+    """True while a live recorder holds this marker (its lock dies with it)."""
     try:
         with open(path, "rb") as f:
             fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
@@ -256,8 +292,8 @@ def _held(path: str) -> bool:
 
 
 def _over_limits() -> str | None:
-    """Why a new recording must not start, or None. Also deletes files that
-    a dead job process left behind."""
+    """Why a new recording must not start, or None. Also deletes markers
+    that a dead job process left behind."""
     os.makedirs(SPOOL_DIR, exist_ok=True)
     if _free_disk() < MIN_FREE_DISK:
         return "low disk space"
@@ -339,7 +375,9 @@ def _waveform(levels: tuple[bytearray, ...]) -> list[list[int]]:
     ]
 
 
-def _encode(path: str, blocks: queue.Queue, done: threading.Event, out: dict) -> None:
+def _encode(
+    file: IO[bytes], blocks: queue.Queue, done: threading.Event, out: dict
+) -> None:
     """Encoder thread: Opus blocks into an Ogg file until ``done`` and empty.
 
     Each item is ``(gap, block)``: ``gap`` dropped blocks before ``block``,
@@ -358,7 +396,7 @@ def _encode(path: str, blocks: queue.Queue, done: threading.Event, out: dict) ->
     levels = out.setdefault("levels", (bytearray(), bytearray()))
     container = None
     try:
-        container = av.open(path, "w", format="ogg")
+        container = av.open(file, "w", format="ogg")
         stream = container.add_stream(
             "libopus",
             rate=SAMPLE_RATE,
@@ -390,11 +428,12 @@ def _encode(path: str, blocks: queue.Queue, done: threading.Event, out: dict) ->
             container.mux(packet)
     except Exception:
         out["error"] = True
-        logger.warning("recording encoder failed for %s", path, exc_info=True)
+        logger.warning("recording encoder failed", exc_info=True)
     finally:
         if container is not None:
             try:
                 container.close()
+                file.flush()
             except Exception:
                 out["error"] = True
                 logger.warning("recording file close failed", exc_info=True)
@@ -433,10 +472,15 @@ class CallRecorder:
         self._speakers: dict[str, _Activity] = {}
         self._closing: set[asyncio.Task] = set()
         os.makedirs(SPOOL_DIR, exist_ok=True)
-        fd, self._path = tempfile.mkstemp(
-            prefix=f"{call_id}-", suffix=".ogg", dir=SPOOL_DIR
-        )
-        # Held until the file is deleted: other job processes count it as a
+        # The audio has no name on disk: nothing can open it, and the system
+        # deletes it when this process ends, however it ends.
+        self._file: IO[bytes] = tempfile.TemporaryFile(dir=SPOOL_DIR)  # noqa: SIM115
+        try:
+            fd, self._marker = tempfile.mkstemp(prefix=f"{call_id}-", dir=SPOOL_DIR)
+        except BaseException:
+            self._file.close()
+            raise
+        # Held until the recording ends: other job processes count it as a
         # running recording, and never delete it as stale.
         self._lock = os.fdopen(fd, "rb")
         try:
@@ -451,7 +495,7 @@ class CallRecorder:
         self._out: dict = {"samples": 0, "error": False}
         self._encoder = threading.Thread(
             target=_encode,
-            args=(self._path, self._blocks, self._done, self._out),
+            args=(self._file, self._blocks, self._done, self._out),
             name=f"recording-{call_id}",
             daemon=True,
         )
@@ -472,7 +516,9 @@ class CallRecorder:
         room: rtc.Room,
         role_of: Callable[[str], str] = lambda identity: "caller",
     ) -> CallRecorder | None:
-        """Start recording an answered call. None when it records nothing.
+        """Start recording an answered call, from its first second: before
+        the person is told, so :meth:`finish` needs to know whether they
+        were. None when it records nothing.
 
         ``role_of`` names a remote participant for the timeline, from its
         identity: ``caller``, ``handover_contact``, ...
@@ -519,8 +565,22 @@ class CallRecorder:
                 raise
             return None
 
+    async def _clock_silence(self) -> AsyncIterator[rtc.AudioFrame]:
+        """Silence at the pace of the call clock, from the recording's start.
+        The mixer gives nothing while no track sends audio (before the first
+        one, a person who muted or left while the agent is not set up yet):
+        this keeps the file as long as the timeline."""
+        frame = _stereo(np.zeros(SAMPLE_RATE * FRAME_MS // 1000, np.int16), 0)
+        sent = 0
+        while True:
+            sent += 1
+            due = self._t0 + sent * FRAME_MS / 1000
+            await asyncio.sleep(max(0.0, due - time.monotonic()))
+            yield frame
+
     def _start(self) -> None:
         self._encoder.start()
+        self._mixer.add_stream(self._clock_silence())
         self._pump_task = asyncio.create_task(self._pump())
         room = self._room
         _recorders[id(room)] = self
@@ -702,8 +762,8 @@ class CallRecorder:
                     self._capturing = False
                     break
                 # Dropped blocks become silence, so the file follows the call
-                # clock like the timeline. Quiet time needs nothing: the
-                # agent's track sends silence frames while the agent is quiet.
+                # clock like the timeline. Quiet time needs nothing:
+                # _clock_silence fills it.
                 filed += 1
                 block = np.frombuffer(frame.data, dtype=np.int16).reshape(1, -1)
                 try:
@@ -764,8 +824,13 @@ class CallRecorder:
             self._done.set()
 
     def _remove_file(self) -> None:
+        """Closing the audio file deletes it: it has no name."""
         try:
-            os.unlink(self._path)
+            self._file.close()
+        except (OSError, ValueError):
+            pass
+        try:
+            os.unlink(self._marker)
         except OSError:
             pass
         try:
@@ -773,18 +838,25 @@ class CallRecorder:
         except OSError:
             pass
 
-    async def finish(self) -> None:
+    def _size(self) -> int:
+        return os.fstat(self._file.fileno()).st_size
+
+    async def finish(self, *, told: bool) -> None:
         """Close the file, upload it and set the status. Raises only a
-        cancel of this task."""
+        cancel of this task.
+
+        ``told``: the person was told that the call is recorded
+        (:func:`recording_told`). False deletes the audio: nothing is
+        uploaded, and the call reads ``erased``."""
         try:
-            size = os.path.getsize(self._path)
-        except OSError:
+            size = self._size()
+        except (OSError, ValueError):
             size = 0
         # This runs in finally blocks after an earlier cancel: only a cancel
         # sent during the steps below (cancelling() goes up) is for this task.
         cancels = asyncio.current_task().cancelling()
         try:
-            await asyncio.wait_for(self._finish(), timeout=_finish_deadline(size))
+            await asyncio.wait_for(self._finish(told), timeout=_finish_deadline(size))
         except BaseException as exc:
             logger.warning(
                 "recording finish failed for call_id=%s; marking it failed",
@@ -860,13 +932,25 @@ class CallRecorder:
             )
             return False
 
-    async def _finish(self) -> None:
+    async def _finish(self, told: bool) -> None:
         await self._close_capture()
         await asyncio.to_thread(self._encoder.join, 10)
         if self._encoder.is_alive():
             raise TimeoutError("recording encoder did not finish")
+        if not told:
+            # finish() deletes the file, whether or not this write succeeds.
+            # A row left "recording" is closed by the stale recording sweep.
+            logger.info(
+                "call_id=%s ended before the recording notice: audio deleted",
+                self.call_id,
+            )
+            await _set_status(
+                self.call_id, "erased", raise_errors=True, recording_told=False
+            )
+            return
         samples = self._out["samples"]
-        if samples == 0 or os.path.getsize(self._path) == 0:
+        # No track at all: the file is only the clock's silence.
+        if samples == 0 or self._size() == 0 or not self._speakers:
             await _set_status(self.call_id, "failed")
             return
         partial = bool(self._dropped or self._out["error"] or self._limited)
@@ -881,10 +965,11 @@ class CallRecorder:
         # instead of leaving it "recording".
         if not await _set_status(self.call_id, "processing", raise_errors=True):
             return  # Erased or given up meanwhile: upload nothing.
+        self._file.seek(0)
         self._upload = asyncio.ensure_future(
             asyncio.to_thread(
-                recording_storage().upload_file,
-                self._path,
+                recording_storage().upload_fileobj,
+                self._file,
                 settings.s3_bucket,
                 self.key,
                 ExtraArgs={"ContentType": "audio/ogg"},
@@ -905,11 +990,13 @@ class CallRecorder:
         )
 
 
-async def _set_status(call_id: UUID, status: str, raise_errors: bool = False) -> bool:
-    """Write a status the transition guard allows. False when it refused."""
+async def _set_status(
+    call_id: UUID, status: str, raise_errors: bool = False, **values
+) -> bool:
+    """Write a status (and ``values`` with it) the transition guard allows. False when it refused."""
     try:
         async with session_scope() as db:
-            await recording_state(db, call_id, recording_status=status)
+            await recording_state(db, call_id, recording_status=status, **values)
             call = await db.get(Call, call_id, populate_existing=True)
             await db.commit()
             return call is not None and call.recording_status == status

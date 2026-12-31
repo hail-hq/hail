@@ -191,6 +191,117 @@ async def test_a_talk_answers_greets_ends_and_is_billed_once(async_session, run)
     assert "in_progress" in kinds and "completed" in kinds
 
 
+class _Recorder:
+    def __init__(self) -> None:
+        self.log: list[str] = []
+
+    def stop_capture(self) -> None:
+        self.log.append("stop")
+
+    async def finish(self, *, told: bool) -> None:
+        self.log.append("save" if told else "delete")
+
+
+@pytest.fixture
+def recorder(monkeypatch) -> _Recorder:
+    made = _Recorder()
+
+    async def start(*_a):
+        made.log.append("start")
+        return made
+
+    monkeypatch.setattr(agent_mod, "start_call_recording", start)
+    monkeypatch.setattr(agent_mod, "will_record", AsyncMock(return_value=True))
+    return made
+
+
+async def test_a_talk_is_recorded_before_the_agent_speaks(async_session, run, recorder):
+    call = await _call(async_session)
+    ctx, session = run(call)
+    say = session.say
+
+    def logged(text, **kw):
+        recorder.log.append("say")
+        return say(text, **kw)
+
+    session.say = logged
+    person = ctx.room.join(browser_identity(call.id))
+    await agent_mod.entrypoint(ctx)
+    ctx.room.leave(person, rtc.DisconnectReason.CLIENT_INITIATED)
+    await _finish(ctx)
+    assert recorder.log == ["start", "say", "stop", "stop", "save"]
+
+
+async def test_a_person_who_leaves_during_the_notice_leaves_no_audio(
+    async_session, run, recorder
+):
+    """They hung up while the notice played: also when the line then counts
+    as played, nobody heard it."""
+    call = await _call(async_session)
+    ctx, session = run(call)
+    person = ctx.room.join(browser_identity(call.id))
+
+    def say(_text, **_kw):
+        async def leaves() -> None:
+            ctx.room.leave(person, rtc.DisconnectReason.CLIENT_INITIATED)
+
+        return leaves()
+
+    session.say = say
+    await agent_mod.entrypoint(ctx)
+    await _finish(ctx)
+    assert recorder.log[0] == "start" and recorder.log[-1] == "delete"
+
+
+async def test_a_failed_flow_notice_is_not_made_up_for_by_the_greeting(
+    async_session, run, recorder, monkeypatch
+):
+    monkeypatch.setattr(
+        agent_mod, "say_recording_notice", AsyncMock(return_value=False)
+    )
+    call = await _call(async_session)
+    ctx, session = run(call, flow={"recording_enabled": True, "language": "en"})
+    ctx.room.join(browser_identity(call.id))
+    await agent_mod.entrypoint(ctx)
+    assert any("How can I help?" in said for said in session.say_calls)
+    await _finish(ctx)
+    assert recorder.log[-1] == "delete"
+
+
+async def test_an_agent_that_cannot_be_set_up_leaves_no_audio(
+    async_session, run, recorder, monkeypatch
+):
+    def broken(*_a, **_k):
+        raise ValueError("no key")
+
+    call = await _call(async_session)
+    ctx, _ = run(call)
+    monkeypatch.setattr(agent_mod, "build_session", broken)
+    ctx.room.join(browser_identity(call.id))
+    await agent_mod.entrypoint(ctx)
+    assert ctx.shutdown_calls == ["provider_key_error"]
+    assert recorder.log[0] == "start" and recorder.log[-1] == "delete"
+
+
+async def test_an_agent_whose_setup_crashes_leaves_no_audio(
+    async_session, run, recorder
+):
+    """An error no other path catches: the recording still ends, deleted."""
+    call = await _call(async_session)
+    ctx, session = run(call)
+
+    async def broken(*_a, **_k):
+        raise RuntimeError("no session")
+
+    session.start = broken
+    ctx.room.join(browser_identity(call.id))
+    with pytest.raises(RuntimeError):
+        await agent_mod.entrypoint(ctx)
+    await _finish(ctx)
+    assert recorder.log[0] == "start" and recorder.log[-1] == "delete"
+    assert recorder.log.count("delete") == 1
+
+
 async def test_numbers_are_read_as_where_the_business_is(async_session, run):
     call = await _call(async_session)
     ctx, session = run(call, business_e164="+442079460000")

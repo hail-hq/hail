@@ -18,6 +18,14 @@ the workspace's) already says the call is recorded, the agent does not add
 it. A call flow that records says it before any phone rings, and the agent
 does not say it again.
 
+The recording starts when the call is answered, on calls in, calls out and
+calls from the browser, so it holds the first words too. If the call ends
+before the notice has played in full, that audio is deleted and never stored:
+a short hang-up, a voicemail box, or a notice the voice did not finish (the
+agent says it once more before that).
+The recording status is then `erased`, and the call's `metadata` has
+`recording_told` set to false.
+
 Recording never blocks a call. If capture fails, the call continues and the
 recording status is `unavailable` or `failed`.
 
@@ -31,7 +39,9 @@ Set `HAIL_RECORDING_ENABLED=true` and `HAIL_RECORDING_RETENTION_DAYS` (7, 30 or
 365; default 30). Configure `S3_BUCKET`, `S3_REGION`, `S3_ACCESS_KEY` and `S3_SECRET_KEY`;
 `S3_ENDPOINT` for an S3-compatible store. `infra/terraform/s3_assets.tf` creates
 the bucket with matching lifecycle rules and a recordings-only IAM user.
-The voicebot records each call itself and uploads the file when the call ends.
+The voicebot records each call itself and uploads the file when the call ends,
+only when the notice has played. Until then the audio is an open file with no
+name on the voicebot's disk: the system deletes it if the process stops.
 No LiveKit recording setup is needed.
 
 The file is stereo Ogg/Opus: the agent on the left channel, everyone else on

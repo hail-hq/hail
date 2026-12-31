@@ -91,6 +91,7 @@ from hailhq.voicebot.agent import (
 )
 from hailhq.voicebot.amd import IVR_TOOL_LINES, ivr_navigation_instructions
 from hailhq.voicebot.forward_ring import forward_identity
+from hailhq.voicebot.recording import recording_told
 from hailhq.voicebot.spoken_lines import SPOKEN_LINES, spoken_lines
 from hailhq.voicebot.tools import _record_outcome as tools_record_outcome
 from livekit import rtc
@@ -349,6 +350,9 @@ class _FakeEntrypointCtx:
     async def connect(self) -> None:
         return None
 
+    def add_shutdown_callback(self, _callback: Any) -> None:
+        pass
+
     def shutdown(self, reason: str = "") -> None:
         self.shutdown_calls.append(reason)
 
@@ -412,7 +416,7 @@ async def test_provider_key_exit_after_a_walk_stops_its_recording_first(
         def stop_capture(self) -> None:
             events.append("stop_capture")
 
-        async def finish(self) -> None:
+        async def finish(self, *, told: bool) -> None:
             events.append("finish")
 
     async def walked(_ctx, metadata, bridge_state, *_a, **_k):
@@ -1387,26 +1391,36 @@ async def test_a_first_message_with_markup_is_said_apart_from_the_ai_line(
         (disclosure, not recorded),
         ("Hi ~~there.~~ How can I help?", True),
     ]
-    assert told == [2]
+    # The first message is queued only once the notice has played.
+    assert told == [1]
 
 
-async def test_an_opening_cut_off_before_the_notice_starts_no_recording() -> None:
-    """The part with the notice was cut off (the session closed): nobody was
-    told, so ``on_told`` never runs and the call is not recorded."""
+@pytest.mark.parametrize("cut_off, tells", [(2, False), (1, True)])
+async def test_a_notice_that_did_not_play_is_said_once_more(cut_off, tells) -> None:
+    """The part with the notice was cut off: it is said once more, alone.
+    Cut off again, nobody was told: ``on_told`` never runs and the call keeps
+    no recording."""
 
     class Session(FakeAnnouncingSession):
         def say(self, text, *, allow_interruptions):
             handle = super().say(text, allow_interruptions=allow_interruptions)
-            handle.interrupted = True
+            handle.interrupted = said.count(True) < cut_off
+            if spoken_lines(None).recording_notice in text:
+                said.append(True)
             return handle
 
+    said: list[bool] = []
     told: list[bool] = []
+    session = Session()
     await speak_greeting(
-        Session(),
+        session,
         {"recording_notice": True, "first_message": "Hi!"},
         on_told=lambda: told.append(True),
     )
-    assert told == []
+    assert len(said) == 2
+    # The repeat comes before the first message, never over the answer to it.
+    assert [text for text, _ in session.say_calls][-1] == "Hi!"
+    assert told == ([True] if tells else [])
 
 
 async def test_a_custom_line_that_says_recorded_is_not_followed_by_the_notice() -> None:
@@ -1470,7 +1484,8 @@ async def test_the_opening_tells_recording_once(monkeypatch) -> None:
     recorded.assert_awaited_once_with(call_id)
     flow = {"flow": {"recording_enabled": True}}
     assert await agent_module.opening_tells_recording(flow, {}, call_id) is False
-    said = {"recording_notice_said": True}
+    said: dict[str, Any] = {}
+    recording_told(said).set()
     assert await agent_module.opening_tells_recording({}, said, call_id) is False
     recorded.return_value = False
     assert await agent_module.opening_tells_recording({}, {}, call_id) is False
@@ -4739,6 +4754,9 @@ def walk_job(monkeypatch):
         captured["status"] = "no_answer"
         captured["end_reason"] = "user_unavailable"
         if walk_result["recording"]:
+            _kw["answered"].set()
+            if walk_result.get("told"):
+                recording_told(state).set()
             done = asyncio.get_running_loop().create_future()
             # The in-process recorder, or None (LiveKit Egress).
             done.set_result(walk_result.get("recorder"))
@@ -4767,6 +4785,7 @@ def walk_job(monkeypatch):
             captured,
             LegTracker(True, lambda _i: False),
             answer_event=asyncio.Event(),
+            sip_answered=asyncio.Event(),
             answer_tasks=set(),
             telemetry_span=None,
             settlement_registered=[False],
@@ -4796,7 +4815,7 @@ async def test_walk_shutdown_ends_and_bills_the_call(walk_job) -> None:
 
 async def test_walk_shutdown_stops_the_egress_it_started(walk_job, monkeypatch) -> None:
     monkeypatch.setattr(agent_mod.call_recording, "RECORDED_BY", "livekit")
-    walk_job.result["recording"] = True
+    walk_job.result.update(recording=True, told=True)
     await walk_job.run()
     await walk_job.callbacks[0]()
     assert walk_job.seen["stopped"] == [CALL_ID]
@@ -4816,7 +4835,7 @@ async def test_walk_shutdown_saves_the_recording_it_started(
         def stop_capture(self) -> None:
             events.append(f"stop_capture:{len(walk_job.seen['ended'])}")
 
-        async def finish(self) -> None:
+        async def finish(self, *, told: bool) -> None:
             events.append(f"finish:{len(walk_job.seen['ended'])}")
 
     walk_job.result["recording"] = True
@@ -4840,7 +4859,7 @@ async def test_walk_shutdown_stops_the_capture_before_its_cleanup(
         def stop_capture(self) -> None:
             events.append("stop_capture")
 
-        async def finish(self) -> None:
+        async def finish(self, *, told: bool) -> None:
             events.append("finish")
 
     walk_job.result["recording"] = True
