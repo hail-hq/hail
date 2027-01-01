@@ -203,6 +203,9 @@ async def test_it_waits_while_the_person_speaks(monkeypatch):
     await asyncio.sleep(0.2)
     assert call.stt.code == "en"
     call.session.user_state = "listening"
+    # The recognizer still sends their last words after they fall silent.
+    await asyncio.sleep(0.2)
+    assert call.stt.code == "en"
     assert await task == "switched"
     # Never for long: a noisy line cannot hold it up.
     monkeypatch.setattr(mod, "QUIET_SECONDS", 0.1)

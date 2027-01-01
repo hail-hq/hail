@@ -44,6 +44,8 @@ SWITCH_SECONDS = 4.0
 # The longest the change waits for the person to finish what they are saying:
 # words still being recognized stay with the old recognizer.
 QUIET_SECONDS = 2.0
+# Then how long the old recognizer gets to send their last words.
+LAST_WORDS_SECONDS = 0.5
 _RATE = 16000
 
 
@@ -199,8 +201,12 @@ class LanguageSwitch:
     async def _until_quiet(self) -> None:
         loop = asyncio.get_running_loop()
         end = loop.time() + QUIET_SECONDS
+        spoke = False
         while self._session.user_state == "speaking" and loop.time() < end:
+            spoke = True
             await asyncio.sleep(0.05)
+        if spoke and self._session.user_state != "speaking":
+            await asyncio.sleep(LAST_WORDS_SECONDS)
 
     async def aclose(self) -> None:
         """Close the recognizers made here."""

@@ -647,3 +647,32 @@ def test_text_that_arrives_once_the_reply_plays_is_checked_too():
     speech.on_agent_state("speaking", "listening", 3.0)
     passed(speech)
     assert speech.take_words_after_reply() is True
+
+
+async def test_words_that_wait_outlive_a_change_of_recognizer():
+    """Words said while the call moves to another recognizer
+    (``language_switch``) reach the session through the new one."""
+    speech, kept, verdict = SpeechLength(), [], ["wait"]
+
+    def filtered(events):
+        return drop_short_speech(
+            events,
+            lambda: verdict[0],
+            when_free=speech.when_free,
+            on_waiting=speech.set_words_waiting,
+            waiting=kept,
+        )
+
+    async def old():
+        yield final("In French please")
+
+    async def new():
+        await asyncio.sleep(0.05)
+        yield final("Bonjour")
+
+    assert [e async for e in filtered(old())] == []
+    assert speech.words_waiting == 1
+    verdict[0] = "pass"
+    texts = [e.text async for e in filtered(new())]
+    assert texts == ["In French please", "Bonjour"] and kept == []
+    assert speech.words_waiting == 0

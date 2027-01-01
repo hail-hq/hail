@@ -409,6 +409,8 @@ class SpeechSanitizingAgent(Agent):
         # The turn the phone menu is classifying (see on_user_turn_completed).
         self.menu_turn: Any = None
         self.speech_length = SpeechLength()
+        # Words that wait for a reply, kept when the recognizer changes.
+        self._waiting_words: list[Any] = []
         # The model that checks whether a reply already answered words said
         # before it played (``answered_by_reply``); set once the call's
         # models are built.
@@ -703,6 +705,7 @@ class SpeechSanitizingAgent(Agent):
             on_waiting=self.speech_length.set_words_waiting,
             on_passed=self._words_passed,
             on_text=self.speech_length.text_passed,
+            waiting=self._waiting_words,
         ):
             yield event
 
@@ -902,14 +905,14 @@ async def send_steps_after(
     sends nothing when they got the steps already. Best effort."""
     if api is None or "email" not in send_setup_steps.setup_ways(metadata):
         return
-    items = list(session.history.items)
-    if not any(
-        getattr(item, "role", None) == "user"
-        and (getattr(item, "text_content", None) or "").strip()
-        for item in items
-    ) or send_setup_steps.declined(items):
-        return
     try:
+        items = list(session.history.items)
+        if not any(
+            getattr(item, "role", None) == "user"
+            and (getattr(item, "text_content", None) or "").strip()
+            for item in items
+        ) or send_setup_steps.declined(items):
+            return
         await asyncio.wait_for(
             api.post(
                 send_setup_steps.PATH,

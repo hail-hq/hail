@@ -40,9 +40,11 @@ from hailhq.core.compliance_gate import check_channel_suspended
 from hailhq.core.db import key_lock, org_lock
 from hailhq.core.free_tests import (
     FREE_CALL_SECONDS,
+    FREE_EMAIL_LIMIT,
     MIN_PHONE_SECONDS,
     SETUP_SECONDS,
     free_calls_left,
+    free_emails_sent,
 )
 from hailhq.core.handover import handover_targets
 from hailhq.core.inbound_calls import agent_metadata, organization_name
@@ -189,7 +191,7 @@ async def _setup_ways(
         and await trial_hint_applies(db, org_id, phone)
     ):
         reach.append("text")
-    if contacts.get("email"):
+    if contacts.get("email") and await free_emails_sent(db, org_id) < FREE_EMAIL_LIMIT:
         reach.append("email")
     used = await ways_used(db, org_id) if reach else set()
     return [way for way in reach if way not in used]

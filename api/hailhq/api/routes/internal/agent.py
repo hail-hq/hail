@@ -2534,7 +2534,10 @@ async def agent_setup_steps(
         return AgentSendResponse(ok=False, spoken=_SPOKEN_CALL_UNAVAILABLE)
     await key_lock(db, f"setup-steps:{org}")
     used = await ways_used(db, org)
-    if way in used or (body.after_call and (used or way != "email")):
+    arrived = await ways_used(db, org, failed=False)
+    if way in used or (body.after_call and (arrived or way != "email")):
+        if way not in arrived:
+            return not_sent
         return AgentSendResponse(ok=False, spoken=_SPOKEN_STEPS_IN[way])
     to = _browser_contacts(call).get("sms" if way == "text" else "email")
     if not to:

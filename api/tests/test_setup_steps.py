@@ -141,6 +141,45 @@ async def test_hail_sends_none_by_itself(
     sms_mock.send_sms.assert_not_awaited()
 
 
+async def test_steps_that_did_not_arrive_are_never_called_sent(
+    client, async_session, email_mock, sms_mock
+):
+    """A failed text is not tried again and not called received, and Hail's
+    own email still goes after the conversation."""
+    call = await talk(async_session, contacts={"email": MINE, "sms": PHONE})
+    await _trial_phone(async_session, call.organization_id)
+    assert (await post(client, PATH, _ask(call, "text"))).json()["ok"] is True
+    (sent,) = await _rows(async_session, Sms)
+    sent.status = "undelivered"
+    await async_session.commit()
+    again = (await post(client, PATH, _ask(call, "text"))).json()
+    assert again["ok"] is False and "not sent" in again["spoken"]
+    assert sms_mock.send_sms.await_count == 1
+    await _end(async_session, call)
+    after = _ask(call, "email", after_call=True)
+    assert (await post(client, PATH, after)).json()["ok"] is True
+    assert email_mock.send_email.await_count == 1
+
+
+async def test_a_customers_own_metadata_never_breaks_the_check(async_session):
+    org = uuid.uuid4()
+    async_session.add(
+        Email(
+            organization_id=org,
+            from_address="a@mail.example.test",
+            to_addresses=[MINE],
+            subject="x",
+            body_text="x",
+            status="sent",
+            provider="ses",
+            direction="inbound",
+            metadata_={setup_steps.SETUP_STEPS_META: "step two"},
+        )
+    )
+    await async_session.commit()
+    assert await setup_steps.ways_used(async_session, org) == set()
+
+
 async def test_a_workspace_that_paid_gets_no_steps(client, async_session, email_mock):
     call = await talk(async_session)
     async_session.add(
@@ -212,6 +251,15 @@ async def test_a_way_already_used_is_not_offered(client, async_session, livekit_
         )
     )
     await async_session.commit()
+    assert (await post(client, START, body)).status_code == 200
+    assert "setup_steps" not in _dispatched(livekit_mock)
+
+
+async def test_email_is_not_offered_once_the_free_ones_are_used(
+    client, async_session, livekit_mock, monkeypatch
+):
+    monkeypatch.setattr("hailhq.core.browser_calls.FREE_EMAIL_LIMIT", 0)
+    body = await seed(async_session)
     assert (await post(client, START, body)).status_code == 200
     assert "setup_steps" not in _dispatched(livekit_mock)
 

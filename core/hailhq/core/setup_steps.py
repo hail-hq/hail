@@ -32,6 +32,8 @@ from sqlalchemy.ext.asyncio import AsyncSession
 Way = Literal["text", "email"]
 WAYS: tuple[Way, ...] = get_args(Way)
 
+_NOT_ARRIVED = ("failed", "undelivered", "bounced")
+
 # On the sms or emails row that carried the steps.
 SETUP_STEPS_META = "setup_steps"
 # In a browser conversation's dispatch: the ways the agent can send them.
@@ -105,16 +107,20 @@ def email_body(steps: list[str], name: str | None) -> str:
     )
 
 
-async def ways_used(db: AsyncSession, org_id: UUID) -> set[Way]:
+async def ways_used(db: AsyncSession, org_id: UUID, *, failed: bool = True) -> set[Way]:
     """The ways the steps were sent, or tried, in this workspace. A try that
-    failed counts: whether it arrived is not always known."""
+    failed counts: whether it arrived is not always known. ``failed`` False
+    leaves those out: the ways the person can have the steps by."""
     used: set[Way] = set()
     for way, model in (("text", Sms), ("email", Email)):
         if await db.scalar(
             select(
                 exists().where(
                     model.organization_id == org_id,
-                    model.metadata_[SETUP_STEPS_META].as_boolean().is_(True),
+                    # As text: a customer's own metadata may hold the key
+                    # with any value, and a cast to boolean would fail on it.
+                    model.metadata_[SETUP_STEPS_META].astext == "true",
+                    *([] if failed else [model.status.not_in(_NOT_ARRIVED)]),
                 )
             )
         ):

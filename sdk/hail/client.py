@@ -1396,7 +1396,7 @@ class _AgentsResource:
         ``follow_caller_language`` answers in the caller's language when they
         switch to another one the call can hear and speak (see
         https://hail.so/docs/languages); left out, the server's default
-        applies (off: every call stays in the agent's language).
+        applies (off: a call changes language when the person asks).
         ``call_summary_to`` lists people emailed a summary after each call:
         contact ids (with an email address) or ``member:<user id>``. Off by
         default. You can also get call results with the ``call.summarized``
