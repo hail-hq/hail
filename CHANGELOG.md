@@ -4,6 +4,13 @@ All notable changes to Hail are documented here. The format is based on [Keep a 
 
 ## [Unreleased]
 
+## [0.81.0] (2027-01-02)
+
+Your agent switches language when the person asks for it, and a person trying it from the browser gets their next setup steps sent to them.
+
+Component versions cut alongside this release:
+**SDK `0.51.2`**, **CLI `0.69.1`**, **MCP server `0.27.2`**.
+
 ### Added
 
 - Calls: your agent switches to another language when the person asks for it, in any language the call supports; on a conversation from the browser it knows who is signed in and sends the next setup steps by text or email.
