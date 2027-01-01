@@ -14,7 +14,7 @@ entry here.
 
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
-from datetime import timedelta
+from datetime import datetime, timedelta
 from typing import Literal
 from uuid import UUID
 
@@ -211,6 +211,15 @@ class Carrier:
     # True when Hail can file a US/CA toll-free texting verification with
     # this carrier. Without it, a toll-free number there can never text.
     toll_free_sms_verification: bool = False
+    # Reserve one number for the operator's account, and make a reservation
+    # last longer: (e164) and (reservation id), each giving the reservation
+    # id and when it ends. None for a carrier Hail reserves nothing at: a
+    # hold then keeps the number only from other workspaces. Twilio has no
+    # reservation. DIDWW has one, but its docs order a reserved number by its
+    # reservation id and do not say that inventory still lists it, which
+    # the quote and the purchase check both read.
+    reserve: Callable[[str], Awaitable[tuple[str, datetime]]] | None = None
+    extend_reservation: Callable[[str], Awaitable[tuple[str, datetime]]] | None = None
     # Whether the operator's account at this carrier lets calls out to a
     # country (ISO alpha-2). None: Hail does not read it, and tries the call.
     calls_allowed: Callable[[str], Awaitable[bool]] | None = None
@@ -249,6 +258,8 @@ CARRIERS: dict[str, Carrier] = {
         attach_inbound=telnyx.attach_inbound_number,
         detach_inbound=telnyx.detach_inbound_number,
         leg_costs=telnyx.leg_costs,
+        reserve=telnyx.reserve_number,
+        extend_reservation=telnyx.extend_reservation,
         pending_timeout=timedelta(days=7),
         slow_poll_interval=timedelta(minutes=15),
     ),

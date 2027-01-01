@@ -23,6 +23,7 @@ from hailhq.core.carrier_offer import Approval
 from hailhq.core.models import (
     AccountCredit,
     CarrierVerification,
+    NumberHold,
     NumberOffer,
     OnboardingSetup,
     PhoneNumber,
@@ -400,6 +401,38 @@ async def test_buys_closest_when_picked_is_gone(
     row = await async_session.get(NumberOffer, quote_id, populate_existing=True)
     number = await async_session.get(PhoneNumber, row.number_id)
     # Never above the agreed price.
+    assert number.e164 == OTHER
+
+
+async def test_closest_is_never_one_another_workspace_holds(
+    client, async_session, monkeypatch, quiet
+) -> None:
+    org, _, key = await insert_org_and_key(async_session, initial_credit_cents=0)
+    quote_id = await _quote(async_session, org, _offer(PICKED), expired=True)
+    await _waiting(client, key, quote_id)
+    _, approval = await _approved_with_hold(async_session, org, 250)
+    held = "+447700900003"
+    async_session.add(
+        NumberHold(
+            organization_id=uuid.uuid4(),
+            e164=held,
+            country_code="GB",
+            number_type="mobile",
+            provider="twilio",
+            expires_at=datetime.now(timezone.utc) + timedelta(minutes=10),
+        )
+    )
+    await async_session.commit()
+    _carrier(
+        monkeypatch,
+        [
+            _offer(held, monthly=200, ready=True, approvals=[approval]),
+            _offer(OTHER, monthly=240, ready=True, approvals=[approval]),
+        ],
+    )
+    await pending_purchases.buy_one(async_session, quote_id)
+    row = await async_session.get(NumberOffer, quote_id, populate_existing=True)
+    number = await async_session.get(PhoneNumber, row.number_id)
     assert number.e164 == OTHER
 
 

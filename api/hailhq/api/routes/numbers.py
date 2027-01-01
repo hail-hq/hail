@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+from collections import Counter
 from collections.abc import Sequence
 from datetime import datetime, timedelta, timezone
 from typing import Annotated, Any
@@ -83,6 +84,7 @@ from hailhq.core.carrier_routing import CARRIERS, carrier
 from hailhq.core.db import get_session, org_lock
 from hailhq.core.livekit import LiveKitClient
 from hailhq.core.models import Agent, CarrierVerification, NumberOffer, PhoneNumber
+from hailhq.core.number_holds import count_held, held_by_others
 from hailhq.core.number_offers import (
     PROVIDERS,
     by_request_offers,
@@ -1178,47 +1180,101 @@ async def quote_numbers(
             .order_by(NumberOffer.expires_at.desc())
             .limit(1)
         )
+    # Held numbers are left out below: ask for that many more, so they never
+    # fill a carrier's whole answer. At most 50, so one search stays small.
+    held_now = await count_held(db, principal.organization_id, body.country_code, kinds)
+    wider = min(SEARCH_OFFERS_PER_CARRIER + held_now, 50)
+    if count is not None:
+        count = wider
     # Carrier discovery takes seconds. End the transaction the auth lookup
     # opened so this request does not hold a pooled connection while it waits.
     await db.commit()
-    batches = await asyncio.gather(
-        *(
-            discover_offers(
-                principal.organization_id,
-                body.country_code,
-                kind,
-                body.capabilities,
-                # Ask only the carriers whose own catalog lists this kind:
-                # the purchase checks the quoted carrier's catalog, and a
-                # quote must never show an offer the purchase would refuse.
-                providers=[
-                    p
-                    for p in PROVIDERS
-                    if telephony_catalog.capabilities(body.country_code, kind, p)
-                    is not None
-                ],
-                e164=body.e164,
-                area_code=body.area_code,
-                city=city,
-                region=body.region,
-                approvals=approvals[kind],
-                contains=body.contains,
-                ends_with=body.ends_with,
-                count=count,
+
+    async def discover(count: int | None) -> list[tuple[list[CarrierOffer], list[str]]]:
+        return await asyncio.gather(
+            *(
+                discover_offers(
+                    principal.organization_id,
+                    body.country_code,
+                    kind,
+                    body.capabilities,
+                    # Ask only the carriers whose own catalog lists this kind:
+                    # the purchase checks the quoted carrier's catalog, and a
+                    # quote must never show an offer the purchase would refuse.
+                    providers=[
+                        p
+                        for p in PROVIDERS
+                        if telephony_catalog.capabilities(body.country_code, kind, p)
+                        is not None
+                    ],
+                    e164=body.e164,
+                    area_code=body.area_code,
+                    city=city,
+                    region=body.region,
+                    approvals=approvals[kind],
+                    contains=body.contains,
+                    ends_with=body.ends_with,
+                    count=count,
+                )
+                for kind in kinds
             )
-            for kind in kinds
         )
-    )
+
+    batches = await discover(count)
     by_request = [offer for kind in kinds for offer in by_request_by_kind[kind]]
     offers = rank_offers(
         [offer for batch, _ in batches for offer in batch] + by_request
     )
-    unavailable = sorted({p for _, failures in batches for p in failures})
+
+    # A number another workspace has on hold is not for sale now.
+    async def not_held(found: list[CarrierOffer]) -> list[CarrierOffer]:
+        held = await held_by_others(
+            db, principal.organization_id, {o.e164 for o in found if o.e164}
+        )
+        return [o for o in found if o.e164 not in held]
+
+    unavailable = {p for _, failures in batches for p in failures}
+    free = await not_held(offers)
+    if len(free) < len(offers) and count is None and body.e164 is None:
+        # A plain look asks each carrier for a few numbers only, and a held
+        # one took a place: look further, and keep as many as before.
+        places = Counter((o.provider, o.number_type) for o in offers if o.e164)
+        await db.commit()
+        more = await discover(wider)
+        found = await not_held([o for batch, _ in more for o in batch])
+        seen = {o.e164 for o in free}
+        places.subtract((o.provider, o.number_type) for o in free if o.e164)
+        for o in rank_offers(found):
+            if o.e164 not in seen and places[(o.provider, o.number_type)] > 0:
+                places[(o.provider, o.number_type)] -= 1
+                free.append(o)
+        free = rank_offers(free)
+        # A place left empty by a carrier that did not answer this time is
+        # not "no more numbers".
+        unavailable |= {
+            p
+            for kind, (_, failures) in zip(kinds, more)
+            for p in failures
+            if places[(p, kind)] > 0
+        }
+    if count is not None:
+        # Asked for more than a list shows: each carrier keeps its first ones.
+        shown: Counter[tuple[str, str]] = Counter()
+        listed = []
+        for o in free:
+            shown[(o.provider, o.number_type)] += 1
+            if (
+                o.by_request
+                or shown[(o.provider, o.number_type)] <= SEARCH_OFFERS_PER_CARRIER
+            ):
+                listed.append(o)
+        free = listed
+    offers = free
     if unavailable:
         logger.warning(
             "number quotes incomplete for org %s: no answer from %s",
             principal.organization_id,
-            ", ".join(unavailable),
+            ", ".join(sorted(unavailable)),
         )
     paperwork: dict[int, list[PaperworkItem]] = {}
     ready_for_subject: set[int] = set()
