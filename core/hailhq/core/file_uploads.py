@@ -103,6 +103,16 @@ KNOWLEDGE_FILE_TYPES: tuple[str, ...] = (
     XLSX_TYPE,
     *KNOWLEDGE_TEXT_TYPES,
 )
+# The file name extensions of each knowledge type, without the dot: a
+# name's search words leave these out (``knowledge.text.name_terms``).
+KNOWLEDGE_FILE_EXTENSIONS: dict[str, tuple[str, ...]] = {
+    "application/pdf": ("pdf",),
+    DOCX_TYPE: ("docx",),
+    XLSX_TYPE: ("xlsx",),
+    "text/plain": ("txt",),
+    "text/markdown": ("md", "markdown"),
+    "text/csv": ("csv",),
+}
 # The largest knowledge file: a PDF or Word file, as printed manuals are
 # mostly photos. It is read from disk, never held in memory whole. A plan's
 # storage is reached first (``access.file_limit``).
@@ -605,6 +615,7 @@ __all__ = [
     "EVIDENCE_PURPOSE",
     "KEPT_PURPOSE",
     "KNOWLEDGE_DOCUMENTS_PREFIX",
+    "KNOWLEDGE_FILE_EXTENSIONS",
     "KNOWLEDGE_FILE_TYPES",
     "KNOWLEDGE_LINK_MAX_BYTES",
     "KNOWLEDGE_MAX_FILE_BYTES",

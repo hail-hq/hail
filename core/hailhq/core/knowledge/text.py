@@ -39,6 +39,7 @@ from collections.abc import Callable, Iterable
 from dataclasses import dataclass
 
 import regex
+from hailhq.core.file_uploads import KNOWLEDGE_FILE_EXTENSIONS
 
 __all__ = [
     "MAX_PIECE_TOKENS",
@@ -185,6 +186,25 @@ def terms(text: str) -> list[str]:
                 out.append(word)
     out.extend(_id_terms(text))
     return out
+
+
+_EXTENSIONS = frozenset(e for ext in KNOWLEDGE_FILE_EXTENSIONS.values() for e in ext)
+
+
+def name_terms(document_name: str) -> list[str]:
+    """The distinct search words of a file's name, without its extension.
+    A file name often says what every piece of the file is about (a model,
+    a series, "warranty") when a piece's own text does not: a warranty's
+    second page never names its series again. Searches count them once per
+    document (``MemoryIndex``, ``search_pieces``), not in every piece: a
+    10,000-row list would otherwise make its name's words common. Only the
+    extension of a file type the knowledge base reads is dropped
+    (``KNOWLEDGE_FILE_EXTENSIONS``), the same on every host: a typed name
+    ("Inverter QRV-X 1.5kW", "Inverter QRV.C") keeps every word."""
+    stem, dot, extension = document_name.rpartition(".")
+    is_extension = bool(dot and stem) and extension.casefold() in _EXTENSIONS
+    name = stem if is_extension else document_name
+    return list(dict.fromkeys(terms(name)))
 
 
 def query_terms(text: str) -> list[str]:

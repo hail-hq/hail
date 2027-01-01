@@ -31,6 +31,7 @@ from hailhq.core.knowledge import access as access_module
 from hailhq.core.knowledge import cut as cut_module
 from hailhq.core.knowledge import decode as decode_module
 from hailhq.core.knowledge import ingest as ingest_module
+from hailhq.core.knowledge import search as search_module
 from hailhq.core.knowledge import text as text_module
 from hailhq.core.knowledge.access import (
     PLAN_END_GRACE,
@@ -69,7 +70,7 @@ from hailhq.core.testing.knowledge import (
     FakeEmbedder,
     add_document_row,
 )
-from sqlalchemy import func, select, text
+from sqlalchemy import func, select, text, update
 from sqlalchemy.exc import OperationalError, StatementError
 
 
@@ -175,6 +176,7 @@ async def add_document(
     content_type: str = "text/markdown",
     *,
     enable: bool = True,
+    name: str = "manual.md",
 ) -> uuid.UUID:
     if enable and await session.get(OrganizationKnowledge, org) is None:
         session.add(OrganizationKnowledge(organization_id=org))
@@ -186,7 +188,7 @@ async def add_document(
             id=upload_id,
             organization_id=org,
             purpose="knowledge_document",
-            filename="manual.md",
+            filename=name,
             content_type=content_type,
             s3_key=key,
             size_bytes=len(data),
@@ -197,7 +199,7 @@ async def add_document(
     doc = KnowledgeDocument(
         organization_id=org,
         file_upload_id=upload_id,
-        name="manual.md",
+        name=name,
         content_type=content_type,
         size_bytes=len(data),
     )
@@ -238,6 +240,129 @@ async def test_csv_rows_and_keyword_search(async_session, worker, s3) -> None:
     # Both rows are one piece, with the column names first.
     assert hits[0].piece.csv_row == 2
     assert hits[0].piece.text.startswith("Columns: Part | Name\nRow 2: NS-BAT-48V-100")
+
+
+async def test_keyword_search_reads_the_file_name_once_per_document(
+    async_session, worker, s3
+) -> None:
+    """Two warranties share their text; only their file names say the
+    series. The file a question's series names ranks first, and the name's
+    words stay out of the pieces' own words."""
+    org = uuid.uuid4()
+    body = b"# Terms\n\nThe warranty covers labour and parts for inverters.\n"
+    for name in ("Warranty inverter QRV-J.md", "Warranty inverter QRV-X.md"):
+        await add_document(async_session, s3, org, body, name=name)
+    await worker.tick()
+    hits = await search_pieces(
+        async_session, org, "how long is the warranty of the QRV-X inverter", None, 5
+    )
+    assert hits[0].piece.document_name == "Warranty inverter QRV-X.md"
+    docs = (
+        await async_session.execute(
+            select(KnowledgeDocument.name_terms).where(
+                KnowledgeDocument.organization_id == org
+            )
+        )
+    ).scalars()
+    assert all(t and "'qrv'" in t for t in docs)
+    for piece in await pieces_of(async_session, org):
+        assert "qrv" not in piece.terms
+
+
+async def test_a_new_worker_fills_name_words_an_old_one_left_out(
+    async_session, session_factory, worker, s3, fake
+) -> None:
+    """A file the earlier version's worker made ready after the migration
+    has no name words; the next worker start sets them."""
+    org = uuid.uuid4()
+    await add_document(
+        async_session, s3, org, b"# Terms\n\nTwo years.\n", name="Warranty QRV-X.md"
+    )
+    await worker.tick()
+    await async_session.execute(
+        update(KnowledgeDocument)
+        .where(KnowledgeDocument.organization_id == org)
+        .values(name_terms=None)
+    )
+    await async_session.commit()
+
+    @asynccontextmanager
+    async def scope():
+        async with session_factory() as session:
+            yield session
+
+    restarted = KnowledgeIngestWorker(
+        session_factory=scope, s3_factory=lambda: s3, embedder=lambda: fake
+    )
+    await restarted.tick()
+    async_session.expire_all()
+    stored = (
+        await async_session.execute(
+            select(KnowledgeDocument.name_terms).where(
+                KnowledgeDocument.organization_id == org
+            )
+        )
+    ).scalar_one()
+    assert stored and "'qrv'" in stored
+
+
+async def test_one_name_that_fails_never_stops_the_fill(
+    async_session, worker, s3, monkeypatch
+) -> None:
+    org = uuid.uuid4()
+    for name in ("Broken.md", "Warranty QRV-X.md"):
+        await add_document(
+            async_session, s3, org, b"# Terms\n\nTwo years.\n", name=name
+        )
+    await async_session.execute(
+        update(KnowledgeDocument)
+        .where(KnowledgeDocument.organization_id == org)
+        .values(name_terms=None)
+    )
+    await async_session.commit()
+    real = ingest_module.name_terms
+
+    def name_terms(name: str) -> list[str]:
+        if name == "Broken.md":
+            return [""]
+        return real(name)
+
+    monkeypatch.setattr(ingest_module, "name_terms", name_terms)
+    await worker._fill_name_terms()
+    async_session.expire_all()
+    stored = dict(
+        (
+            await async_session.execute(
+                select(KnowledgeDocument.name, KnowledgeDocument.name_terms).where(
+                    KnowledgeDocument.organization_id == org
+                )
+            )
+        ).all()
+    )
+    assert stored["Broken.md"] is None
+    assert "'qrv'" in stored["Warranty QRV-X.md"]
+
+
+@pytest.mark.parametrize(
+    "query", [search_module._KEYWORDS, search_module._HOLDING_KEYWORDS]
+)
+async def test_keyword_search_counts_each_word_once(async_session, query) -> None:
+    # Each word's piece count runs once for the whole query, never once per
+    # matched piece (that took seconds on a workspace of a few thousand).
+    plan = await async_session.execute(
+        text(f"EXPLAIN (FORMAT JSON) {query.text}"),
+        {
+            "org": uuid.uuid4(),
+            "terms": ["battery", "warranty"],
+            "term": "battery",
+            "min_pieces": 20,
+            "floor": 1.5,
+            "limit": 20,
+        },
+    )
+    shown = str(plan.scalar_one())
+    assert "CTE df" in shown
+    assert "name_df" not in query.text or "CTE name_df" in shown
 
 
 async def test_search_never_crosses_workspaces(async_session, worker, s3) -> None:
