@@ -4,6 +4,7 @@ and call costs."""
 import asyncio
 import logging
 import re
+from datetime import datetime
 from decimal import Decimal
 from typing import Any, Literal
 from uuid import UUID
@@ -669,6 +670,48 @@ async def place_number_order(
     except httpx.HTTPStatusError as exc:
         raise _order_rejection(exc) from None
     return order["id"]
+
+
+# A reservation only adds to a hold Hail keeps itself, and a person waits for
+# the answer: a slow one is given up.
+_RESERVE_TIMEOUT = 6.0
+
+
+def _reservation(body: dict) -> tuple[str, datetime]:
+    """The reservation's id and its end. ``ValueError`` when Telnyx did not
+    reserve the number."""
+    data = body["data"]
+    numbers = data.get("phone_numbers") or []
+    if len(numbers) != 1 or numbers[0].get("status") != "success":
+        raise ValueError("Telnyx did not reserve the number")
+    return data["id"], datetime.fromisoformat(numbers[0]["expired_at"])
+
+
+async def reserve_number(e164: str) -> tuple[str, datetime]:
+    """Reserve one number for Hail's account (30 minutes). It stays in this
+    account's searches, and an order takes it as usual. Telnyx has no way to
+    end a reservation early.
+    https://developers.telnyx.com/docs/numbers/phone-numbers/number-reservations
+    """
+    return _reservation(
+        await TelnyxClient().request(
+            "POST",
+            "/number_reservations",
+            json={"phone_numbers": [{"phone_number": e164}]},
+            timeout=_RESERVE_TIMEOUT,
+        )
+    )
+
+
+async def extend_reservation(reservation_id: str) -> tuple[str, datetime]:
+    """Add 30 minutes to the end of a reservation."""
+    return _reservation(
+        await TelnyxClient().request(
+            "POST",
+            f"/number_reservations/{path_id(reservation_id)}/actions/extend",
+            timeout=_RESERVE_TIMEOUT,
+        )
+    )
 
 
 def _order_rejection(exc: httpx.HTTPStatusError) -> CarrierRequestError:

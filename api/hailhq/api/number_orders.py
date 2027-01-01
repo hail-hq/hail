@@ -43,6 +43,7 @@ from hailhq.core.models import (
     OnboardingSetup,
     PhoneNumber,
 )
+from hailhq.core.number_holds import drop_hold, held_by_others, lock_number
 from hailhq.core.number_offers import CarrierOffer, discover_offers
 from hailhq.core.plans import (
     OVER_PLAN_REF_SUFFIX,
@@ -992,6 +993,7 @@ async def acquire_offer(
     # No transaction is open here, and this runs before the buyer's org lock.
     await _free_unchecked_claim(db, org, quote_id, lk)
     await org_lock(db, org)
+    await lock_number(db, offer.e164)
     row = await load_quote(db, org, quote_id)
     if row.number_id:
         # A concurrent request consumed this quote while we were checking.
@@ -1017,6 +1019,11 @@ async def acquire_offer(
     ).first()
     if existing:
         raise HTTPException(status_code=409, detail=NUMBER_TAKEN_DETAIL)
+    if await held_by_others(db, org, [offer.e164]):
+        # Only for a few minutes: the same request can work after that, and a
+        # pending purchase does not skip the number.
+        raise RetryableError(NUMBER_TAKEN_DETAIL, status_code=409)
+    await drop_hold(db, org, offer.e164)
     if approval is not None:
         # The verification's hold goes back in the same commit as the
         # order's own hold below: the order now holds the money. If the

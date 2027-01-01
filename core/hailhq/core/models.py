@@ -3517,6 +3517,41 @@ class NumberOffer(Base):
     )
 
 
+class NumberHold(Base):
+    """The number a workspace keeps in its cart, one row per workspace
+    (hailhq.core.number_holds). Until ``expires_at`` no other workspace is
+    offered it or can buy it. The row stays after that, so the page can say
+    the number went back on sale. ``reservation_id``: the carrier's own
+    reservation, which keeps the number until ``reserved_until`` also from
+    buyers outside Hail. ``organization_id`` carries no FK: organizations
+    live in the website DB. No unique index on ``e164``: an ended hold keeps
+    its row while another workspace holds the number. Writers take the
+    number's lock instead."""
+
+    __tablename__ = "number_holds"
+    __table_args__ = (
+        Index("ix_number_holds_e164", "e164"),
+        CheckConstraint(
+            "(reservation_id IS NULL) = (reserved_until IS NULL)",
+            name="number_holds_reservation_check",
+        ),
+    )
+
+    organization_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), primary_key=True
+    )
+    e164: Mapped[str] = mapped_column(Text, nullable=False)
+    country_code: Mapped[str] = mapped_column(Text, nullable=False)
+    number_type: Mapped[str] = mapped_column(Text, nullable=False)
+    provider: Mapped[str] = mapped_column(Text, nullable=False)
+    expires_at: Mapped[datetime] = mapped_column(TS, nullable=False)
+    reservation_id: Mapped[str | None] = mapped_column(Text, nullable=True)
+    reserved_until: Mapped[datetime | None] = mapped_column(TS, nullable=True)
+    created_at: Mapped[datetime] = mapped_column(
+        TS, server_default=text("now()"), nullable=False
+    )
+
+
 class OnboardingSetup(Base):
     """A workspace's onboarding setup, one row per workspace. ``choices`` is
     the website's own record of what was picked; Hail never reads it.

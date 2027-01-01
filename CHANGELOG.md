@@ -4,6 +4,10 @@ All notable changes to Hail are documented here. The format is based on [Keep a 
 
 ## [Unreleased]
 
+### Added
+
+- Keep a phone number on hold for a few minutes while you decide: no other workspace can take it until then (`PUT /v1/numbers/hold`).
+
 ## [0.81.0] (2027-01-02)
 
 Your agent switches language when the person asks for it, and a person trying it from the browser gets their next setup steps sent to them.

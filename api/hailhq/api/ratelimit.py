@@ -217,19 +217,20 @@ _ROUTE_LIMIT_DETAIL = (
 def enforce_route_limit(
     request: Request,
     name: str,
-    per_minute: int,
+    amount: int,
     *,
     key: str | None = None,
+    per: str = "minute",
     detail: str = _ROUTE_LIMIT_DETAIL,
 ) -> None:
     """Stricter limit for one expensive route, on top of the general one.
 
     Same in-memory storage as the middleware. The bucket is per caller (the
     middleware's key) unless ``key`` names a wider one, such as the
-    workspace, so a workspace's many keys share it. Raises 429 with
-    ``detail``.
+    workspace, so a workspace's many keys share it. ``per``: the window,
+    ``minute`` or ``hour``. Raises 429 with ``detail``.
     """
-    item: RateLimitItem = parse(f"{per_minute}/minute")
+    item: RateLimitItem = parse(f"{amount}/{per}")
     storage_key = item.key_for(name, key or _rate_limit_key(request))
     count = limiter.limiter.storage.incr(storage_key, item.get_expiry())
     if count > item.amount:

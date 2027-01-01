@@ -6251,6 +6251,47 @@ class PendingPurchaseList(BaseModel):
     )
 
 
+class NumberHoldRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    quote_id: UUID = Field(
+        description="The quote of the number to hold, from POST /numbers/quotes."
+    )
+
+
+class NumberHoldExtend(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    e164: str = Field(
+        pattern=r"^\+[1-9][0-9]{1,14}$",
+        description="The number you have on hold, E.164 format.",
+    )
+
+
+class NumberHoldResponse(BaseModel):
+    """A number kept for your workspace for a few minutes."""
+
+    e164: str = Field(description="The number, E.164 format.")
+    country_code: str = Field(description="ISO 3166-1 alpha-2 country of the number.")
+    number_type: str = Field(
+        description="The number type: local, mobile, toll_free or national."
+    )
+    expires_at: datetime = Field(
+        description="When the hold ends, or ended. The number is then on sale again."
+    )
+    seconds_left: int = Field(
+        description="Seconds until `expires_at` by the server's clock, 0 once it ended. Count down from this, so a wrong clock on the buyer's device changes nothing."
+    )
+    active: bool = Field(description="The number is on hold for you now.")
+    exclusive: bool = Field(
+        description="The carrier keeps the number too, so nobody can buy it anywhere. False: only Hail keeps it from its other workspaces."
+    )
+
+
+class NumberHoldState(BaseModel):
+    hold: NumberHoldResponse | None = Field(
+        description="The hold, or null when you have held no number."
+    )
+
+
 # Days a call recording is kept; the same choices as the console.
 RecordingRetentionDays = Literal[7, 30, 365]
 

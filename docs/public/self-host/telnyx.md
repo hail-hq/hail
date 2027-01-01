@@ -9,6 +9,10 @@ prices and verification requirements from each and ranks the offers; `POST
 /numbers` buys one by `quote_id`. Calls from a Telnyx number go out through
 the Telnyx trunk, SMS through Telnyx messaging.
 
+`PUT /numbers/hold` keeps a quoted number for a workspace for a few minutes.
+Hail then also reserves it at Telnyx with the
+[number reservations API](https://developers.telnyx.com/docs/numbers/phone-numbers/number-reservations).
+
 ```bash
 # 1. Live offers for this organization (Twilio + Telnyx)
 curl -X POST "$HAIL_API_URL/v1/numbers/quotes" -H "Authorization: Bearer $HAIL_API_KEY" \

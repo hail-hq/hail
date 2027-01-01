@@ -5329,6 +5329,48 @@ type NumberAcquireRequestNumberType string
 // NumberAcquireRequestSubjectType Buy with an approved verification of this kind only: 'person' (you) or 'business' (your company). With `verification_id` it must match that verification. Ignored when the number needs no verification.
 type NumberAcquireRequestSubjectType string
 
+// NumberHoldExtend defines model for NumberHoldExtend.
+type NumberHoldExtend struct {
+	// E164 The number you have on hold, E.164 format.
+	E164 string `json:"e164"`
+}
+
+// NumberHoldRequest defines model for NumberHoldRequest.
+type NumberHoldRequest struct {
+	// QuoteId The quote of the number to hold, from POST /numbers/quotes.
+	QuoteId openapi_types.UUID `json:"quote_id"`
+}
+
+// NumberHoldResponse A number kept for your workspace for a few minutes.
+type NumberHoldResponse struct {
+	// Active The number is on hold for you now.
+	Active bool `json:"active"`
+
+	// CountryCode ISO 3166-1 alpha-2 country of the number.
+	CountryCode string `json:"country_code"`
+
+	// E164 The number, E.164 format.
+	E164 string `json:"e164"`
+
+	// Exclusive The carrier keeps the number too, so nobody can buy it anywhere. False: only Hail keeps it from its other workspaces.
+	Exclusive bool `json:"exclusive"`
+
+	// ExpiresAt When the hold ends, or ended. The number is then on sale again.
+	ExpiresAt time.Time `json:"expires_at"`
+
+	// NumberType The number type: local, mobile, toll_free or national.
+	NumberType string `json:"number_type"`
+
+	// SecondsLeft Seconds until `expires_at` by the server's clock, 0 once it ended. Count down from this, so a wrong clock on the buyer's device changes nothing.
+	SecondsLeft int `json:"seconds_left"`
+}
+
+// NumberHoldState defines model for NumberHoldState.
+type NumberHoldState struct {
+	// Hold The hold, or null when you have held no number.
+	Hold *NumberHoldResponse `json:"hold"`
+}
+
 // NumberOptionsResponse defines model for NumberOptionsResponse.
 type NumberOptionsResponse struct {
 	// CountryCode ISO alpha-2 country code.
@@ -7464,6 +7506,26 @@ type AcquireNumberV1NumbersPostParams struct {
 	IdempotencyKey *string `json:"Idempotency-Key,omitempty"`
 }
 
+// ReleaseNumberHoldV1NumbersHoldDeleteParams defines parameters for ReleaseNumberHoldV1NumbersHoldDelete.
+type ReleaseNumberHoldV1NumbersHoldDeleteParams struct {
+	Authorization *string `json:"authorization,omitempty"`
+}
+
+// GetNumberHoldV1NumbersHoldGetParams defines parameters for GetNumberHoldV1NumbersHoldGet.
+type GetNumberHoldV1NumbersHoldGetParams struct {
+	Authorization *string `json:"authorization,omitempty"`
+}
+
+// PutNumberHoldV1NumbersHoldPutParams defines parameters for PutNumberHoldV1NumbersHoldPut.
+type PutNumberHoldV1NumbersHoldPutParams struct {
+	Authorization *string `json:"authorization,omitempty"`
+}
+
+// ExtendNumberHoldV1NumbersHoldExtendPostParams defines parameters for ExtendNumberHoldV1NumbersHoldExtendPost.
+type ExtendNumberHoldV1NumbersHoldExtendPostParams struct {
+	Authorization *string `json:"authorization,omitempty"`
+}
+
 // GetNumberOptionsV1NumbersOptionsGetParams defines parameters for GetNumberOptionsV1NumbersOptionsGet.
 type GetNumberOptionsV1NumbersOptionsGetParams struct {
 	// CountryCode ISO alpha-2 country code, such as CH.
@@ -7985,6 +8047,12 @@ type PutMemberPhoneV1MembersUserIdPhonePutJSONRequestBody = MemberPhonePut
 
 // AcquireNumberV1NumbersPostJSONRequestBody defines body for AcquireNumberV1NumbersPost for application/json ContentType.
 type AcquireNumberV1NumbersPostJSONRequestBody = NumberAcquireRequest
+
+// PutNumberHoldV1NumbersHoldPutJSONRequestBody defines body for PutNumberHoldV1NumbersHoldPut for application/json ContentType.
+type PutNumberHoldV1NumbersHoldPutJSONRequestBody = NumberHoldRequest
+
+// ExtendNumberHoldV1NumbersHoldExtendPostJSONRequestBody defines body for ExtendNumberHoldV1NumbersHoldExtendPost for application/json ContentType.
+type ExtendNumberHoldV1NumbersHoldExtendPostJSONRequestBody = NumberHoldExtend
 
 // CreatePendingPurchaseV1NumbersPendingPurchasesPostJSONRequestBody defines body for CreatePendingPurchaseV1NumbersPendingPurchasesPost for application/json ContentType.
 type CreatePendingPurchaseV1NumbersPendingPurchasesPostJSONRequestBody = PendingPurchaseCreate
@@ -8681,6 +8749,22 @@ type ClientInterface interface {
 	AcquireNumberV1NumbersPostWithBody(ctx context.Context, params *AcquireNumberV1NumbersPostParams, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error)
 
 	AcquireNumberV1NumbersPost(ctx context.Context, params *AcquireNumberV1NumbersPostParams, body AcquireNumberV1NumbersPostJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error)
+
+	// ReleaseNumberHoldV1NumbersHoldDelete request
+	ReleaseNumberHoldV1NumbersHoldDelete(ctx context.Context, params *ReleaseNumberHoldV1NumbersHoldDeleteParams, reqEditors ...RequestEditorFn) (*http.Response, error)
+
+	// GetNumberHoldV1NumbersHoldGet request
+	GetNumberHoldV1NumbersHoldGet(ctx context.Context, params *GetNumberHoldV1NumbersHoldGetParams, reqEditors ...RequestEditorFn) (*http.Response, error)
+
+	// PutNumberHoldV1NumbersHoldPutWithBody request with any body
+	PutNumberHoldV1NumbersHoldPutWithBody(ctx context.Context, params *PutNumberHoldV1NumbersHoldPutParams, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error)
+
+	PutNumberHoldV1NumbersHoldPut(ctx context.Context, params *PutNumberHoldV1NumbersHoldPutParams, body PutNumberHoldV1NumbersHoldPutJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error)
+
+	// ExtendNumberHoldV1NumbersHoldExtendPostWithBody request with any body
+	ExtendNumberHoldV1NumbersHoldExtendPostWithBody(ctx context.Context, params *ExtendNumberHoldV1NumbersHoldExtendPostParams, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error)
+
+	ExtendNumberHoldV1NumbersHoldExtendPost(ctx context.Context, params *ExtendNumberHoldV1NumbersHoldExtendPostParams, body ExtendNumberHoldV1NumbersHoldExtendPostJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error)
 
 	// GetNumberOptionsV1NumbersOptionsGet request
 	GetNumberOptionsV1NumbersOptionsGet(ctx context.Context, params *GetNumberOptionsV1NumbersOptionsGetParams, reqEditors ...RequestEditorFn) (*http.Response, error)
@@ -10029,6 +10113,78 @@ func (c *Client) AcquireNumberV1NumbersPostWithBody(ctx context.Context, params 
 
 func (c *Client) AcquireNumberV1NumbersPost(ctx context.Context, params *AcquireNumberV1NumbersPostParams, body AcquireNumberV1NumbersPostJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error) {
 	req, err := NewAcquireNumberV1NumbersPostRequest(c.Server, params, body)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
+func (c *Client) ReleaseNumberHoldV1NumbersHoldDelete(ctx context.Context, params *ReleaseNumberHoldV1NumbersHoldDeleteParams, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewReleaseNumberHoldV1NumbersHoldDeleteRequest(c.Server, params)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
+func (c *Client) GetNumberHoldV1NumbersHoldGet(ctx context.Context, params *GetNumberHoldV1NumbersHoldGetParams, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewGetNumberHoldV1NumbersHoldGetRequest(c.Server, params)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
+func (c *Client) PutNumberHoldV1NumbersHoldPutWithBody(ctx context.Context, params *PutNumberHoldV1NumbersHoldPutParams, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewPutNumberHoldV1NumbersHoldPutRequestWithBody(c.Server, params, contentType, body)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
+func (c *Client) PutNumberHoldV1NumbersHoldPut(ctx context.Context, params *PutNumberHoldV1NumbersHoldPutParams, body PutNumberHoldV1NumbersHoldPutJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewPutNumberHoldV1NumbersHoldPutRequest(c.Server, params, body)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
+func (c *Client) ExtendNumberHoldV1NumbersHoldExtendPostWithBody(ctx context.Context, params *ExtendNumberHoldV1NumbersHoldExtendPostParams, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewExtendNumberHoldV1NumbersHoldExtendPostRequestWithBody(c.Server, params, contentType, body)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
+func (c *Client) ExtendNumberHoldV1NumbersHoldExtendPost(ctx context.Context, params *ExtendNumberHoldV1NumbersHoldExtendPostParams, body ExtendNumberHoldV1NumbersHoldExtendPostJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewExtendNumberHoldV1NumbersHoldExtendPostRequest(c.Server, params, body)
 	if err != nil {
 		return nil, err
 	}
@@ -15346,6 +15502,200 @@ func NewAcquireNumberV1NumbersPostRequestWithBody(server string, params *Acquire
 	return req, nil
 }
 
+// NewReleaseNumberHoldV1NumbersHoldDeleteRequest generates requests for ReleaseNumberHoldV1NumbersHoldDelete
+func NewReleaseNumberHoldV1NumbersHoldDeleteRequest(server string, params *ReleaseNumberHoldV1NumbersHoldDeleteParams) (*http.Request, error) {
+	var err error
+
+	serverURL, err := url.Parse(server)
+	if err != nil {
+		return nil, err
+	}
+
+	operationPath := fmt.Sprintf("/v1/numbers/hold")
+	if operationPath[0] == '/' {
+		operationPath = "." + operationPath
+	}
+
+	queryURL, err := serverURL.Parse(operationPath)
+	if err != nil {
+		return nil, err
+	}
+
+	req, err := http.NewRequest("DELETE", queryURL.String(), nil)
+	if err != nil {
+		return nil, err
+	}
+
+	if params != nil {
+
+		if params.Authorization != nil {
+			var headerParam0 string
+
+			headerParam0, err = runtime.StyleParamWithOptions("simple", false, "authorization", *params.Authorization, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return nil, err
+			}
+
+			req.Header.Set("authorization", headerParam0)
+		}
+
+	}
+
+	return req, nil
+}
+
+// NewGetNumberHoldV1NumbersHoldGetRequest generates requests for GetNumberHoldV1NumbersHoldGet
+func NewGetNumberHoldV1NumbersHoldGetRequest(server string, params *GetNumberHoldV1NumbersHoldGetParams) (*http.Request, error) {
+	var err error
+
+	serverURL, err := url.Parse(server)
+	if err != nil {
+		return nil, err
+	}
+
+	operationPath := fmt.Sprintf("/v1/numbers/hold")
+	if operationPath[0] == '/' {
+		operationPath = "." + operationPath
+	}
+
+	queryURL, err := serverURL.Parse(operationPath)
+	if err != nil {
+		return nil, err
+	}
+
+	req, err := http.NewRequest("GET", queryURL.String(), nil)
+	if err != nil {
+		return nil, err
+	}
+
+	if params != nil {
+
+		if params.Authorization != nil {
+			var headerParam0 string
+
+			headerParam0, err = runtime.StyleParamWithOptions("simple", false, "authorization", *params.Authorization, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return nil, err
+			}
+
+			req.Header.Set("authorization", headerParam0)
+		}
+
+	}
+
+	return req, nil
+}
+
+// NewPutNumberHoldV1NumbersHoldPutRequest calls the generic PutNumberHoldV1NumbersHoldPut builder with application/json body
+func NewPutNumberHoldV1NumbersHoldPutRequest(server string, params *PutNumberHoldV1NumbersHoldPutParams, body PutNumberHoldV1NumbersHoldPutJSONRequestBody) (*http.Request, error) {
+	var bodyReader io.Reader
+	buf, err := json.Marshal(body)
+	if err != nil {
+		return nil, err
+	}
+	bodyReader = bytes.NewReader(buf)
+	return NewPutNumberHoldV1NumbersHoldPutRequestWithBody(server, params, "application/json", bodyReader)
+}
+
+// NewPutNumberHoldV1NumbersHoldPutRequestWithBody generates requests for PutNumberHoldV1NumbersHoldPut with any type of body
+func NewPutNumberHoldV1NumbersHoldPutRequestWithBody(server string, params *PutNumberHoldV1NumbersHoldPutParams, contentType string, body io.Reader) (*http.Request, error) {
+	var err error
+
+	serverURL, err := url.Parse(server)
+	if err != nil {
+		return nil, err
+	}
+
+	operationPath := fmt.Sprintf("/v1/numbers/hold")
+	if operationPath[0] == '/' {
+		operationPath = "." + operationPath
+	}
+
+	queryURL, err := serverURL.Parse(operationPath)
+	if err != nil {
+		return nil, err
+	}
+
+	req, err := http.NewRequest("PUT", queryURL.String(), body)
+	if err != nil {
+		return nil, err
+	}
+
+	req.Header.Add("Content-Type", contentType)
+
+	if params != nil {
+
+		if params.Authorization != nil {
+			var headerParam0 string
+
+			headerParam0, err = runtime.StyleParamWithOptions("simple", false, "authorization", *params.Authorization, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return nil, err
+			}
+
+			req.Header.Set("authorization", headerParam0)
+		}
+
+	}
+
+	return req, nil
+}
+
+// NewExtendNumberHoldV1NumbersHoldExtendPostRequest calls the generic ExtendNumberHoldV1NumbersHoldExtendPost builder with application/json body
+func NewExtendNumberHoldV1NumbersHoldExtendPostRequest(server string, params *ExtendNumberHoldV1NumbersHoldExtendPostParams, body ExtendNumberHoldV1NumbersHoldExtendPostJSONRequestBody) (*http.Request, error) {
+	var bodyReader io.Reader
+	buf, err := json.Marshal(body)
+	if err != nil {
+		return nil, err
+	}
+	bodyReader = bytes.NewReader(buf)
+	return NewExtendNumberHoldV1NumbersHoldExtendPostRequestWithBody(server, params, "application/json", bodyReader)
+}
+
+// NewExtendNumberHoldV1NumbersHoldExtendPostRequestWithBody generates requests for ExtendNumberHoldV1NumbersHoldExtendPost with any type of body
+func NewExtendNumberHoldV1NumbersHoldExtendPostRequestWithBody(server string, params *ExtendNumberHoldV1NumbersHoldExtendPostParams, contentType string, body io.Reader) (*http.Request, error) {
+	var err error
+
+	serverURL, err := url.Parse(server)
+	if err != nil {
+		return nil, err
+	}
+
+	operationPath := fmt.Sprintf("/v1/numbers/hold/extend")
+	if operationPath[0] == '/' {
+		operationPath = "." + operationPath
+	}
+
+	queryURL, err := serverURL.Parse(operationPath)
+	if err != nil {
+		return nil, err
+	}
+
+	req, err := http.NewRequest("POST", queryURL.String(), body)
+	if err != nil {
+		return nil, err
+	}
+
+	req.Header.Add("Content-Type", contentType)
+
+	if params != nil {
+
+		if params.Authorization != nil {
+			var headerParam0 string
+
+			headerParam0, err = runtime.StyleParamWithOptions("simple", false, "authorization", *params.Authorization, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return nil, err
+			}
+
+			req.Header.Set("authorization", headerParam0)
+		}
+
+	}
+
+	return req, nil
+}
+
 // NewGetNumberOptionsV1NumbersOptionsGetRequest generates requests for GetNumberOptionsV1NumbersOptionsGet
 func NewGetNumberOptionsV1NumbersOptionsGetRequest(server string, params *GetNumberOptionsV1NumbersOptionsGetParams) (*http.Request, error) {
 	var err error
@@ -20098,6 +20448,22 @@ type ClientWithResponsesInterface interface {
 
 	AcquireNumberV1NumbersPostWithResponse(ctx context.Context, params *AcquireNumberV1NumbersPostParams, body AcquireNumberV1NumbersPostJSONRequestBody, reqEditors ...RequestEditorFn) (*AcquireNumberV1NumbersPostResponse, error)
 
+	// ReleaseNumberHoldV1NumbersHoldDeleteWithResponse request
+	ReleaseNumberHoldV1NumbersHoldDeleteWithResponse(ctx context.Context, params *ReleaseNumberHoldV1NumbersHoldDeleteParams, reqEditors ...RequestEditorFn) (*ReleaseNumberHoldV1NumbersHoldDeleteResponse, error)
+
+	// GetNumberHoldV1NumbersHoldGetWithResponse request
+	GetNumberHoldV1NumbersHoldGetWithResponse(ctx context.Context, params *GetNumberHoldV1NumbersHoldGetParams, reqEditors ...RequestEditorFn) (*GetNumberHoldV1NumbersHoldGetResponse, error)
+
+	// PutNumberHoldV1NumbersHoldPutWithBodyWithResponse request with any body
+	PutNumberHoldV1NumbersHoldPutWithBodyWithResponse(ctx context.Context, params *PutNumberHoldV1NumbersHoldPutParams, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*PutNumberHoldV1NumbersHoldPutResponse, error)
+
+	PutNumberHoldV1NumbersHoldPutWithResponse(ctx context.Context, params *PutNumberHoldV1NumbersHoldPutParams, body PutNumberHoldV1NumbersHoldPutJSONRequestBody, reqEditors ...RequestEditorFn) (*PutNumberHoldV1NumbersHoldPutResponse, error)
+
+	// ExtendNumberHoldV1NumbersHoldExtendPostWithBodyWithResponse request with any body
+	ExtendNumberHoldV1NumbersHoldExtendPostWithBodyWithResponse(ctx context.Context, params *ExtendNumberHoldV1NumbersHoldExtendPostParams, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*ExtendNumberHoldV1NumbersHoldExtendPostResponse, error)
+
+	ExtendNumberHoldV1NumbersHoldExtendPostWithResponse(ctx context.Context, params *ExtendNumberHoldV1NumbersHoldExtendPostParams, body ExtendNumberHoldV1NumbersHoldExtendPostJSONRequestBody, reqEditors ...RequestEditorFn) (*ExtendNumberHoldV1NumbersHoldExtendPostResponse, error)
+
 	// GetNumberOptionsV1NumbersOptionsGetWithResponse request
 	GetNumberOptionsV1NumbersOptionsGetWithResponse(ctx context.Context, params *GetNumberOptionsV1NumbersOptionsGetParams, reqEditors ...RequestEditorFn) (*GetNumberOptionsV1NumbersOptionsGetResponse, error)
 
@@ -21927,6 +22293,96 @@ func (r AcquireNumberV1NumbersPostResponse) Status() string {
 
 // StatusCode returns HTTPResponse.StatusCode
 func (r AcquireNumberV1NumbersPostResponse) StatusCode() int {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.StatusCode
+	}
+	return 0
+}
+
+type ReleaseNumberHoldV1NumbersHoldDeleteResponse struct {
+	Body         []byte
+	HTTPResponse *http.Response
+	JSON422      *HTTPValidationError
+}
+
+// Status returns HTTPResponse.Status
+func (r ReleaseNumberHoldV1NumbersHoldDeleteResponse) Status() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Status
+	}
+	return http.StatusText(0)
+}
+
+// StatusCode returns HTTPResponse.StatusCode
+func (r ReleaseNumberHoldV1NumbersHoldDeleteResponse) StatusCode() int {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.StatusCode
+	}
+	return 0
+}
+
+type GetNumberHoldV1NumbersHoldGetResponse struct {
+	Body         []byte
+	HTTPResponse *http.Response
+	JSON200      *NumberHoldState
+	JSON422      *HTTPValidationError
+}
+
+// Status returns HTTPResponse.Status
+func (r GetNumberHoldV1NumbersHoldGetResponse) Status() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Status
+	}
+	return http.StatusText(0)
+}
+
+// StatusCode returns HTTPResponse.StatusCode
+func (r GetNumberHoldV1NumbersHoldGetResponse) StatusCode() int {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.StatusCode
+	}
+	return 0
+}
+
+type PutNumberHoldV1NumbersHoldPutResponse struct {
+	Body         []byte
+	HTTPResponse *http.Response
+	JSON200      *NumberHoldResponse
+}
+
+// Status returns HTTPResponse.Status
+func (r PutNumberHoldV1NumbersHoldPutResponse) Status() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Status
+	}
+	return http.StatusText(0)
+}
+
+// StatusCode returns HTTPResponse.StatusCode
+func (r PutNumberHoldV1NumbersHoldPutResponse) StatusCode() int {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.StatusCode
+	}
+	return 0
+}
+
+type ExtendNumberHoldV1NumbersHoldExtendPostResponse struct {
+	Body         []byte
+	HTTPResponse *http.Response
+	JSON200      *NumberHoldResponse
+	JSON422      *HTTPValidationError
+}
+
+// Status returns HTTPResponse.Status
+func (r ExtendNumberHoldV1NumbersHoldExtendPostResponse) Status() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Status
+	}
+	return http.StatusText(0)
+}
+
+// StatusCode returns HTTPResponse.StatusCode
+func (r ExtendNumberHoldV1NumbersHoldExtendPostResponse) StatusCode() int {
 	if r.HTTPResponse != nil {
 		return r.HTTPResponse.StatusCode
 	}
@@ -24476,6 +24932,58 @@ func (c *ClientWithResponses) AcquireNumberV1NumbersPostWithResponse(ctx context
 		return nil, err
 	}
 	return ParseAcquireNumberV1NumbersPostResponse(rsp)
+}
+
+// ReleaseNumberHoldV1NumbersHoldDeleteWithResponse request returning *ReleaseNumberHoldV1NumbersHoldDeleteResponse
+func (c *ClientWithResponses) ReleaseNumberHoldV1NumbersHoldDeleteWithResponse(ctx context.Context, params *ReleaseNumberHoldV1NumbersHoldDeleteParams, reqEditors ...RequestEditorFn) (*ReleaseNumberHoldV1NumbersHoldDeleteResponse, error) {
+	rsp, err := c.ReleaseNumberHoldV1NumbersHoldDelete(ctx, params, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParseReleaseNumberHoldV1NumbersHoldDeleteResponse(rsp)
+}
+
+// GetNumberHoldV1NumbersHoldGetWithResponse request returning *GetNumberHoldV1NumbersHoldGetResponse
+func (c *ClientWithResponses) GetNumberHoldV1NumbersHoldGetWithResponse(ctx context.Context, params *GetNumberHoldV1NumbersHoldGetParams, reqEditors ...RequestEditorFn) (*GetNumberHoldV1NumbersHoldGetResponse, error) {
+	rsp, err := c.GetNumberHoldV1NumbersHoldGet(ctx, params, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParseGetNumberHoldV1NumbersHoldGetResponse(rsp)
+}
+
+// PutNumberHoldV1NumbersHoldPutWithBodyWithResponse request with arbitrary body returning *PutNumberHoldV1NumbersHoldPutResponse
+func (c *ClientWithResponses) PutNumberHoldV1NumbersHoldPutWithBodyWithResponse(ctx context.Context, params *PutNumberHoldV1NumbersHoldPutParams, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*PutNumberHoldV1NumbersHoldPutResponse, error) {
+	rsp, err := c.PutNumberHoldV1NumbersHoldPutWithBody(ctx, params, contentType, body, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParsePutNumberHoldV1NumbersHoldPutResponse(rsp)
+}
+
+func (c *ClientWithResponses) PutNumberHoldV1NumbersHoldPutWithResponse(ctx context.Context, params *PutNumberHoldV1NumbersHoldPutParams, body PutNumberHoldV1NumbersHoldPutJSONRequestBody, reqEditors ...RequestEditorFn) (*PutNumberHoldV1NumbersHoldPutResponse, error) {
+	rsp, err := c.PutNumberHoldV1NumbersHoldPut(ctx, params, body, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParsePutNumberHoldV1NumbersHoldPutResponse(rsp)
+}
+
+// ExtendNumberHoldV1NumbersHoldExtendPostWithBodyWithResponse request with arbitrary body returning *ExtendNumberHoldV1NumbersHoldExtendPostResponse
+func (c *ClientWithResponses) ExtendNumberHoldV1NumbersHoldExtendPostWithBodyWithResponse(ctx context.Context, params *ExtendNumberHoldV1NumbersHoldExtendPostParams, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*ExtendNumberHoldV1NumbersHoldExtendPostResponse, error) {
+	rsp, err := c.ExtendNumberHoldV1NumbersHoldExtendPostWithBody(ctx, params, contentType, body, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParseExtendNumberHoldV1NumbersHoldExtendPostResponse(rsp)
+}
+
+func (c *ClientWithResponses) ExtendNumberHoldV1NumbersHoldExtendPostWithResponse(ctx context.Context, params *ExtendNumberHoldV1NumbersHoldExtendPostParams, body ExtendNumberHoldV1NumbersHoldExtendPostJSONRequestBody, reqEditors ...RequestEditorFn) (*ExtendNumberHoldV1NumbersHoldExtendPostResponse, error) {
+	rsp, err := c.ExtendNumberHoldV1NumbersHoldExtendPost(ctx, params, body, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParseExtendNumberHoldV1NumbersHoldExtendPostResponse(rsp)
 }
 
 // GetNumberOptionsV1NumbersOptionsGetWithResponse request returning *GetNumberOptionsV1NumbersOptionsGetResponse
@@ -27508,6 +28016,124 @@ func ParseAcquireNumberV1NumbersPostResponse(rsp *http.Response) (*AcquireNumber
 			return nil, err
 		}
 		response.JSON201 = &dest
+
+	}
+
+	return response, nil
+}
+
+// ParseReleaseNumberHoldV1NumbersHoldDeleteResponse parses an HTTP response from a ReleaseNumberHoldV1NumbersHoldDeleteWithResponse call
+func ParseReleaseNumberHoldV1NumbersHoldDeleteResponse(rsp *http.Response) (*ReleaseNumberHoldV1NumbersHoldDeleteResponse, error) {
+	bodyBytes, err := io.ReadAll(rsp.Body)
+	defer func() { _ = rsp.Body.Close() }()
+	if err != nil {
+		return nil, err
+	}
+
+	response := &ReleaseNumberHoldV1NumbersHoldDeleteResponse{
+		Body:         bodyBytes,
+		HTTPResponse: rsp,
+	}
+
+	switch {
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 422:
+		var dest HTTPValidationError
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON422 = &dest
+
+	}
+
+	return response, nil
+}
+
+// ParseGetNumberHoldV1NumbersHoldGetResponse parses an HTTP response from a GetNumberHoldV1NumbersHoldGetWithResponse call
+func ParseGetNumberHoldV1NumbersHoldGetResponse(rsp *http.Response) (*GetNumberHoldV1NumbersHoldGetResponse, error) {
+	bodyBytes, err := io.ReadAll(rsp.Body)
+	defer func() { _ = rsp.Body.Close() }()
+	if err != nil {
+		return nil, err
+	}
+
+	response := &GetNumberHoldV1NumbersHoldGetResponse{
+		Body:         bodyBytes,
+		HTTPResponse: rsp,
+	}
+
+	switch {
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 200:
+		var dest NumberHoldState
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON200 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 422:
+		var dest HTTPValidationError
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON422 = &dest
+
+	}
+
+	return response, nil
+}
+
+// ParsePutNumberHoldV1NumbersHoldPutResponse parses an HTTP response from a PutNumberHoldV1NumbersHoldPutWithResponse call
+func ParsePutNumberHoldV1NumbersHoldPutResponse(rsp *http.Response) (*PutNumberHoldV1NumbersHoldPutResponse, error) {
+	bodyBytes, err := io.ReadAll(rsp.Body)
+	defer func() { _ = rsp.Body.Close() }()
+	if err != nil {
+		return nil, err
+	}
+
+	response := &PutNumberHoldV1NumbersHoldPutResponse{
+		Body:         bodyBytes,
+		HTTPResponse: rsp,
+	}
+
+	switch {
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 200:
+		var dest NumberHoldResponse
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON200 = &dest
+
+	}
+
+	return response, nil
+}
+
+// ParseExtendNumberHoldV1NumbersHoldExtendPostResponse parses an HTTP response from a ExtendNumberHoldV1NumbersHoldExtendPostWithResponse call
+func ParseExtendNumberHoldV1NumbersHoldExtendPostResponse(rsp *http.Response) (*ExtendNumberHoldV1NumbersHoldExtendPostResponse, error) {
+	bodyBytes, err := io.ReadAll(rsp.Body)
+	defer func() { _ = rsp.Body.Close() }()
+	if err != nil {
+		return nil, err
+	}
+
+	response := &ExtendNumberHoldV1NumbersHoldExtendPostResponse{
+		Body:         bodyBytes,
+		HTTPResponse: rsp,
+	}
+
+	switch {
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 200:
+		var dest NumberHoldResponse
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON200 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 422:
+		var dest HTTPValidationError
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON422 = &dest
 
 	}
 

@@ -40,6 +40,7 @@ from hailhq.api.routes import forward_targets as forward_targets_routes
 from hailhq.api.routes import integrations as integrations_routes
 from hailhq.api.routes import knowledge as knowledge_routes
 from hailhq.api.routes import knowledge_uploads as knowledge_uploads_routes
+from hailhq.api.routes import number_holds as number_holds_routes
 from hailhq.api.routes import numbers as numbers_routes
 from hailhq.api.routes import oauth_callback as oauth_callback_routes
 from hailhq.api.routes import pending_purchases as pending_purchases_routes
@@ -597,8 +598,9 @@ _CUSTOMER_ROUTERS = [
     email_inboxes_routes.router,
     forward_targets_routes.router,
     # Before numbers_routes: GET /numbers/{number_id} would capture
-    # /numbers/pending-purchases.
+    # /numbers/pending-purchases and /numbers/hold.
     pending_purchases_routes.router,
+    number_holds_routes.router,
     numbers_routes.router,
     call_flows_routes.router,
     phone_checks_routes.router,

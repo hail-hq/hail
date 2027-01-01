@@ -3131,6 +3131,248 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/HTTPValidationError"
+  /v1/numbers/hold:
+    get:
+      tags:
+        - numbers
+      summary: Get Number Hold
+      description:
+        "The number your workspace has on hold, and how long it still has.
+
+
+        A hold that ended stays here with `active: false` until you hold another
+
+        number or buy this one: the number is back on sale."
+      operationId: get_number_hold_v1_numbers_hold_get
+      parameters:
+        - name: authorization
+          in: header
+          required: false
+          schema:
+            anyOf:
+              - type: string
+              - type: "null"
+            title: Authorization
+      responses:
+        "200":
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/NumberHoldState"
+        "429":
+          description:
+            Rate limited. This caller exceeded the general request-rate
+            ceiling. Retry after the Retry-After header (seconds).
+          headers:
+            Retry-After:
+              description: Seconds to wait before retrying.
+              schema:
+                type: integer
+            RateLimit-Limit:
+              description: The request ceiling for the current window.
+              schema:
+                type: integer
+            RateLimit-Remaining:
+              description: Requests remaining in the current window.
+              schema:
+                type: integer
+            RateLimit-Reset:
+              description: Seconds until the current window resets.
+              schema:
+                type: integer
+        "422":
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/HTTPValidationError"
+    put:
+      tags:
+        - numbers
+      summary: Put Number Hold
+      description:
+        "Keep a quoted number for your workspace for a few minutes before
+        you buy.
+
+
+        While it is on hold, no other workspace sees it in a search or can buy
+
+        it. With `exclusive: true` the carrier keeps it too, so nobody anywhere
+
+        can buy it. A workspace holds one number at a time: another one ends the
+
+        hold before it. Asking again for a number still on hold changes nothing,
+
+        so its time never starts over. Nothing is charged, and you can buy a
+
+        number without a hold: POST /numbers, as usual.
+
+
+        Only a number you can buy now can be held. One that needs a verification
+
+        first waits with POST /numbers/pending-purchases."
+      operationId: put_number_hold_v1_numbers_hold_put
+      parameters:
+        - name: authorization
+          in: header
+          required: false
+          schema:
+            anyOf:
+              - type: string
+              - type: "null"
+            title: Authorization
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/NumberHoldRequest"
+      responses:
+        "200":
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/NumberHoldResponse"
+        "429":
+          description:
+            Rate limited. This caller exceeded the general request-rate
+            ceiling. Retry after the Retry-After header (seconds).
+          headers:
+            Retry-After:
+              description: Seconds to wait before retrying.
+              schema:
+                type: integer
+            RateLimit-Limit:
+              description: The request ceiling for the current window.
+              schema:
+                type: integer
+            RateLimit-Remaining:
+              description: Requests remaining in the current window.
+              schema:
+                type: integer
+            RateLimit-Reset:
+              description: Seconds until the current window resets.
+              schema:
+                type: integer
+        "404":
+          description: The quote does not exist for this organization.
+        "409":
+          description: The quote expired, or the number is taken.
+        "422":
+          description: The number needs a verification first, or our team orders it.
+    delete:
+      tags:
+        - numbers
+      summary: Release Number Hold
+      description: "Give the number on hold back: it is on sale again at once.
+
+
+        With nothing on hold, this does nothing."
+      operationId: release_number_hold_v1_numbers_hold_delete
+      parameters:
+        - name: authorization
+          in: header
+          required: false
+          schema:
+            anyOf:
+              - type: string
+              - type: "null"
+            title: Authorization
+      responses:
+        "204":
+          description: Successful Response
+        "429":
+          description:
+            Rate limited. This caller exceeded the general request-rate
+            ceiling. Retry after the Retry-After header (seconds).
+          headers:
+            Retry-After:
+              description: Seconds to wait before retrying.
+              schema:
+                type: integer
+            RateLimit-Limit:
+              description: The request ceiling for the current window.
+              schema:
+                type: integer
+            RateLimit-Remaining:
+              description: Requests remaining in the current window.
+              schema:
+                type: integer
+            RateLimit-Reset:
+              description: Seconds until the current window resets.
+              schema:
+                type: integer
+        "422":
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/HTTPValidationError"
+  /v1/numbers/hold/extend:
+    post:
+      tags:
+        - numbers
+      summary: Extend Number Hold
+      description: "Keep the number on hold while a payment page is open.
+
+
+        Call it right before you send the buyer to pay. It makes the hold last
+
+        long enough for a checkout, and never shortens it."
+      operationId: extend_number_hold_v1_numbers_hold_extend_post
+      parameters:
+        - name: authorization
+          in: header
+          required: false
+          schema:
+            anyOf:
+              - type: string
+              - type: "null"
+            title: Authorization
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/NumberHoldExtend"
+      responses:
+        "200":
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/NumberHoldResponse"
+        "429":
+          description:
+            Rate limited. This caller exceeded the general request-rate
+            ceiling. Retry after the Retry-After header (seconds).
+          headers:
+            Retry-After:
+              description: Seconds to wait before retrying.
+              schema:
+                type: integer
+            RateLimit-Limit:
+              description: The request ceiling for the current window.
+              schema:
+                type: integer
+            RateLimit-Remaining:
+              description: Requests remaining in the current window.
+              schema:
+                type: integer
+            RateLimit-Reset:
+              description: Seconds until the current window resets.
+              schema:
+                type: integer
+        "409":
+          description: You do not hold this number now.
+        "422":
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/HTTPValidationError"
   /v1/numbers:
     post:
       tags:
@@ -15750,6 +15992,88 @@ components:
         - quote_id
         - country_code
       title: NumberAcquireRequest
+    NumberHoldExtend:
+      properties:
+        e164:
+          type: string
+          pattern: ^\+[1-9][0-9]{1,14}$
+          title: E164
+          description: The number you have on hold, E.164 format.
+      additionalProperties: false
+      type: object
+      required:
+        - e164
+      title: NumberHoldExtend
+    NumberHoldRequest:
+      properties:
+        quote_id:
+          type: string
+          format: uuid
+          title: Quote Id
+          description: The quote of the number to hold, from POST /numbers/quotes.
+      additionalProperties: false
+      type: object
+      required:
+        - quote_id
+      title: NumberHoldRequest
+    NumberHoldResponse:
+      properties:
+        e164:
+          type: string
+          title: E164
+          description: The number, E.164 format.
+        country_code:
+          type: string
+          title: Country Code
+          description: ISO 3166-1 alpha-2 country of the number.
+        number_type:
+          type: string
+          title: Number Type
+          description: "The number type: local, mobile, toll_free or national."
+        expires_at:
+          type: string
+          format: date-time
+          title: Expires At
+          description: When the hold ends, or ended. The number is then on sale again.
+        seconds_left:
+          type: integer
+          title: Seconds Left
+          description:
+            Seconds until `expires_at` by the server's clock, 0 once it
+            ended. Count down from this, so a wrong clock on the buyer's device changes
+            nothing.
+        active:
+          type: boolean
+          title: Active
+          description: The number is on hold for you now.
+        exclusive:
+          type: boolean
+          title: Exclusive
+          description:
+            "The carrier keeps the number too, so nobody can buy it anywhere.
+            False: only Hail keeps it from its other workspaces."
+      type: object
+      required:
+        - e164
+        - country_code
+        - number_type
+        - expires_at
+        - seconds_left
+        - active
+        - exclusive
+      title: NumberHoldResponse
+      description: A number kept for your workspace for a few minutes.
+    NumberHoldState:
+      properties:
+        hold:
+          anyOf:
+            - $ref: "#/components/schemas/NumberHoldResponse"
+            - type: "null"
+          description: The hold, or null when you have held no number.
+      type: object
+      required:
+        - hold
+      title: NumberHoldState
     NumberOptionsResponse:
       properties:
         country_code:

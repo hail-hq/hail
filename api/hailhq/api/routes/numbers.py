@@ -83,6 +83,7 @@ from hailhq.core.carrier_routing import CARRIERS, carrier
 from hailhq.core.db import get_session, org_lock
 from hailhq.core.livekit import LiveKitClient
 from hailhq.core.models import Agent, CarrierVerification, NumberOffer, PhoneNumber
+from hailhq.core.number_holds import held_by_others
 from hailhq.core.number_offers import (
     PROVIDERS,
     by_request_offers,
@@ -1213,6 +1214,11 @@ async def quote_numbers(
     offers = rank_offers(
         [offer for batch, _ in batches for offer in batch] + by_request
     )
+    # A number another workspace has on hold is not for sale now.
+    held = await held_by_others(
+        db, principal.organization_id, {o.e164 for o in offers if o.e164}
+    )
+    offers = [o for o in offers if o.e164 not in held]
     unavailable = sorted({p for _, failures in batches for p in failures})
     if unavailable:
         logger.warning(
