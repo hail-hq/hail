@@ -391,8 +391,12 @@ async def _live_offer(
             providers=[offer.provider],
             approvals=approvals,
             # More than a carrier's usual few: the first ones may be dearer,
-            # refused before, or picked by another purchase.
-            count=None if search.get("e164") else SEARCH_OFFERS_PER_CARRIER,
+            # refused before, picked by another purchase, or on hold.
+            count=(
+                None
+                if search.get("e164")
+                else min(SEARCH_OFFERS_PER_CARRIER + len(taken), 50)
+            ),
             **search,
         )
         if offer.provider in unavailable:

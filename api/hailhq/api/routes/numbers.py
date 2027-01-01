@@ -84,7 +84,7 @@ from hailhq.core.carrier_routing import CARRIERS, carrier
 from hailhq.core.db import get_session, org_lock
 from hailhq.core.livekit import LiveKitClient
 from hailhq.core.models import Agent, CarrierVerification, NumberOffer, PhoneNumber
-from hailhq.core.number_holds import held_by_others
+from hailhq.core.number_holds import count_held, held_by_others
 from hailhq.core.number_offers import (
     PROVIDERS,
     by_request_offers,
@@ -1180,6 +1180,12 @@ async def quote_numbers(
             .order_by(NumberOffer.expires_at.desc())
             .limit(1)
         )
+    # Held numbers are left out below: ask for that many more, so they never
+    # fill a carrier's whole answer. At most 50, so one search stays small.
+    held_now = await count_held(db, principal.organization_id, body.country_code, kinds)
+    wider = min(SEARCH_OFFERS_PER_CARRIER + held_now, 50)
+    if count is not None:
+        count = wider
     # Carrier discovery takes seconds. End the transaction the auth lookup
     # opened so this request does not hold a pooled connection while it waits.
     await db.commit()
@@ -1234,7 +1240,7 @@ async def quote_numbers(
         # one took a place: look further, and keep as many as before.
         places = Counter((o.provider, o.number_type) for o in offers if o.e164)
         await db.commit()
-        more = await discover(SEARCH_OFFERS_PER_CARRIER)
+        more = await discover(wider)
         found = await not_held([o for batch, _ in more for o in batch])
         seen = {o.e164 for o in free}
         places.subtract((o.provider, o.number_type) for o in free if o.e164)
@@ -1251,6 +1257,18 @@ async def quote_numbers(
             for p in failures
             if places[(p, kind)] > 0
         }
+    if count is not None:
+        # Asked for more than a list shows: each carrier keeps its first ones.
+        shown: Counter[tuple[str, str]] = Counter()
+        listed = []
+        for o in free:
+            shown[(o.provider, o.number_type)] += 1
+            if (
+                o.by_request
+                or shown[(o.provider, o.number_type)] <= SEARCH_OFFERS_PER_CARRIER
+            ):
+                listed.append(o)
+        free = listed
     offers = free
     if unavailable:
         logger.warning(

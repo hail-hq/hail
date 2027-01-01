@@ -14,8 +14,10 @@ from hailhq.core.models import NumberHold, NumberOffer, PhoneNumber, SipConnecti
 from hailhq.core.number_holds import (
     CHECKOUT_HOLD_FOR,
     HOLD_FOR,
+    LONGEST_HOLD,
     _lock_cart,
     current_hold,
+    end_hold,
     extend_hold,
     hold_number,
     lock_number,
@@ -421,6 +423,26 @@ async def test_checkout_extends_a_reservation_about_to_end_twice(
     assert wire.await_count == 3
 
 
+async def test_a_hold_cannot_be_made_longer_for_ever(
+    client, async_session, org_and_key, wire
+):
+    org, _, key = org_and_key
+    quote = await _quote(async_session, org)
+    e164 = quote.offer["e164"]
+    await _hold(client, key, quote)
+    async_session.expire_all()
+    hold = await async_session.get(NumberHold, org)
+    hold.created_at = datetime.now(timezone.utc) - LONGEST_HOLD
+    await async_session.commit()
+    r = await client.post(
+        "/numbers/hold/extend", json={"e164": e164}, headers=_auth(key)
+    )
+    assert r.status_code == 409
+    # The time that is left stays.
+    read = (await client.get("/numbers/hold", headers=_auth(key))).json()["hold"]
+    assert read["active"]
+
+
 async def test_extend_waits_for_the_numbers_lock(
     async_session, org_and_key, wire, session_factory
 ):
@@ -455,6 +477,24 @@ async def test_extend_refuses_when_another_number_was_picked_meanwhile(
 
     wire.side_effect = pick_another
     assert await extend_hold(async_session, org, quote.offer["e164"]) is None
+
+
+@pytest.mark.parametrize("carrier_answers", [True, False])
+async def test_hold_says_when_it_was_given_back_meanwhile(
+    client, async_session, org_and_key, wire, session_factory, carrier_answers
+):
+    org, _, key = org_and_key
+    quote = await _quote(async_session, org)
+
+    async def give_back(*_, **__):
+        async with session_factory() as ending:
+            await end_hold(ending, org)
+        if not carrier_answers:
+            raise RuntimeError("carrier is down")
+        return _reserved()
+
+    wire.side_effect = give_back
+    assert (await _hold(client, key, quote))["active"] is False
 
 
 async def test_an_unchecked_phone_system_claim_does_not_stop_a_hold(
@@ -512,6 +552,43 @@ async def test_a_plain_look_goes_past_a_held_number(
         json={"country_code": "US", "capabilities": ["voice"]},
     )
     assert [o["e164"] for o in r.json()["offers"]] == ["+12025550120"]
+
+
+@pytest.mark.parametrize("search", [{}, {"number_type": "local"}])
+async def test_held_numbers_never_hide_the_ones_still_for_sale(
+    client, async_session, org_and_key, wire, monkeypatch, search
+):
+    """More numbers on hold than a carrier is asked for in one search."""
+    org, _, key = org_and_key
+    first = CarrierOffer.model_validate((await _quote(async_session, org)).offer)
+    stock = [first.model_copy(update={"e164": f"+120255502{n:02}"}) for n in range(40)]
+    for o in stock[:12]:
+        async_session.add(
+            NumberHold(
+                organization_id=uuid4(),
+                e164=o.e164,
+                country_code="US",
+                number_type="local",
+                provider="telnyx",
+                expires_at=datetime.now(timezone.utc) + timedelta(minutes=10),
+            )
+        )
+    await async_session.commit()
+
+    async def discover(_org, _country, kind, *_, count=None, **__):
+        found = stock if kind == "local" else []
+        return [o.model_copy() for o in found[: count or 1]], []
+
+    monkeypatch.setattr("hailhq.api.routes.numbers.discover_offers", discover)
+    r = await client.post(
+        "/numbers/quotes",
+        headers=_auth(key),
+        json={"country_code": "US", "capabilities": ["voice"], **search},
+    )
+    shown = 10 if search else 1
+    assert [o["e164"] for o in r.json()["offers"]] == [
+        o.e164 for o in stock[12 : 12 + shown]
+    ]
 
 
 async def test_a_plain_look_says_when_the_further_search_failed(

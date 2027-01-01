@@ -41,7 +41,10 @@ _PER_MINUTE = 12
 _PER_HOUR = 40
 
 TAKEN = "This number is not available any more. Request a new quote."
-NOT_HELD = "This number is not on hold for you now. Hold it again first."
+NOT_HELD = (
+    "This number is not on hold for you now, or its hold cannot be made longer. "
+    "Hold it again once its time is over."
+)
 
 
 def _limit(request: Request, org: UUID, name: str) -> None:

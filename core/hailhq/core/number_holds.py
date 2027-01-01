@@ -20,7 +20,7 @@ from uuid import UUID
 from hailhq.core.carrier_routing import carrier
 from hailhq.core.db import key_lock
 from hailhq.core.models import NumberHold, NumberOffer, PhoneNumber
-from sqlalchemy import delete, select, update
+from sqlalchemy import delete, func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 logger = logging.getLogger(__name__)
@@ -29,6 +29,9 @@ HOLD_FOR = timedelta(minutes=10)
 # While a payment page is open. Stripe keeps a Checkout page open for 30
 # minutes at least, and the purchase comes right after the payment.
 CHECKOUT_HOLD_FOR = timedelta(minutes=35)
+# From the pick, however often it is extended: a buyer can open the payment
+# page again, and nobody keeps a number off sale without buying it.
+LONGEST_HOLD = timedelta(hours=2)
 
 
 class NumberTaken(Exception):
@@ -77,6 +80,26 @@ async def held_in_kind(
                 NumberHold.expires_at > datetime.now(timezone.utc),
             )
         )
+    )
+
+
+async def count_held(
+    db: AsyncSession, org: UUID, country: str, number_types: Collection[str]
+) -> int:
+    """How many numbers of these types other workspaces hold now, at any
+    carrier: a search asks each carrier for that many more."""
+    return (
+        await db.scalar(
+            select(func.count())
+            .select_from(NumberHold)
+            .where(
+                NumberHold.country_code == country,
+                NumberHold.number_type.in_(number_types),
+                NumberHold.organization_id != org,
+                NumberHold.expires_at > datetime.now(timezone.utc),
+            )
+        )
+        or 0
     )
 
 
@@ -155,21 +178,24 @@ async def hold_number(db: AsyncSession, org: UUID, quote: NumberOffer) -> Number
     hold.expires_at = now + HOLD_FOR
     hold.reservation_id, hold.reserved_until = kept or (None, None)
     await db.commit()
-    return await _reserve(db, hold)
+    await _reserve(db, hold)
+    # No lock is held while the carrier answers: the workspace may have
+    # picked another number, or given this one back. Say what it holds now.
+    return await current_hold(db, org) or hold
 
 
 async def extend_hold(db: AsyncSession, org: UUID, e164: str) -> NumberHold | None:
     """Keep the number while a payment page is open. Commits. None when the
-    workspace does not hold it now."""
+    workspace does not hold it now, or has held it for too long."""
     await _lock_cart(db, org)
     # A hold that ends this moment is either made longer here or taken by
     # another workspace, never both.
     await lock_number(db, e164)
     hold = await current_hold(db, org)
-    if not active(hold) or hold.e164 != e164:
+    until = datetime.now(timezone.utc) + CHECKOUT_HOLD_FOR
+    if not active(hold) or hold.e164 != e164 or until > hold.created_at + LONGEST_HOLD:
         await db.commit()
         return None
-    until = datetime.now(timezone.utc) + CHECKOUT_HOLD_FOR
     hold.expires_at = max(hold.expires_at, until)
     await db.commit()
     await _reserve(db, hold)
