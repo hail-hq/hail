@@ -39,9 +39,9 @@ from collections.abc import Callable, Iterable
 from dataclasses import dataclass
 
 import regex
-from hailhq.core.file_uploads import KNOWLEDGE_FILE_EXTENSIONS
 
 __all__ = [
+    "KNOWLEDGE_FILE_EXTENSIONS",
     "MAX_PIECE_TOKENS",
     "OVERLAP_TOKENS",
     "PIECE_ROW_BYTES",
@@ -188,6 +188,20 @@ def terms(text: str) -> list[str]:
     return out
 
 
+# The file name extensions of each knowledge type, without the dot: a
+# name's search words leave these out (``name_terms``). Kept here, not in
+# ``file_uploads``: ``cut`` imports this module in a credential-free child
+# process, which must not load the settings, boto3 or SQLAlchemy.
+KNOWLEDGE_FILE_EXTENSIONS: dict[str, tuple[str, ...]] = {
+    "application/pdf": ("pdf",),
+    "application/vnd.openxmlformats-officedocument.wordprocessingml.document": (
+        "docx",
+    ),
+    "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet": ("xlsx",),
+    "text/plain": ("txt",),
+    "text/markdown": ("md", "markdown"),
+    "text/csv": ("csv",),
+}
 _EXTENSIONS = frozenset(e for ext in KNOWLEDGE_FILE_EXTENSIONS.values() for e in ext)
 
 

@@ -2,9 +2,11 @@
 ``knowledge_documents.name_terms``.
 
 The keyword search counts them once per document (a long list's name
-stays rare), so they belong to the document, not to its pieces. Stored
-documents get theirs from their name here; the ingest worker sets them for
-every document it makes ready.
+stays rare), so they belong to the document, not to its pieces. The ingest
+worker sets them for every document it makes ready, and on its first tick
+fills every stored document still without them: only Python splits names
+into Hail's search words (IDs, bigrams), and a migration importing app code
+would break a fresh ``alembic upgrade head`` once that code changes.
 
 Revision ID: 0130
 Revises: 0129
@@ -16,10 +18,6 @@ from __future__ import annotations
 
 import sqlalchemy as sa
 from alembic import op
-
-# The words come from the same function as at upload; SQL has no parser
-# that splits names into Hail's search words (IDs, bigrams).
-from hailhq.core.knowledge.text import name_terms
 from sqlalchemy.dialects.postgresql import TSVECTOR
 
 revision: str = "0130"
@@ -32,17 +30,6 @@ def upgrade() -> None:
     op.add_column(
         "knowledge_documents", sa.Column("name_terms", TSVECTOR(), nullable=True)
     )
-    bind = op.get_bind()
-    rows = bind.execute(sa.text("SELECT id, name FROM knowledge_documents")).all()
-    if rows:
-        bind.execute(
-            sa.text("""
-                UPDATE knowledge_documents
-                SET name_terms = array_to_tsvector(CAST(:terms AS text[]))
-                WHERE id = :id
-                """),
-            [{"id": r.id, "terms": name_terms(r.name) or ["_"]} for r in rows],
-        )
 
 
 def downgrade() -> None:

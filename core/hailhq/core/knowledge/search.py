@@ -108,15 +108,19 @@ _KEYWORDS = text("""
         ) AS n
         FROM q
     ),
+    -- Ready documents only, as ``MemoryIndex`` counts the documents that
+    -- have pieces: a held or failed file never makes a name word common.
     docs AS (
         SELECT greatest(count(*), :min_pieces) AS n
-        FROM knowledge_documents WHERE organization_id = :org
+        FROM knowledge_documents
+        WHERE organization_id = :org AND status = 'ready'
     ),
     -- MATERIALIZED, like df: counted once per word.
     name_df AS MATERIALIZED (
         SELECT q.tq, (
             SELECT count(*) FROM knowledge_documents d
-            WHERE d.organization_id = :org AND d.name_terms @@ q.tq
+            WHERE d.organization_id = :org AND d.status = 'ready'
+              AND d.name_terms @@ q.tq
         ) AS n
         FROM q
     ),

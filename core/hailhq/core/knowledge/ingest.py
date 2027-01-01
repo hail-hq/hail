@@ -557,10 +557,10 @@ class KnowledgeIngestWorker:
 
     async def _fill_name_terms(self) -> None:
         """Documents without their name's search words get them, once per
-        worker start. The migration fills every stored document, but during
-        a deploy the worker of the earlier version can still make a file
-        ready after it, without ``name_terms``. A document's name never
-        changes, so one pass after the new worker starts is enough."""
+        worker start: every document stored before the column was added,
+        and any the earlier version's worker made ready during a deploy. A
+        document's name never changes, so one pass after the new worker
+        starts is enough."""
         if self._names_filled:
             return
         async with self._session_factory() as db:

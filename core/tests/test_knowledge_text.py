@@ -2,6 +2,9 @@
 
 from __future__ import annotations
 
+import os
+import subprocess
+import sys
 import time
 import uuid
 
@@ -662,3 +665,21 @@ def test_a_long_list_keeps_its_name_rare() -> None:
     rows = [("QRV-X spare parts.csv", f"Row {i}: part {i}") for i in range(60)]
     index = _named(*rows, ("Warranty QRV-X.md", "The warranty lasts ten years."))
     assert index._name_docs["qrvx"] == 2
+
+
+def test_the_cut_child_loads_no_settings_or_clients() -> None:
+    """``cut`` runs in a credential-free child: importing it must not load
+    the settings (which read ``.env``), boto3 or SQLAlchemy."""
+    code = (
+        "import sys, hailhq.core.knowledge.cut\n"
+        "print(sorted(m for m in ('hailhq.core.config', 'boto3', 'sqlalchemy')"
+        " if m in sys.modules))"
+    )
+    out = subprocess.run(
+        [sys.executable, "-c", code],
+        env={"PATH": os.environ.get("PATH", ""), "PYTHONUTF8": "1"},
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    assert out.stdout.strip() == "[]"
