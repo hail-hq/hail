@@ -31,7 +31,8 @@ ONE_PER_ROW_SHARE = 0.9
 # A cell is cut to this many characters in a summary.
 CELL_CHARS = 100
 # At most this many different values of a file are kept in memory. Past it,
-# the columns that differ on almost every row (serials) are let go first.
+# the columns that differ on almost every row (serials) are let go first. One
+# whose values come again later is then counted by reading the rows again.
 MAX_VALUES = 500_000
 # A column keeps this many whatever the others hold, so a short one (brands)
 # is whole even when its values come late in a long file.
@@ -125,20 +126,33 @@ class _Column:
             self._start_marks()
         self._mark(text)
 
+    def distinct(self) -> int:
+        """How many different values: close to exact when some are missed."""
+        if self._marks is None:
+            return self.dropped or len(self.counts)
+        free = max(1, _MARKS - self._marked)
+        return round(_MARKS * math.log(_MARKS / free))
+
     def one_per_row(self) -> bool:
-        distinct = len(self.counts)
-        if self.missed:
-            free = max(1, _MARKS - self._marked)
-            distinct = round(_MARKS * math.log(_MARKS / free))
-        return _one_per_row(self.filled, distinct)
+        return _one_per_row(self.filled, self.distinct())
+
+    def let_go(self) -> None:
+        """Keeps only how many values there are."""
+        self.dropped = self.dropped or len(self.counts)
+        self.counts = {}
 
     def drop(self) -> int:
-        """Lets its values go, and says how many."""
+        """Lets its values go while more come, and says how many."""
         if self._marks is None:
             self._start_marks()
-        self.dropped = len(self.counts)
-        self.counts = {}
+        self.let_go()
         return self.dropped
+
+    def start_again(self) -> None:
+        """Ready to keep every value of a second read."""
+        self.counts = {}
+        self.dropped = 0
+        self._marks = None
 
 
 def _columns(rows: Iterable[dict], room: int) -> tuple[list[_Column], list[list]]:
@@ -182,12 +196,43 @@ def _columns(rows: Iterable[dict], room: int) -> tuple[list[_Column], list[list]
     return columns, first
 
 
+def _read_again(columns: list[_Column], rows: Iterable[dict], room: int) -> None:
+    """Counts the columns with missed values again, in the room the one per
+    row columns leave: those with the fewest values first, as many as fit."""
+    missed: list[tuple[int, int]] = []
+    for i, column in enumerate(columns):
+        if column.one_per_row():
+            column.let_go()
+        elif column.missed:
+            missed.append((column.distinct(), i))
+        else:
+            room -= len(column.counts)
+    again: list[tuple[int, dict[str, int]]] = []
+    for distinct, i in sorted(missed):
+        if distinct > room:
+            break
+        room -= distinct
+        columns[i].start_again()
+        again.append((i, columns[i].counts))
+    if not again:
+        return
+    for row in rows:
+        cells = row.get("c") or []
+        for i, counts in again:
+            text = _cell(cells[i]) if i < len(cells) else ""
+            if text:
+                counts[text] = counts.get(text, 0) + 1
+
+
 def _table(
     table: dict, *, full: bool, room: int
 ) -> tuple[str, list[tuple[str, str, list]]]:
     """A table's summary, and for the whole-file search the columns whose
     values the summary cut: (sheet, column, values with counts)."""
-    columns, first = _columns(table.get("rows") or [], room)
+    rows = table.get("rows") or []
+    columns, first = _columns(rows, room)
+    if any(column.missed for column in columns):
+        _read_again(columns, rows, room)
     header = list(table.get("header") or [])
     width = max(len(header), len(columns))
     columns += [_Column() for _ in range(width - len(columns))]

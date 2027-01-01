@@ -140,8 +140,8 @@ def test_a_short_column_is_whole_however_long_the_others(monkeypatch, cells) -> 
 
 
 def test_values_that_come_again_later_are_not_one_per_row(monkeypatch) -> None:
-    """All different at first, so let go; a whole-file search then says it
-    misses them, and never calls them serials."""
+    """All different at first, so let go, and too many to read again; a
+    whole-file search then says it misses them, and never calls them serials."""
     monkeypatch.setattr(tag_parts_module, "MAX_VALUES", 100)
     monkeypatch.setattr(tag_parts_module, "COLUMN_VALUES", 20)
     rows = [{"r": i, "c": [f"Model {i % 200}"]} for i in range(2_000)]
@@ -150,6 +150,24 @@ def test_values_that_come_again_later_are_not_one_per_row(monkeypatch) -> None:
     assert "- Model: more than 100 different values" in part
     with pytest.raises(tag_parts_module.TooManyValues):
         tag_parts("list.csv", {"tables": [table]}, full=True)
+
+
+def test_a_column_let_go_too_early_is_read_again(monkeypatch) -> None:
+    """Codes that come again for each store look one per row in the first
+    store. Real serials beside them fill the room."""
+    monkeypatch.setattr(tag_parts_module, "MAX_VALUES", 100)
+    monkeypatch.setattr(tag_parts_module, "COLUMN_VALUES", 20)
+    rows = [
+        {"r": i, "c": [f"SN{i}", f"Model {i % 80}", f"Store {i // 80}"]}
+        for i in range(240)
+    ]
+    table = {"name": None, "header": ["Serial", "Model", "Store"], "rows": rows}
+    (part,) = tag_parts("stock.csv", {"tables": [table]})
+    assert "values in 240 rows); not tags" in part
+    assert "Model 0 (3), Model 1 (3)" in part and "; 80 different values" in part
+    assert "Store 0 (80), Store 1 (80), Store 2 (80)" in part
+    whole = "\n".join(tag_parts("stock.csv", {"tables": [table]}, full=True))
+    assert all(f"Model {i} (3)" in whole for i in range(80))
 
 
 def test_prose_sends_the_start_and_the_whole_file_every_part() -> None:
