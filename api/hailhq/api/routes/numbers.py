@@ -1227,6 +1227,7 @@ async def quote_numbers(
         )
         return [o for o in found if o.e164 not in held]
 
+    unavailable = {p for _, failures in batches for p in failures}
     free = await not_held(offers)
     if len(free) < len(offers) and count is None and body.e164 is None:
         # A plain look asks each carrier for a few numbers only, and a held
@@ -1242,13 +1243,20 @@ async def quote_numbers(
                 places[(o.provider, o.number_type)] -= 1
                 free.append(o)
         free = rank_offers(free)
+        # A place left empty by a carrier that did not answer this time is
+        # not "no more numbers".
+        unavailable |= {
+            p
+            for kind, (_, failures) in zip(kinds, more)
+            for p in failures
+            if places[(p, kind)] > 0
+        }
     offers = free
-    unavailable = sorted({p for _, failures in batches for p in failures})
     if unavailable:
         logger.warning(
             "number quotes incomplete for org %s: no answer from %s",
             principal.organization_id,
-            ", ".join(unavailable),
+            ", ".join(sorted(unavailable)),
         )
     paperwork: dict[int, list[PaperworkItem]] = {}
     ready_for_subject: set[int] = set()

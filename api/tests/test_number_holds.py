@@ -16,7 +16,9 @@ from hailhq.core.number_holds import (
     HOLD_FOR,
     _lock_cart,
     current_hold,
+    extend_hold,
     hold_number,
+    lock_number,
 )
 from hailhq.core.number_offers import CarrierOffer
 from hailhq.core.providers.voice.base import CarrierPreOrderError
@@ -397,6 +399,64 @@ async def test_checkout_reserves_long_enough_after_a_failed_reservation(
     assert wire.await_args.args[1].endswith("/actions/extend")
 
 
+async def test_checkout_extends_a_reservation_about_to_end_twice(
+    client, async_session, org_and_key, wire
+):
+    org, _, key = org_and_key
+    quote = await _quote(async_session, org)
+    e164 = quote.offer["e164"]
+    wire.return_value = _reserved(11)
+    await _hold(client, key, quote)
+    async_session.expire_all()
+    hold = await async_session.get(NumberHold, org)
+    hold.reserved_until = datetime.now(timezone.utc) + timedelta(minutes=1)
+    await async_session.commit()
+    wire.side_effect = [_reserved(31), _reserved(61)]
+    r = await client.post(
+        "/numbers/hold/extend",
+        json={"e164": e164},
+        headers=_auth(key),
+    )
+    assert r.json()["exclusive"]
+    assert wire.await_count == 3
+
+
+async def test_extend_waits_for_the_numbers_lock(
+    async_session, org_and_key, wire, session_factory
+):
+    """A hold that ends while another workspace takes the number stays ended."""
+    org, _, _ = org_and_key
+    quote = await _quote(async_session, org)
+    e164 = quote.offer["e164"]
+    await hold_number(async_session, org, quote)
+    async with session_factory() as taking:
+        await lock_number(taking, e164)
+        extending = asyncio.create_task(extend_hold(async_session, org, e164))
+        await asyncio.sleep(0.5)
+        assert not extending.done()
+        hold = await current_hold(taking, org)
+        hold.expires_at = datetime.now(timezone.utc) - timedelta(seconds=1)
+        await taking.commit()
+    assert await extending is None
+
+
+async def test_extend_refuses_when_another_number_was_picked_meanwhile(
+    async_session, org_and_key, wire, session_factory
+):
+    org, _, _ = org_and_key
+    quote = await _quote(async_session, org)
+    other = await _quote(async_session, org, "+12025550112", "twilio")
+    await hold_number(async_session, org, quote)
+
+    async def pick_another(*_, **__):
+        async with session_factory() as picking:
+            await hold_number(picking, org, other)
+        return _reserved(60)
+
+    wire.side_effect = pick_another
+    assert await extend_hold(async_session, org, quote.offer["e164"]) is None
+
+
 async def test_an_unchecked_phone_system_claim_does_not_stop_a_hold(
     client, async_session, org_and_key, wire
 ):
@@ -452,6 +512,30 @@ async def test_a_plain_look_goes_past_a_held_number(
         json={"country_code": "US", "capabilities": ["voice"]},
     )
     assert [o["e164"] for o in r.json()["offers"]] == ["+12025550120"]
+
+
+async def test_a_plain_look_says_when_the_further_search_failed(
+    client, async_session, org_and_key, wire, monkeypatch
+):
+    org, _, key = org_and_key
+    _, _, other_key = await insert_org_and_key(async_session)
+    quote = await _quote(async_session, org)
+    await _hold(client, key, quote)
+    held = CarrierOffer.model_validate(quote.offer)
+
+    async def discover(_org, _country, kind, *_, count=None, **__):
+        if count is not None:
+            return [], ["telnyx"]
+        return ([held.model_copy()] if kind == "local" else []), []
+
+    monkeypatch.setattr("hailhq.api.routes.numbers.discover_offers", discover)
+    r = await client.post(
+        "/numbers/quotes",
+        headers=_auth(other_key),
+        json={"country_code": "US", "capabilities": ["voice"]},
+    )
+    assert r.json()["offers"] == []
+    assert r.json()["incomplete"] is True
 
 
 async def test_a_purchase_waits_for_the_workspaces_hold_change(

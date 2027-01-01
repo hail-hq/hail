@@ -162,6 +162,9 @@ async def extend_hold(db: AsyncSession, org: UUID, e164: str) -> NumberHold | No
     """Keep the number while a payment page is open. Commits. None when the
     workspace does not hold it now."""
     await _lock_cart(db, org)
+    # A hold that ends this moment is either made longer here or taken by
+    # another workspace, never both.
+    await lock_number(db, e164)
     hold = await current_hold(db, org)
     if not active(hold) or hold.e164 != e164:
         await db.commit()
@@ -169,7 +172,11 @@ async def extend_hold(db: AsyncSession, org: UUID, e164: str) -> NumberHold | No
     until = datetime.now(timezone.utc) + CHECKOUT_HOLD_FOR
     hold.expires_at = max(hold.expires_at, until)
     await db.commit()
-    return await _reserve(db, hold)
+    await _reserve(db, hold)
+    # No lock is held while the carrier answers: the workspace may have
+    # picked another number, or given this one back.
+    hold = await current_hold(db, org)
+    return hold if active(hold) and hold.e164 == e164 else None
 
 
 async def end_hold(db: AsyncSession, org: UUID) -> None:
@@ -202,8 +209,11 @@ async def _reserve(db: AsyncSession, hold: NumberHold) -> NumberHold:
     try:
         if made is None:
             made = await at.reserve(e164)
-        # Also a new reservation can be shorter than a checkout.
-        if made[1] < hold.expires_at:
+        # Also a new reservation can be shorter than a checkout, and one
+        # about to end is still too short after one more stretch.
+        for _ in range(2):
+            if made[1] >= hold.expires_at:
+                break
             made = await at.extend_reservation(made[0])
     except Exception:
         logger.warning(
