@@ -4,6 +4,13 @@ All notable changes to Hail are documented here. The format is based on [Keep a 
 
 ## [Unreleased]
 
+## [0.80.0] (2027-01-01)
+
+A new agent gets its own email inbox, named after it, and answers mail from the first minute. Calls stop being charged the moment someone hangs up.
+
+Component versions cut alongside this release:
+**SDK `0.51.0`**, **CLI `0.69.0`**, **MCP server `0.27.0`**.
+
 ### Added
 
 - Signup: ask your agent for a person while you talk to it in the browser, and your phone rings with a test customer the agent passes on to you (internal API for the console).
