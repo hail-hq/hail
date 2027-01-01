@@ -78,14 +78,15 @@ CODE_LIMITS: tuple[_Limit, ...] = (
     # Every workspace trying Hail together. A code text abroad can cost
     # Hail tens of cents, and many signups can each send codes to numbers
     # that earn a fraudster money: this bounds the worst hour and day, with
-    # room for a busy launch day. Reaching it is logged at error level.
-    _Limit("all", "trial", _HOUR, 100),
+    # room for a busy launch day. An hour holds many times one sender's day,
+    # so a few senders cannot use it up. Reaching it is logged at error level.
+    _Limit("all", "trial", _HOUR, 200),
     _Limit("all", "trial", _DAY, 600),
     # Every customer workspace together, apart from the signups, so a wave of
     # signups never stops their codes. Far above normal use, and many times
     # one workspace's limit, so a few accounts cannot fill it: it bounds what
     # many accounts with a cheap number each can cost Hail.
-    _Limit("all", "number", _HOUR, 500),
+    _Limit("all", "number", _HOUR, 1500),
     _Limit("all", "number", _DAY, 3000),
 )
 # Rows older than this count toward nothing.
