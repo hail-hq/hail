@@ -36,7 +36,7 @@ from hailhq.core.knowledge.text import (
     terms,
 )
 
-__all__ = ["Job", "cut"]
+__all__ = ["Job", "cut", "with_tables"]
 
 
 @dataclass(frozen=True)
@@ -45,6 +45,8 @@ class Job:
     # Where the pieces go; none are made without it.
     pieces_path: str | None = None
     max_pieces: int | None = None
+    # A PDF's pages with tables (``pdf_pages``): JSON, page number to blocks.
+    tables_path: str | None = None
     # "first": the start of the file; "full": every part of it.
     tags: str | None = None
     max_parts: int = 1
@@ -56,16 +58,48 @@ class Job:
 def _chunks(decoded: dict, max_pieces: int | None) -> list[Chunk]:
     if "tables" in decoded:
         return chunk_tables(decoded["tables"], estimate_tokens, max_pieces=max_pieces)
-    blocks = (
-        Block(
-            text=b["t"],
-            page=b.get("p"),
-            heading=bool(b.get("h")),
-            table=bool(b.get("tb")),
+    # A block marked ``cut`` (``with_tables``) starts afresh: no heading or
+    # overlap carries over from the blocks before it.
+    parts: list[list[Block]] = [[]]
+    for b in decoded.get("blocks", []):
+        if b.get("cut"):
+            parts.append([])
+        parts[-1].append(
+            Block(
+                text=b["t"],
+                page=b.get("p"),
+                heading=bool(b.get("h")),
+                table=bool(b.get("tb")),
+            )
         )
-        for b in decoded.get("blocks", [])
-    )
-    return chunk_blocks(blocks, estimate_tokens, max_pieces=max_pieces)
+    chunks: list[Chunk] = []
+    for part in parts:
+        left = None if max_pieces is None else max_pieces - len(chunks)
+        chunks.extend(chunk_blocks(part, estimate_tokens, max_pieces=left))
+        if max_pieces is not None and len(chunks) > max_pieces:
+            break
+    return chunks
+
+
+def with_tables(blocks: list[dict], tables: dict[int, list[dict]]) -> list[dict]:
+    """A PDF's ``blocks`` with those of each page in ``tables`` in place of
+    the page's own. The page after one starts afresh: the last title of a
+    page with tables leads none of the next."""
+    out: list[dict] = []
+    page = None
+    for block in blocks:
+        if block["p"] != page:
+            after_table = page in tables
+            page = block["p"]
+            added = tables.get(page)
+            if added is None:
+                added = [block]
+            if added and after_table:
+                added = [{**added[0], "cut": True}, *added[1:]]
+            out += added
+        elif page not in tables:
+            out.append(block)
+    return out
 
 
 def cut(decoded: dict, job: Job) -> dict:
@@ -108,6 +142,10 @@ def main() -> None:
     with report_full_disk():
         with open(path, encoding="utf-8") as file:
             decoded = json.load(file)
+        if job.tables_path:
+            with open(job.tables_path, encoding="utf-8") as file:
+                tables = {int(page): added for page, added in json.load(file).items()}
+            decoded["blocks"] = with_tables(decoded["blocks"], tables)
         sys.stdout.write(json.dumps(cut(decoded, job), ensure_ascii=False))
 
 
