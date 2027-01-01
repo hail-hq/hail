@@ -4,6 +4,10 @@ All notable changes to Hail are documented here. The format is based on [Keep a 
 
 ## [Unreleased]
 
+### Added
+
+- Knowledge base: tables in PDF files keep their column names, so your agent gives each figure for the right product.
+
 ## [0.80.0] (2027-01-01)
 
 A new agent gets its own email inbox, named after it, and answers mail from the first minute. Calls stop being charged the moment someone hangs up.
