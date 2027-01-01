@@ -62,13 +62,33 @@ async def held_by_others(
     )
 
 
+async def held_in_kind(
+    db: AsyncSession, org: UUID, provider: str, country: str, number_type: str
+) -> set[str]:
+    """The numbers of one kind at one carrier that other workspaces hold now,
+    for a search that picks a number by itself."""
+    return set(
+        await db.scalars(
+            select(NumberHold.e164).where(
+                NumberHold.provider == provider,
+                NumberHold.country_code == country,
+                NumberHold.number_type == number_type,
+                NumberHold.organization_id != org,
+                NumberHold.expires_at > datetime.now(timezone.utc),
+            )
+        )
+    )
+
+
 async def current_hold(db: AsyncSession, org: UUID) -> NumberHold | None:
     """The workspace's last hold, also one that ended."""
     return await db.get(NumberHold, org, populate_existing=True)
 
 
 async def drop_hold(db: AsyncSession, org: UUID, e164: str) -> None:
-    """The workspace bought the number: nothing is left to hold."""
+    """Nothing is left to hold: the workspace bought the number, or it is
+    gone. The caller commits. Waits for a request that changes the hold."""
+    await _lock_cart(db, org)
     await db.execute(
         delete(NumberHold).where(
             NumberHold.organization_id == org, NumberHold.e164 == e164
@@ -97,6 +117,12 @@ async def hold_number(db: AsyncSession, org: UUID, quote: NumberOffer) -> Number
         .where(
             PhoneNumber.e164 == e164,
             PhoneNumber.provisioning_state.not_in(("released", "failed")),
+            # An unchecked phone system claim gives way to a purchase, so it
+            # does not stop a hold.
+            ~(
+                (PhoneNumber.provider == "pbx")
+                & (PhoneNumber.provisioning_state == "unverified")
+            ),
         )
         .limit(1)
     )
@@ -165,21 +191,27 @@ async def _reserve(db: AsyncSession, hold: NumberHold) -> NumberHold:
     if hold.reserved_until is not None and hold.reserved_until >= hold.expires_at:
         return hold
     org, e164 = hold.organization_id, hold.e164
+    had: tuple[str, datetime] | None = None
+    if (
+        hold.reservation_id
+        and hold.reserved_until is not None
+        and hold.reserved_until > datetime.now(timezone.utc)
+    ):
+        had = hold.reservation_id, hold.reserved_until
+    made = had
     try:
-        if (
-            hold.reservation_id
-            and hold.reserved_until is not None
-            and hold.reserved_until > datetime.now(timezone.utc)
-        ):
-            made = await at.extend_reservation(hold.reservation_id)
-        else:
+        if made is None:
             made = await at.reserve(e164)
+        # Also a new reservation can be shorter than a checkout.
+        if made[1] < hold.expires_at:
+            made = await at.extend_reservation(made[0])
     except Exception:
         logger.warning(
             "Carrier did not reserve a held number: provider=%s",
             hold.provider,
             exc_info=True,
         )
+    if made is None or made == had:
         return hold
     # Only the same number's hold: the workspace may have picked another.
     await db.execute(

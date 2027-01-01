@@ -3,15 +3,23 @@
 
 from __future__ import annotations
 
+import asyncio
 from datetime import datetime, timedelta, timezone
 from unittest.mock import AsyncMock
 from uuid import uuid4
 
 import pytest
 from hailhq.api.number_orders import RetryableError, acquire_offer
-from hailhq.core.models import NumberHold, NumberOffer, PhoneNumber
-from hailhq.core.number_holds import CHECKOUT_HOLD_FOR, HOLD_FOR
+from hailhq.core.models import NumberHold, NumberOffer, PhoneNumber, SipConnection
+from hailhq.core.number_holds import (
+    CHECKOUT_HOLD_FOR,
+    HOLD_FOR,
+    _lock_cart,
+    current_hold,
+    hold_number,
+)
 from hailhq.core.number_offers import CarrierOffer
+from hailhq.core.providers.voice.base import CarrierPreOrderError
 
 from .conftest import insert_org_and_key
 
@@ -73,6 +81,8 @@ async def _end(db, org) -> NumberHold:
 @pytest.fixture
 def wire(monkeypatch):
     monkeypatch.setattr("hailhq.core.config.settings.telnyx_api_key", "test")
+    # A carrier plug-in made with this key must not stay for other tests.
+    monkeypatch.setattr("hailhq.core.providers.verification._INSTANCES", {})
     request = AsyncMock(return_value=_reserved())
     monkeypatch.setattr(WIRE, request)
     return request
@@ -277,7 +287,7 @@ async def test_a_quote_of_another_workspace_or_a_bought_number(
     await _hold(client, key, await _quote(async_session, org), 409)
 
 
-async def _buy(db, org, quote, monkeypatch):
+async def _buy(db, org, quote, monkeypatch, refused=None):
     offer = CarrierOffer.model_validate(quote.offer)
     monkeypatch.setattr(
         "hailhq.api.number_orders.discover_offers",
@@ -285,7 +295,7 @@ async def _buy(db, org, quote, monkeypatch):
     )
     monkeypatch.setattr(
         "hailhq.core.providers.voice.telnyx.place_number_order",
-        AsyncMock(return_value=str(uuid4())),
+        AsyncMock(return_value=str(uuid4()), side_effect=refused),
     )
     return await acquire_offer(
         db, org, quote.id, country="US", kind="local", billed=False
@@ -315,6 +325,24 @@ async def test_only_the_holder_buys_a_held_number(
     assert read == {"hold": None}
 
 
+@pytest.mark.parametrize("status,kept", [(429, True), (503, True), (410, False)])
+async def test_a_failed_order_keeps_the_hold_while_the_number_is_there(
+    client, async_session, org_and_key, wire, monkeypatch, status, kept
+):
+    org, _, key = org_and_key
+    await _hold(client, key, await _quote(async_session, org))
+    bought = await _buy(
+        async_session,
+        org,
+        await _quote(async_session, org),
+        monkeypatch,
+        CarrierPreOrderError(status),
+    )
+    assert bought.provisioning_state == "failed"
+    read = (await client.get("/numbers/hold", headers=_auth(key))).json()["hold"]
+    assert bool(read) is kept
+
+
 async def test_buying_needs_no_hold(async_session, org_and_key, wire, monkeypatch):
     org, _, _ = org_and_key
     bought = await _buy(
@@ -333,3 +361,127 @@ async def test_one_workspace_cannot_go_through_the_stock(
     for n, status in enumerate((200, 200, 429)):
         quote = await _quote(async_session, org, f"+1202555010{n}")
         await _hold(client, key, quote, status)
+
+
+async def test_picking_does_not_use_up_the_checkout_limit(
+    client, async_session, org_and_key, wire, monkeypatch
+):
+    monkeypatch.setattr("hailhq.api.routes.number_holds._PER_MINUTE", 1)
+    org, _, key = org_and_key
+    quote = await _quote(async_session, org)
+    await _hold(client, key, quote)
+    await _hold(client, key, quote, 429)
+    r = await client.post(
+        "/numbers/hold/extend",
+        json={"e164": quote.offer["e164"]},
+        headers=_auth(key),
+    )
+    assert r.status_code == 200, r.text
+
+
+async def test_checkout_reserves_long_enough_after_a_failed_reservation(
+    client, async_session, org_and_key, wire
+):
+    """A new reservation is shorter than a checkout: it is extended at once."""
+    org, _, key = org_and_key
+    quote = await _quote(async_session, org)
+    wire.side_effect = RuntimeError("carrier is down")
+    assert not (await _hold(client, key, quote))["exclusive"]
+    wire.side_effect = [_reserved(30), _reserved(60)]
+    r = await client.post(
+        "/numbers/hold/extend",
+        json={"e164": quote.offer["e164"]},
+        headers=_auth(key),
+    )
+    assert r.json()["exclusive"]
+    assert wire.await_args.args[1].endswith("/actions/extend")
+
+
+async def test_an_unchecked_phone_system_claim_does_not_stop_a_hold(
+    client, async_session, org_and_key, wire
+):
+    """A purchase takes the place of such a claim, so a hold is allowed."""
+    org, _, key = org_and_key
+    other, _, _ = await insert_org_and_key(async_session)
+    connection = SipConnection(
+        organization_id=other,
+        label="Main office",
+        inbound_username="hail-aabbccddeeff",
+        encrypted_inbound_password="token",
+        default_region="US",
+    )
+    async_session.add(connection)
+    await async_session.flush()
+    async_session.add(
+        PhoneNumber(
+            organization_id=other,
+            e164="+12025550111",
+            country_code="US",
+            number_type="local",
+            capabilities=["voice"],
+            provider="pbx",
+            sip_connection_id=connection.id,
+            provisioning_state="unverified",
+        )
+    )
+    await async_session.commit()
+    await _hold(client, key, await _quote(async_session, org))
+
+
+async def test_a_plain_look_goes_past_a_held_number(
+    client, async_session, org_and_key, wire, monkeypatch
+):
+    org, _, key = org_and_key
+    _, _, other_key = await insert_org_and_key(async_session)
+    quote = await _quote(async_session, org)
+    await _hold(client, key, quote)
+    first = CarrierOffer.model_validate(quote.offer)
+    stock = [
+        first,
+        *(first.model_copy(update={"e164": f"+1202555012{n}"}) for n in (0, 1)),
+    ]
+
+    async def discover(_org, _country, kind, *_, count=None, **__):
+        found = stock if kind == "local" else []
+        return [o.model_copy() for o in found[: count or 1]], []
+
+    monkeypatch.setattr("hailhq.api.routes.numbers.discover_offers", discover)
+    r = await client.post(
+        "/numbers/quotes",
+        headers=_auth(other_key),
+        json={"country_code": "US", "capabilities": ["voice"]},
+    )
+    assert [o["e164"] for o in r.json()["offers"]] == ["+12025550120"]
+
+
+async def test_a_purchase_waits_for_the_workspaces_hold_change(
+    async_session, org_and_key, wire, monkeypatch, session_factory
+):
+    """A purchase deletes the hold: never under a request that changes it."""
+    org, _, _ = org_and_key
+    await hold_number(async_session, org, await _quote(async_session, org))
+    quote = await _quote(async_session, org)
+    async with session_factory() as changing:
+        await _lock_cart(changing, org)
+        buying = asyncio.create_task(_buy(async_session, org, quote, monkeypatch))
+        await asyncio.sleep(0.5)
+        assert not buying.done()
+        hold = await current_hold(changing, org)
+        hold.expires_at = datetime.now(timezone.utc) + CHECKOUT_HOLD_FOR
+        await changing.commit()
+    assert (await buying).e164 == "+12025550111"
+
+
+async def test_a_refused_purchase_leaves_a_phone_system_claim(
+    client, async_session, org_and_key, wire, monkeypatch
+):
+    org, _, key = org_and_key
+    other, _, _ = await insert_org_and_key(async_session)
+    await _hold(client, key, await _quote(async_session, org))
+    gave_way = AsyncMock()
+    monkeypatch.setattr("hailhq.api.number_orders._free_unchecked_claim", gave_way)
+    with pytest.raises(RetryableError):
+        await _buy(
+            async_session, other, await _quote(async_session, other), monkeypatch
+        )
+    gave_way.assert_not_awaited()

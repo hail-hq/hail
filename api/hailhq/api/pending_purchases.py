@@ -105,6 +105,7 @@ from hailhq.core.config import SELF_HOSTED_ORG_ID
 from hailhq.core.db import org_lock, session_scope
 from hailhq.core.internal_webhook import notify_verification_decided
 from hailhq.core.models import CarrierVerification, NumberOffer, PhoneNumber
+from hailhq.core.number_holds import held_in_kind
 from hailhq.core.number_offers import discover_offers
 from hailhq.core.providers.verification import get_verification_provider
 from hailhq.core.regions import REGIONS
@@ -574,6 +575,11 @@ async def buy_one(db: AsyncSession, quote_id: UUID) -> None:
         )
     )
     others = {e164 for pair in picks for e164 in pair if e164}
+    # Nor one another workspace has on hold: the next closest is bought. The
+    # picked number itself is waited for (_live_offer never leaves it out).
+    others |= await held_in_kind(
+        db, org, offer.provider, offer.country_code, offer.number_type
+    )
     # The carrier lookups take seconds: no transaction stays open.
     await db.commit()
     missed = dict((row.offer or {}).get("place_unanswered") or {})

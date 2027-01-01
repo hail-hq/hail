@@ -4,7 +4,7 @@ and call costs."""
 import asyncio
 import logging
 import re
-from datetime import datetime
+from datetime import datetime, timezone
 from decimal import Decimal
 from typing import Any, Literal
 from uuid import UUID
@@ -690,17 +690,43 @@ def _reservation(body: dict) -> tuple[str, datetime]:
 async def reserve_number(e164: str) -> tuple[str, datetime]:
     """Reserve one number for Hail's account (30 minutes). It stays in this
     account's searches, and an order takes it as usual. Telnyx has no way to
-    end a reservation early.
+    end a reservation early, and refuses a second one for the same number:
+    then the one this account still has is the answer.
     https://developers.telnyx.com/docs/numbers/phone-numbers/number-reservations
     """
-    return _reservation(
-        await TelnyxClient().request(
-            "POST",
-            "/number_reservations",
-            json={"phone_numbers": [{"phone_number": e164}]},
-            timeout=_RESERVE_TIMEOUT,
+    try:
+        return _reservation(
+            await TelnyxClient().request(
+                "POST",
+                "/number_reservations",
+                json={"phone_numbers": [{"phone_number": e164}]},
+                timeout=_RESERVE_TIMEOUT,
+            )
         )
+    except (httpx.HTTPStatusError, ValueError):
+        if (kept := await _own_reservation(e164)) is None:
+            raise
+        return kept
+
+
+async def _own_reservation(e164: str) -> tuple[str, datetime] | None:
+    """The reservation of ``e164`` this account has now, the longest one."""
+    body = await TelnyxClient().request(
+        "GET",
+        "/number_reservations",
+        params={"filter[phone_numbers.phone_number]": e164},
+        timeout=_RESERVE_TIMEOUT,
     )
+    now = datetime.now(timezone.utc)
+    found = [
+        (r["id"], until)
+        for r in body["data"]
+        for n in r.get("phone_numbers") or []
+        if n.get("phone_number") == e164
+        and n.get("status") == "success"
+        and (until := datetime.fromisoformat(n["expired_at"])) > now
+    ]
+    return max(found, key=lambda f: f[1], default=None)
 
 
 async def extend_reservation(reservation_id: str) -> tuple[str, datetime]:

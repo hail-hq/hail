@@ -267,6 +267,10 @@ async def finish_order(
             db, number, offer, nothing_ordered, number_gone, stop_pending
         )
     number.provisioning_metadata = meta
+    if not failed or number_gone:
+        # Kept when the order failed for another reason: the buyer can try
+        # again in the time that is left.
+        await drop_hold(db, number.organization_id, number.e164)
     await db.commit()
     if stopped_for is not None:
         # The approval email then names the next step (pick another number).
@@ -990,7 +994,10 @@ async def acquire_offer(
     # Every check before the order has passed (quote, price, readiness,
     # funds): only now may an unchecked connected-number claim give way. The
     # carrier can still refuse the order after this; the claim stays released.
-    # No transaction is open here, and this runs before the buyer's org lock.
+    # A number on hold elsewhere is refused below: its claim stays.
+    if await held_by_others(db, org, [offer.e164]):
+        raise RetryableError(NUMBER_TAKEN_DETAIL, status_code=409)
+    # No lock is held here, and this runs before the buyer's org lock.
     await _free_unchecked_claim(db, org, quote_id, lk)
     await org_lock(db, org)
     await lock_number(db, offer.e164)
@@ -1023,7 +1030,6 @@ async def acquire_offer(
         # Only for a few minutes: the same request can work after that, and a
         # pending purchase does not skip the number.
         raise RetryableError(NUMBER_TAKEN_DETAIL, status_code=409)
-    await drop_hold(db, org, offer.e164)
     if approval is not None:
         # The verification's hold goes back in the same commit as the
         # order's own hold below: the order now holds the money. If the
@@ -1092,6 +1098,7 @@ async def acquire_offer(
                 "order_id": placed,
                 "order_state": "pending",
             }
+            await drop_hold(db, org, offer.e164)
             await db.commit()
             # The carrier took the order: its reservation stands.
             notify_balance_debited(str(org))

@@ -35,7 +35,8 @@ router = APIRouter(
 )
 
 # Each new hold can leave a reservation at the carrier that only ends with
-# time. Picking through a list stays far below both.
+# time. Picking through a list stays far below both. Extending has its own
+# count, so picking never uses up what a checkout needs.
 _PER_MINUTE = 12
 _PER_HOUR = 40
 
@@ -43,11 +44,9 @@ TAKEN = "This number is not available any more. Request a new quote."
 NOT_HELD = "This number is not on hold for you now. Hold it again first."
 
 
-def _limit(request: Request, org: UUID) -> None:
-    enforce_route_limit(request, "number-hold", _PER_MINUTE, key=str(org))
-    enforce_route_limit(
-        request, "number-hold-hour", _PER_HOUR, key=str(org), per="hour"
-    )
+def _limit(request: Request, org: UUID, name: str) -> None:
+    enforce_route_limit(request, name, _PER_MINUTE, key=str(org))
+    enforce_route_limit(request, f"{name}-hour", _PER_HOUR, key=str(org), per="hour")
 
 
 def _out(hold: NumberHold) -> NumberHoldResponse:
@@ -110,7 +109,7 @@ async def put_number_hold(
     first waits with POST /numbers/pending-purchases.
     """
     org = principal.organization_id
-    _limit(request, org)
+    _limit(request, org, "number-hold")
     quote = await db.scalar(
         select(NumberOffer).where(
             NumberOffer.id == body.quote_id, NumberOffer.organization_id == org
@@ -158,7 +157,7 @@ async def extend_number_hold(
 
     Call it right before you send the buyer to pay. It makes the hold last
     long enough for a checkout, and never shortens it."""
-    _limit(request, principal.organization_id)
+    _limit(request, principal.organization_id, "number-hold-extend")
     hold = await extend_hold(db, principal.organization_id, body.e164)
     if hold is None:
         raise HTTPException(status_code=409, detail=NOT_HELD)
