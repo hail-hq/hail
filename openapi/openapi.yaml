@@ -5471,7 +5471,10 @@ paths:
         "Retry one webhook delivery attempt.\n\nResets it to pending with\
         \ a fresh attempt counter \u2014 the delivery\nworker picks it up and re-sends\
         \ the same event payload to target_url\nshortly after. Useful after fixing\
-        \ an endpoint that was returning\nerrors."
+        \ an endpoint that was returning\nerrors.\n\nA `call.summarized` delivery\
+        \ of a call whose transcript and summary were\ncleared (`transcript_retention_days`\
+        \ in the call settings) is refused\nwith 409 and left as it is: the event\
+        \ is never sent with nothing in it."
       operationId: redeliver_v1_webhooks__sub_id__deliveries__delivery_id__redeliver_post
       parameters:
         - name: sub_id
@@ -5524,6 +5527,10 @@ paths:
               description: Seconds until the current window resets.
               schema:
                 type: integer
+        "409":
+          description:
+            A `call.summarized` delivery of a call whose transcript and
+            summary were cleared. It is left as it is.
         "422":
           description: Validation Error
           content:

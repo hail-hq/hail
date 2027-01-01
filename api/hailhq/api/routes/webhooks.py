@@ -40,8 +40,9 @@ from hailhq.core.http_post import (
     httpx_post,
     validate_webhook_target,
 )
-from hailhq.core.models import WebhookDelivery, WebhookSubscription
+from hailhq.core.models import Call, WebhookDelivery, WebhookSubscription
 from hailhq.core.schemas import (
+    TRANSCRIPT_ERASED_META,
     WebhookDeliveryListResponse,
     WebhookDeliveryResponse,
     WebhookEventCatalogResponse,
@@ -557,6 +558,14 @@ async def list_deliveries(
 @router.post(
     "/{sub_id}/deliveries/{delivery_id}/redeliver",
     response_model=WebhookDeliveryResponse,
+    responses={
+        409: {
+            "description": (
+                "A `call.summarized` delivery of a call whose transcript and "
+                "summary were cleared. It is left as it is."
+            )
+        }
+    },
 )
 async def redeliver(
     sub_id: UUID,
@@ -570,6 +579,10 @@ async def redeliver(
     worker picks it up and re-sends the same event payload to target_url
     shortly after. Useful after fixing an endpoint that was returning
     errors.
+
+    A `call.summarized` delivery of a call whose transcript and summary were
+    cleared (`transcript_retention_days` in the call settings) is refused
+    with 409 and left as it is: the event is never sent with nothing in it.
     """
     await _load_owned(db, sub_id, principal.organization_id)
     stmt = select(WebhookDelivery).where(
@@ -581,6 +594,20 @@ async def redeliver(
         raise HTTPException(
             status_code=http_status.HTTP_404_NOT_FOUND,
             detail="delivery not found",
+        )
+    # The call row is locked for the check, as the delivery worker and the
+    # sweep that clears it do, so a clear cannot slip in before the reset.
+    if row.event_type == WebhookEventType.CALL_SUMMARIZED.value and await db.scalar(
+        select(Call.metadata_.has_key(TRANSCRIPT_ERASED_META))
+        .where(Call.id == row.event_id)
+        .with_for_update(read=True)
+    ):
+        raise HTTPException(
+            status_code=http_status.HTTP_409_CONFLICT,
+            detail=(
+                "This call's transcript and summary were cleared, so this "
+                "event can't be sent again."
+            ),
         )
     await db.execute(
         update(WebhookDelivery)

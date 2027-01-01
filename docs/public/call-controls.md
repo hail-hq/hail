@@ -147,8 +147,9 @@ What is cleared:
 
 A `call.summarized` delivery that still waited when the call was cleared
 (its subscription was off) ends and is not sent later, also when you turn
-the subscription back on or ask for the delivery again: the event is never
-sent with an empty transcript.
+the subscription back on: the event is never sent with an empty transcript.
+Asking for a delivery of a cleared call again is refused with `409`, and the
+delivery stays as it is.
 
 What stays: the call itself (times, length, status, numbers and charges),
 which tools ran and whether they worked, the texts and emails the agent sent

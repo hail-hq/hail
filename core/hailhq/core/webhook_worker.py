@@ -231,9 +231,9 @@ class WebhookWorker:
                     # when the call's transcript is cleared): nothing to send.
                     return
                 if await self._call_was_cleared(session, row):
-                    # Its stored payload no longer holds the summary (a
-                    # delivery asked for again after the clear): it is never
-                    # posted with nothing in it, and ends again.
+                    # Its stored payload no longer holds the summary. The
+                    # redeliver route refuses such a delivery; this is the
+                    # second line: it is never posted with nothing in it.
                     await session.execute(
                         update(WebhookDelivery)
                         .where(WebhookDelivery.id == row.id)

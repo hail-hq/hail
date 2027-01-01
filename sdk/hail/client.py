@@ -1656,6 +1656,9 @@ class _WebhooksResource:
     async def redeliver(
         self, sub_id: str | UUID, delivery_id: str | UUID
     ) -> dict[str, Any]:
+        """Send one delivery again. Raises a 409 API error for a
+        ``call.summarized`` delivery of a call whose transcript and summary
+        were cleared; that delivery is left as it is."""
         return await self._http.request(
             "POST", f"/webhooks/{sub_id}/deliveries/{delivery_id}/redeliver"
         )
