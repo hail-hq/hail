@@ -215,9 +215,16 @@ async def event_payload_to_store(
     The call row is locked first, as the delivery worker does for an
     answer: the sweep holds a stronger lock while it clears, so this waits
     for it and then reads the mark, and a sweep that comes second clears
-    this row on its own pass. Only the kinds that hold content take the
-    lock; every other event is stored as it is."""
+    this row on its own pass. Only an event that holds content, of a call
+    that already ended, takes the lock; every other event is stored as it
+    is."""
     if kind not in _CONTENT_KINDS:
+        return payload
+    # A call that has not ended cannot carry the mark (the sweep reads only
+    # ended calls, SETTLE_DELAY after their end), so its events take no lock
+    # and never wait for another writer of the call row.
+    status = await db.scalar(select(Call.status).where(Call.id == call_id))
+    if status not in TERMINAL_CALL_STATUSES:
         return payload
     erased = await db.scalar(
         select(Call.metadata_.has_key(TRANSCRIPT_ERASED_META))

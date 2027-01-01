@@ -5101,7 +5101,12 @@ async def test_an_event_that_arrives_after_the_clear_keeps_no_words(
     await async_session.execute(
         update(Call)
         .where(Call.id == call_id)
-        .values(metadata_={TRANSCRIPT_ERASED_META: "2030-01-01T00:00:00+00:00"})
+        .values(
+            status="completed",
+            end_reason="normal_hangup",
+            ended_at=datetime.now(timezone.utc),
+            metadata_={TRANSCRIPT_ERASED_META: "2030-01-01T00:00:00+00:00"},
+        )
     )
     await async_session.commit()
     await agent_mod.write_call_event(call_id, "user_turn", {"text": "My name is Sam"})
