@@ -118,7 +118,20 @@ from the Voices column, of the same gender when Hail knows it.
 
 ## Calls in more than one language
 
-Every call stays in its language by default. Turn on
+### When the person asks for another language
+
+Your agent switches on every call, with nothing to turn on. Someone asks
+"Can we speak Spanish?", and the agent hears and speaks Spanish from its
+next answer until they ask for another language. It works for every
+language in the table above that the call's speech recognition and voices
+handle. With your own [voice providers](call-controls.md), those are the
+languages they cover. Asked for a language the call does not have, the
+agent says so in one sentence and goes on in the one it was using.
+
+### Follow the caller without being asked
+
+Otherwise a call stays in its language. To switch as soon as a caller
+speaks another one, turn on
 `follow_caller_language` for an agent, or for one call with `POST /calls`
 ([Agents](agents.md#answer-in-the-callers-language)). Calls without an
 agent use the [workspace call setting](call-controls.md#workspace-call-settings),
@@ -144,12 +157,10 @@ call can hear and speak, the agent answers in it:
 
 The agent switches only when the caller speaks a whole turn in another
 language, or asks for one. A few words of another language keep the
-language it is using. Asked for a language the call cannot speak, the
-agent says so in one sentence and goes on in the language it was using.
-On a call that follows the caller, it never says it cannot speak a
+language it is using. On a call that follows the caller, it never says it cannot speak a
 language it already spoke on the call. With `follow_caller_language` off
-(the default), or on a call language not listed above, every call stays
-in its language from start to end.
+(the default), or on a call language not listed above, a call changes
+language only when the person asks.
 
 Canonical data: [`core/hailhq/core/languages.py`](../../core/hailhq/core/languages.py).
 Voice routing: [`voicebot/hailhq/voicebot/pipeline.py`](../../voicebot/hailhq/voicebot/pipeline.py).

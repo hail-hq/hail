@@ -61,8 +61,11 @@ from hailhq.core.schemas import (
     BROWSER_CONTACTS_META,
     BROWSER_TRIAL_META,
     PASS_TO_PHONE_META,
+    SIGNED_IN_META,
     TERMINAL_CALL_STATUSES,
 )
+from hailhq.core.setup_steps import SETUP_WAYS_META, Way, ways_used
+from hailhq.core.sms_trial import is_verified_trial_phone, trial_hint_applies
 from hailhq.core.webhook_fanout import call_event_data, fanout_call_event
 from sqlalchemy import func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -172,6 +175,26 @@ async def _free_limit(
     return min(limit, seconds)
 
 
+async def _setup_ways(
+    db: AsyncSession, org_id: UUID, contacts: dict[str, str | None]
+) -> list[Way]:
+    """How the agent can send the person their next setup steps
+    (``hailhq.core.setup_steps``): the ways that reach them and were not used
+    yet."""
+    phone = contacts.get("sms")
+    reach: list[Way] = []
+    if (
+        phone
+        and await is_verified_trial_phone(db, org_id, phone)
+        and await trial_hint_applies(db, org_id, phone)
+    ):
+        reach.append("text")
+    if contacts.get("email"):
+        reach.append("email")
+    used = await ways_used(db, org_id) if reach else set()
+    return [way for way in reach if way not in used]
+
+
 async def open_browser_call(
     db: AsyncSession,
     *,
@@ -182,6 +205,7 @@ async def open_browser_call(
     roomless: Collection[UUID] = (),
     keep_call: bool = False,
     pass_to_phone: bool = False,
+    name: str | None = None,
 ) -> Opened | Refusal:
     """Check, price and write the ``Call`` row. Commits when it opens.
 
@@ -195,7 +219,8 @@ async def open_browser_call(
     ``keep_call``: a free one leaves the seconds of a phone call after it.
     ``pass_to_phone``: a caller who asks for a person is passed on, and the
     website rings the person's phone after it (``PASS_TO_PHONE_META``). Only
-    for an agent with people to pass callers to."""
+    for an agent with people to pass callers to.
+    ``name``: the signed-in person's, so the agent knows who it talks to."""
     org_id = organization_id
     agent = await db.get(Agent, agent_id)
     if agent is None or agent.organization_id != org_id:
@@ -309,9 +334,10 @@ async def open_browser_call(
     )
     targets = await handover_targets(db, agent.id)
     business_number = await talk_business_number(db, org_id, agent.id)
+    ways = await _setup_ways(db, org_id, contacts) if free else []
     await db.commit()
     logger.info("browser call_id=%s opened (free=%s)", call.id, free)
-    name = await _name(org_id)
+    workspace_name = await _name(org_id)
     return Opened(
         call,
         {
@@ -320,6 +346,8 @@ async def open_browser_call(
             "transport": BROWSER,
             "browser_identity": browser_identity(call.id),
             BROWSER_TRIAL_META: free,
+            SIGNED_IN_META: {"name": name, "email": bool(contacts.get("email"))},
+            **({SETUP_WAYS_META: ways} if ways else {}),
             **({PASS_TO_PHONE_META: True} if pass_to_phone and targets else {}),
             "organization_id": str(org_id),
             "from_e164": None,
@@ -327,7 +355,7 @@ async def open_browser_call(
             "business_e164": business_number,
             "pbx": False,
             "max_duration_seconds": limit,
-            **agent_metadata(agent, workspace, name, targets),
+            **agent_metadata(agent, workspace, workspace_name, targets),
         },
     )
 

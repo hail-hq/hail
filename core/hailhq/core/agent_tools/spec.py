@@ -20,6 +20,11 @@ from hailhq.core.prompts import fit_to_tools
 from hailhq.core.threads import ThreadScope
 from sqlalchemy.ext.asyncio import AsyncSession
 
+# How a call answered a request for another language (switch_language):
+# ``switched`` (or it spoke that language already), ``unsupported`` (no
+# recognizer or no voice of this call handles it), ``failed`` (it does, but
+# not now). Only ``switched`` changes the call.
+LanguageAnswer = Literal["switched", "unsupported", "failed"]
 RiskTier = Literal["read_only", "session_control", "outbound_send", "customer_api"]
 
 
@@ -155,6 +160,10 @@ class ToolContext:
     # text for the model. None when the agent or workspace does not use the
     # knowledge base (search_knowledge).
     search_knowledge: Callable[[list[str]], Awaitable[str]] | None = None
+    # Move the call's speech recognition and voice to a language (a key of
+    # ``hailhq.core.languages.SUPPORTED_LANGUAGES``). None outside a live
+    # session.
+    switch_language: Callable[[str], Awaitable[LanguageAnswer]] | None = None
 
 
 @dataclass(frozen=True)
@@ -222,6 +231,7 @@ __all__ = [
     "SPOKEN_FALLBACK",
     "BridgeOutcome",
     "BridgeRoute",
+    "LanguageAnswer",
     "Refusal",
     "RiskTier",
     "TimeLimit",

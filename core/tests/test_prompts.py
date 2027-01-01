@@ -92,8 +92,28 @@ def test_callers_who_are_not_members_hear_no_setup_steps() -> None:
     assert "Never mention Hail" in prompts.SETTINGS_HELP_OUTSIDER
 
 
-def test_call_language_section_keeps_the_call_in_its_language() -> None:
-    text = prompts.call_language_section("German")
+def test_a_call_changes_language_when_asked() -> None:
+    """Every call can change, whatever ``follow_caller_language`` says: the
+    tool says whether the language is supported, never the model."""
+    one = prompts.call_language_section("German")
+    many = prompts.call_language_section("English", ["French"])
+    for text in (one, many):
+        assert "use switch_language right away, whatever the language" in text
+        assert "Never say from memory that you can or cannot speak it" in text
+        assert "can't switch" not in text
+    # It answers in the new language only once recognition and voice changed,
+    # and words heard wrong change nothing.
+    assert "Until it says you switched, speak only German." in one
+    assert "misheard: they are no reason to switch" in one
+    assert "Hail" not in one
+
+
+def test_a_call_without_the_switch_tool_keeps_its_language() -> None:
+    text = prompts.call_language_section("German", can_switch=False)
+    assert "switch_language" not in text
+    assert "switch_language" not in prompts.call_language_section(
+        "German", ["French"], can_switch=False
+    )
     assert text.startswith(prompts.CALL_LANGUAGE_HEADING)
     assert "Speak in German for this call." in text
     assert "can't switch languages on this call" in text
@@ -114,10 +134,8 @@ def test_a_language_already_spoken_is_never_refused() -> None:
     assert rule in prompts.call_language_section("English", ["Chinese"])
 
 
-def test_a_call_in_one_language_keeps_mains_text() -> None:
-    """With the setting off (or recognition that hears one language), the
-    section is the one calls had before calls could follow the person."""
-    assert prompts.call_language_section("German") == (
+def test_the_text_of_a_call_that_cannot_change() -> None:
+    assert prompts.call_language_section("German", can_switch=False) == (
         "# Call language\n\n"
         "Speak in German for this call. Speech recognition and your voice are "
         "set up for German only. If asked to speak another language, say in one "
@@ -136,7 +154,9 @@ def test_call_language_section_names_the_other_languages() -> None:
     assert "only when the person clearly speaks a whole turn in it" in text
     assert "or asks for it; then answer in it from then on." in text
     assert "as your instructions allow" not in text
-    assert "a language not named here" in text
+    assert "a language not named here" in prompts.call_language_section(
+        "English", ["Chinese"], can_switch=False
+    )
     # A greeting in Spanish opens the call: the agent starts in Spanish, and
     # the call's own language is still one it follows into.
     opened = prompts.call_language_section("English", ["Chinese", "Spanish"], "Spanish")
@@ -162,19 +182,20 @@ def test_a_call_switches_only_on_a_whole_turn_or_a_request() -> None:
 def test_members_get_steps_to_set_the_call_language() -> None:
     """Only the member version of the settings section (with the help tool)
     offers the steps; the guide has them."""
-    assert "language this call is not set up for" in prompts.SETTINGS_HELP_STUB
+    assert "want calls to start in it, offer the steps" in prompts.SETTINGS_HELP_STUB
+    assert "can't switch" not in prompts.SETTINGS_HELP_STUB
     assert "set the language" not in prompts.SETTINGS_HELP_OUTSIDER
     assert "never offer to change your setup" in prompts.SETTINGS_HELP_OUTSIDER
     guide = prompts.VOICE_CONFIGURATION_HELP
     assert "follow_caller_language" in guide
     # Off by default, and where an owner turns it on for an agent or for
     # calls without one.
-    assert "Following is off by default." in guide
+    assert "Following without being asked is off by default." in " ".join(guide.split())
     assert "Follow the caller's language for an agent" in guide
     assert "for calls without an agent" in guide
     # True with the setting on and off: it points at the language section.
     assert "names more than one language" in guide
-    assert "when it names one, the call stays in it" in guide
+    assert "a person who asks for another language gets it" in " ".join(guide.split())
     assert "its instructions name" not in guide
     assert "voice_config.language" in guide
     assert "Language, then Save" in guide
@@ -226,6 +247,32 @@ def test_other_party_goes_last() -> None:
     assert 'goes to "Sam"' not in section
     assert 'If they told you a different name, they are not "Sam"' in section
     assert "my email" not in prompts.other_party_section("Sam", can_email=False)
+
+
+def test_a_signed_in_person_is_never_asked_for_their_name() -> None:
+    section = prompts.other_party_section("Sam Lee", can_email=True, signed_in=True)
+    assert '"Sam Lee"' in section
+    assert "never ask for it and never say you do not have it" in section
+    # They may play a caller with another name; "me" is still their address.
+    assert "they are playing a caller" in section
+    assert f'recipient_name "{SELF_RECIPIENT}"' in section
+    assert "one of your contacts" not in section
+    no_email = prompts.other_party_section(
+        "Sam Lee", can_email=True, signed_in=True, tool_names=["end_call"]
+    )
+    assert "send_email" not in no_email
+
+
+def test_the_setup_talk_offers_only_the_ways_it_has() -> None:
+    both = prompts.setup_talk_section(["text", "email"])
+    assert "by text or by email" in both
+    assert "never say the steps from memory" in both
+    assert "before any goodbye" in both
+    one = prompts.setup_talk_section(["email"])
+    assert "by email" in one and "by text" not in one.split("before any")[0]
+    none = prompts.setup_talk_section([])
+    assert "send_setup_steps" not in none and "setup steps" not in none
+    assert "do your job from your instructions" in none
 
 
 def test_thanks_alone_does_not_end_the_call() -> None:
@@ -285,15 +332,15 @@ def _sha(text: str) -> str:
 
 # Any change here changes what every agent is told: update on purpose only.
 _VOICE = {
-    (None, None): "0d0286cdfa8e7e694d37bd0d857bd74e0a13f6662d592aa7f429e465720b9837",
+    (None, None): "fbec4f5026dd8bc6a12d463c9ffd36323072e7358645d7134d5525603c8b7533",
     (None, "inbound"): (
-        "f7b1b508a2723e220a03ea45d4ac50ae12076efbff8b40fdf4e8abbe0cf3db65"
+        "475fedf71797979c814469272210ab8785023fa50a64023912da7abb4c897ebc"
     ),
     ("Be kind.", None): (
-        "6eaa6a0a5286f059cedeaf070c5a65f67604c3a134984c77a40d3e719914fada"
+        "39a042262da04c928c7ae82972b59baf73425cde1812ce57c71a13a2122f86c8"
     ),
     ("Be kind.", "inbound"): (
-        "df411d8724c2a487ca4894ba349fedce35cc5de76385d5d0dd7c3d72e9696673"
+        "804167b92f8419e3b6244bf209187c34cda1a4b435946b60e0bf8cb295764191"
     ),
 }
 
@@ -396,7 +443,7 @@ def test_prompt_text_is_pinned() -> None:
         "0bb673f2cf8668f1d9c132c83328a0074bbfe58eff055336a2ac106e0a57d991"
     )
     assert _sha(prompts.VOICE_CONFIGURATION_HELP) == (
-        "92fd1000963cb86a7582adf84a9d42f416d22a08829661b7eb331bd1bfcf3a63"
+        "6229b37f03751418970cbb74e2249cb5ea138a1a353eecf1942087808256f163"
     )
     # The greeting fit and its independent check.
     assert _sha(prompts.greeting_fit_instructions(True)) == (

@@ -10624,7 +10624,8 @@ components:
           description:
             "Answer in the caller's language when they switch to another
             one the call can hear and speak (see https://hail.so/docs/languages#calls-in-more-than-one-language).
-            Off by default: every call stays in the language in voice_config."
+            Off by default: every call stays in the language in voice_config until
+            the person asks for another one."
           default: false
         ai_disclosure_line:
           anyOf:
@@ -10652,9 +10653,10 @@ components:
           description:
             "Agent tools to allow. Omitted: every tool the organization's
             channels support. Empty list: only the tools every call keeps (end_call,
-            extend_call, send_dtmf and wait_for_other_party, plus opt_out_of_calls
-            on calls Hail places, Hail's settings guide when a workspace member is
-            on the line, and search_knowledge when the agent answers from the knowledge
+            extend_call, send_dtmf, switch_language and wait_for_other_party, plus
+            opt_out_of_calls on calls Hail places, Hail's settings guide when a workspace
+            member is on the line, send_setup_steps on a free conversation from the
+            browser, and search_knowledge when the agent answers from the knowledge
             base). HTTP tools and integration_tools stay on with any list."
         max_duration_seconds:
           anyOf:
@@ -10860,7 +10862,8 @@ components:
           description:
             Whether calls answer in the caller's language when they switch
             to another one the call can hear and speak (see https://hail.so/docs/languages#calls-in-more-than-one-language).
-            False keeps every call in the language in voice_config.
+            False keeps every call in the language in voice_config until the person
+            asks for another one.
           default: false
         ai_disclosure_line:
           anyOf:
@@ -11058,7 +11061,8 @@ components:
           description:
             Whether calls answer in the caller's language when they switch
             to another one the call can hear and speak (see https://hail.so/docs/languages#calls-in-more-than-one-language).
-            False keeps every call in the language in voice_config.
+            False keeps every call in the language in voice_config until the person
+            asks for another one.
         ai_disclosure_line:
           anyOf:
             - type: string
@@ -11083,10 +11087,11 @@ components:
           title: Tools
           description:
             New allowed tools; null allows every tool. Calls always keep
-            end_call, extend_call, send_dtmf and wait_for_other_party, plus opt_out_of_calls
-            on calls Hail places, Hail's settings guide when a workspace member is
-            on the line, and search_knowledge when the agent answers from the knowledge
-            base. HTTP tools and integration_tools stay on with any list.
+            end_call, extend_call, send_dtmf, switch_language and wait_for_other_party,
+            plus opt_out_of_calls on calls Hail places, Hail's settings guide when
+            a workspace member is on the line, send_setup_steps on a free conversation
+            from the browser, and search_knowledge when the agent answers from the
+            knowledge base. HTTP tools and integration_tools stay on with any list.
         max_duration_seconds:
           anyOf:
             - type: integer
@@ -11327,7 +11332,8 @@ components:
             "Answer in the caller's language when they switch to another
             one the call can hear and speak (see https://hail.so/docs/languages#calls-in-more-than-one-language).
             Omitted or null: the agent's setting, else the workspace's (off unless
-            turned on). False keeps the call in the language in voice_config."
+            turned on). False keeps the call in the language in voice_config until
+            the person asks for another one."
         voice_config:
           $ref: "#/components/schemas/VoiceConfig"
           description:
@@ -11356,9 +11362,10 @@ components:
           description:
             "Agent tools to allow on this call. Omitted: every tool the
             organization's configured channels support (new channels appear automatically).
-            Empty list: only the tools every call keeps (end_call, extend_call, send_dtmf
-            and wait_for_other_party, plus opt_out_of_calls on calls Hail places,
-            Hail's settings guide when a workspace member is on the line, and search_knowledge
+            Empty list: only the tools every call keeps (end_call, extend_call, send_dtmf,
+            switch_language and wait_for_other_party, plus opt_out_of_calls on calls
+            Hail places, Hail's settings guide when a workspace member is on the
+            line, send_setup_steps on a free conversation from the browser, and search_knowledge
             when the agent answers from the knowledge base). A saved agent's HTTP
             tools and integration tools (the agent's integration_tools) stay on with
             any list. Tool names are validated against the server's registry."

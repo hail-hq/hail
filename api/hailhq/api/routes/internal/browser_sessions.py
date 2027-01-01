@@ -28,6 +28,7 @@ from hailhq.core.browser_calls import (
 from hailhq.core.call_end_reasons import CallEndReason
 from hailhq.core.config import settings
 from hailhq.core.db import get_session
+from hailhq.core.directory import member_name
 from hailhq.core.livekit import LiveKitClient
 from hailhq.core.models import Call, OrganizationMember, User
 from hailhq.core.pool import phone_proved_by_code
@@ -68,7 +69,8 @@ class Start(BaseModel):
     # Becomes the call id: a start sent twice opens one conversation.
     request_id: UUID
     # The signed-in person's own address and phone. Each is kept only when
-    # the workspace confirmed it.
+    # the workspace confirmed it. The address also tells the agent the
+    # person's name.
     email_recipient: str | None = Field(default=None, max_length=254)
     sms_recipient: str | None = Field(default=None, max_length=20)
     # The signup test run: the user whose phone can ring after this
@@ -205,6 +207,11 @@ async def start(
         },
         keep_call=ring_user is not None,
         pass_to_phone=passes,
+        name=(
+            await member_name(db, org, body.email_recipient)
+            if body.email_recipient
+            else None
+        ),
     )
     opened = await ask()
     if opened is Refusal.ALREADY_RUNNING:

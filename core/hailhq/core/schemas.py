@@ -342,6 +342,10 @@ BROWSER_CONTACTS_META = "browser_contacts"
 # agent says it passes them on and ends the conversation. The person's own
 # phone rings next, as a test run's passed call (hailhq.core.welcome_calls).
 PASS_TO_PHONE_META = "pass_to_phone"
+# In a browser conversation's dispatch: the person signed in to it, as
+# ``{"name": ..., "email": whether their email is confirmed}``. Never on the
+# call row, which the API and webhooks show.
+SIGNED_IN_META = "signed_in"
 
 
 def is_free_talk(transport: str, metadata: dict | None) -> bool:
@@ -454,7 +458,7 @@ class CallCreate(ConsentAttestationMixin):
             "https://hail.so/docs/languages#calls-in-more-than-one-language). "
             "Omitted or null: the agent's setting, else the workspace's (off "
             "unless turned on). False keeps the call in the language in "
-            "voice_config."
+            "voice_config until the person asks for another one."
         ),
     )
     voice_config: VoiceConfig = Field(
@@ -521,9 +525,11 @@ class CallCreate(ConsentAttestationMixin):
             "Agent tools to allow on this call. Omitted: every tool the "
             "organization's configured channels support (new channels appear "
             "automatically). Empty list: only the tools every call keeps "
-            "(end_call, extend_call, send_dtmf and wait_for_other_party, "
+            "(end_call, extend_call, send_dtmf, switch_language and "
+            "wait_for_other_party, "
             "plus opt_out_of_calls on calls Hail places, Hail's settings "
-            "guide when a workspace member is on the line, and "
+            "guide when a workspace member is on the line, "
+            "send_setup_steps on a free conversation from the browser, and "
             "search_knowledge when the agent answers from the "
             "knowledge base). A saved agent's HTTP tools and integration "
             "tools (the agent's integration_tools) stay on with any list. "
@@ -1921,7 +1927,9 @@ RESERVED_TOOL_NAMES = frozenset(
         "search_knowledge",
         "send_dtmf",
         "send_email",
+        "send_setup_steps",
         "send_sms",
+        "switch_language",
         "thread_history",
         "transfer_call",
         "wait_for_other_party",
@@ -2360,7 +2368,8 @@ class AgentCreate(BaseModel):
             "Answer in the caller's language when they switch to another one "
             "the call can hear and speak (see "
             "https://hail.so/docs/languages#calls-in-more-than-one-language). "
-            "Off by default: every call stays in the language in voice_config."
+            "Off by default: every call stays in the language in voice_config "
+            "until the person asks for another one."
         ),
     )
     ai_disclosure_line: str | None = Field(
@@ -2385,9 +2394,11 @@ class AgentCreate(BaseModel):
         description=(
             "Agent tools to allow. Omitted: every tool the organization's "
             "channels support. Empty list: only the tools every call keeps "
-            "(end_call, extend_call, send_dtmf and wait_for_other_party, "
+            "(end_call, extend_call, send_dtmf, switch_language and "
+            "wait_for_other_party, "
             "plus opt_out_of_calls on calls Hail places, Hail's settings "
-            "guide when a workspace member is on the line, and "
+            "guide when a workspace member is on the line, "
+            "send_setup_steps on a free conversation from the browser, and "
             "search_knowledge when the agent answers from the "
             "knowledge base). HTTP tools and integration_tools stay on with "
             "any list."
@@ -2548,7 +2559,8 @@ class AgentUpdate(BaseModel):
             "Whether calls answer in the caller's language when they switch "
             "to another one the call can hear and speak (see "
             "https://hail.so/docs/languages#calls-in-more-than-one-language). "
-            "False keeps every call in the language in voice_config."
+            "False keeps every call in the language in voice_config until the "
+            "person asks for another one."
         ),
     )
     ai_disclosure_line: str | None = Field(
@@ -2563,9 +2575,12 @@ class AgentUpdate(BaseModel):
         default=None,
         description=(
             "New allowed tools; null allows every tool. Calls always keep "
-            "end_call, extend_call, send_dtmf and wait_for_other_party, plus "
+            "end_call, extend_call, send_dtmf, switch_language and "
+            "wait_for_other_party, plus "
             "opt_out_of_calls on calls Hail places, Hail's settings guide "
-            "when a workspace member is on the line, and search_knowledge when the agent answers from the "
+            "when a workspace member is on the line, send_setup_steps on a "
+            "free conversation from the browser, and search_knowledge when "
+            "the agent answers from the "
             "knowledge base. HTTP tools and integration_tools stay on with "
             "any list."
         ),
@@ -2690,7 +2705,8 @@ class AgentResponse(BaseModel):
             "Whether calls answer in the caller's language when they switch "
             "to another one the call can hear and speak (see "
             "https://hail.so/docs/languages#calls-in-more-than-one-language). "
-            "False keeps every call in the language in voice_config."
+            "False keeps every call in the language in voice_config until the "
+            "person asks for another one."
         ),
     )
     ai_disclosure_line: str | None = Field(

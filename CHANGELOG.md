@@ -4,6 +4,10 @@ All notable changes to Hail are documented here. The format is based on [Keep a 
 
 ## [Unreleased]
 
+### Added
+
+- Calls: your agent switches to another language when the person asks for it, in any language the call supports; on a conversation from the browser it knows who is signed in and sends the next setup steps by text or email.
+
 ### Fixed
 
 - Knowledge base: spreadsheets and CSV files with millions of rows are read to the end.
