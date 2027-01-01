@@ -7,6 +7,7 @@ All notable changes to Hail are documented here. The format is based on [Keep a 
 ### Added
 
 - Signup: ask your agent for a person while you talk to it in the browser, and your phone rings with a test customer the agent passes on to you (internal API for the console).
+- Agents: a new agent gets its own email inbox, named after it. The agent response lists its addresses in `email_inboxes`. Create it with `email_enabled: false` for no email inbox.
 
 ## [0.79.1] (2026-12-31)
 

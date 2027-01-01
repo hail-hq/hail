@@ -14,32 +14,53 @@ and the send switch stay on the domain.
 
 The workspace's plan sets how many email inboxes it may create
 (``hailhq.core.plans.email_inbox_limit``).
+
+A new agent that answers email gets one by itself, named after it
+(``give_agent_inbox``, called by POST /agents).
 """
 
 from __future__ import annotations
 
+import logging
+import re
+import unicodedata
+from dataclasses import dataclass
 from datetime import datetime, timezone
 from typing import Annotated, Any
 from uuid import UUID
 
+from anyascii import anyascii
 from fastapi import APIRouter, Depends, HTTPException, Response
 from fastapi import status as http_status
 from hailhq.api.audit import actor_of, write_audit_log
 from hailhq.api.deps import Principal, get_current_principal
 from hailhq.api.ratelimit import GENERAL_RATE_LIMITED_RESPONSES
-from hailhq.api.routes.email_domains import email_route_agent, turn_email_on
+from hailhq.api.routes.email_domains import (
+    email_route_agent,
+    new_hail_mail_row,
+    refuse_unready_domain,
+    turn_email_on,
+)
 from hailhq.core.db import get_session, org_lock
 from hailhq.core.email_sender import inbox_address
+from hailhq.core.hail_mail import OPERATOR_MAILBOXES
 from hailhq.core.models import Agent, EmailDomain, EmailInbox
 from hailhq.core.plans import email_inbox_limit
 from hailhq.core.schemas import (
+    AgentEmailInbox,
+    EmailAgentScope,
     EmailInboxCreate,
     EmailInboxListResponse,
     EmailInboxPatch,
     EmailInboxResponse,
+    NoEmailInboxReason,
 )
+from pydantic import ValidationError
 from sqlalchemy import func, select
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
+
+logger = logging.getLogger(__name__)
 
 router = APIRouter(tags=["email-inboxes"], responses=GENERAL_RATE_LIMITED_RESPONSES)
 
@@ -112,6 +133,299 @@ async def _refuse_taken_name(
             status_code=http_status.HTTP_409_CONFLICT,
             detail=f"this email domain already has an email inbox named {name!r}",
         )
+
+
+async def _limit_reached(db: AsyncSession, organization_id: UUID) -> int | None:
+    """The workspace's limit of email inboxes when it has that many, else
+    None. Call under ``org_lock``, so two creations cannot both take the last
+    place."""
+    limit = await email_inbox_limit(db, organization_id)
+    if limit is None:
+        return None
+    count = await db.scalar(
+        select(func.count(EmailInbox.id)).where(
+            EmailInbox.organization_id == organization_id
+        )
+    )
+    return limit if (count or 0) >= limit else None
+
+
+# The longest name an email inbox can have (``LOCAL_PREFIX``).
+_NAME_MAX = 20
+# The name of an email inbox whose agent's name has no letter or digit.
+_PLAIN_NAME = "agent"
+# Who may write to the email inbox a new agent gets by itself: anyone, so the
+# agent answers the people it is there for from its first mail. An email
+# inbox made by hand keeps the route's own default (``EmailInboxCreate``).
+NEW_AGENT_INBOX_SCOPE: EmailAgentScope = "anyone"
+
+
+def _valid_name(name: str) -> str | None:
+    """``name`` as POST /email-domains/{id}/inboxes would store it, or None
+    when that route would refuse it: one rule for every email inbox name."""
+    try:
+        return EmailInboxCreate(name=name).name
+    except ValidationError:
+        return None
+
+
+def inbox_name_for(agent_name: str) -> str:
+    """An agent's name as the name of its email inbox: its letters and digits
+    in lowercase Latin letters, every run of anything else one '-'. Accents
+    fold to their letter and other scripts are written in Latin letters. A
+    name with no letter or digit (only symbols or emoji) gives a plain name."""
+    # An apostrophe joins what it sits in: "O'Neil" is "oneil".
+    joined = re.sub(r"['’ʼ`]", "", agent_name)
+    # Letters, marks and digits only, so a symbol never turns into a word.
+    kept = "".join(ch if unicodedata.category(ch)[0] in "LMN" else " " for ch in joined)
+    plain = re.sub(r"['`]", "", anyascii(kept)).lower()
+    name = re.sub(r"[^a-z0-9]+", "-", plain).strip("-")[:_NAME_MAX].strip("-")
+    return _valid_name(name) or _PLAIN_NAME
+
+
+def _numbered(name: str, n: int) -> str:
+    """``name`` for n = 1, else ``name-n``, cut so the number still fits."""
+    if n == 1:
+        return name
+    suffix = f"-{n}"
+    return name[: _NAME_MAX - len(suffix)].rstrip("-") + suffix
+
+
+@dataclass(frozen=True)
+class NewAgentInbox:
+    """What ``give_agent_inbox`` did: the email inbox and its domain, or the
+    reason there is none."""
+
+    domain: EmailDomain | None = None
+    inbox: EmailInbox | None = None
+    # False for an email inbox that was there with no agent.
+    created: bool = False
+    # True when the workspace's hail-mail address was made here too.
+    domain_created: bool = False
+    reason: NoEmailInboxReason | None = None
+
+
+async def _agent_domain(
+    db: AsyncSession, organization_id: UUID
+) -> tuple[EmailDomain, bool]:
+    """Where a new agent's email inbox goes, its row locked: the workspace's
+    own domain when an agent may answer its mail (``refuse_unready_domain``,
+    as for an email inbox made by hand), else its hail-mail address. Oldest
+    first. A workspace with no hail-mail address gets one here, as on its
+    first send; the flag says so."""
+    rows = (
+        (
+            await db.execute(
+                select(EmailDomain)
+                .where(EmailDomain.organization_id == organization_id)
+                .order_by(EmailDomain.created_at, EmailDomain.id)
+                .with_for_update()
+            )
+        )
+        .scalars()
+        .all()
+    )
+    for sd in rows:
+        if sd.kind != "custom":
+            continue
+        try:
+            refuse_unready_domain(
+                sd,
+                field="agent_id",
+                inbound_enabled=sd.inbound_enabled,
+                sends_enabled=sd.sends_enabled,
+            )
+        except HTTPException:
+            continue
+        return sd, False
+    for sd in rows:
+        if sd.kind == "hail_mail":
+            return sd, False
+    sd = new_hail_mail_row(organization_id)
+    try:
+        async with db.begin_nested():
+            db.add(sd)
+            await db.flush()
+    except IntegrityError:
+        # A first send or the workspace's setup made the address at the same
+        # moment, without this lock: use that row (``resolve_hail_mail_sender``
+        # does the same). None: another workspace holds the prefix.
+        made = (
+            await db.execute(
+                select(EmailDomain)
+                .where(
+                    EmailDomain.organization_id == organization_id,
+                    EmailDomain.kind == "hail_mail",
+                )
+                .order_by(EmailDomain.created_at, EmailDomain.id)
+                .limit(1)
+                .with_for_update()
+            )
+        ).scalar_one_or_none()
+        if made is None:
+            raise
+        return made, False
+    return sd, True
+
+
+async def _new_agent_inbox(db: AsyncSession, agent: Agent) -> NewAgentInbox:
+    org = agent.organization_id
+    # The same locks as POST /email-domains/{id}/inboxes, so the two never
+    # pick one name at the same moment.
+    await org_lock(db, org)
+    sd, domain_created = await _agent_domain(db, org)
+    existing = {
+        row.local_part: row
+        for row in (
+            await db.execute(
+                select(EmailInbox).where(EmailInbox.email_domain_id == sd.id)
+                # Rows as the database has them now: deleting an agent
+                # clears its email inboxes there, not in this session.
+                .execution_options(populate_existing=True)
+            )
+        ).scalars()
+    }
+    base = inbox_name_for(agent.name)
+    # Every name of one base is taken at most once per email inbox, so the
+    # count of rows bounds the search.
+    for n in range(1, len(existing) + len(OPERATOR_MAILBOXES) + 3):
+        name = _valid_name(_numbered(base, n))
+        if name is None or name in OPERATOR_MAILBOXES:
+            continue
+        if sd.kind == "hail_mail" and name == sd.local_prefix_name:
+            # The address's own name (``_refuse_taken_name``).
+            continue
+        inbox = existing.get(name)
+        if inbox is None:
+            break
+        if n > 1 or inbox.email_agent_id is not None or agent.status != "live":
+            # Only the agent's own name is taken over, never a numbered one.
+            # One that has an agent is never touched. A paused agent takes
+            # over none either: it would stop the address being answered.
+            continue
+        # Left with no agent (its agent was deleted). Read it again, locked:
+        # DELETE /email-inboxes/{id} does not wait on the locks held here.
+        inbox = (
+            await db.execute(
+                select(EmailInbox)
+                .where(EmailInbox.id == inbox.id)
+                .with_for_update()
+                .execution_options(populate_existing=True)
+            )
+        ).scalar_one_or_none()
+        if inbox is None:
+            # Deleted a moment ago: the name is free.
+            break
+        if inbox.email_agent_id is None:
+            # This agent answers it now, for the senders the email inbox was
+            # set to answer.
+            inbox.email_agent_id = agent.id
+            inbox.updated_at = datetime.now(timezone.utc)
+            await db.flush()
+            return NewAgentInbox(sd, inbox, domain_created=domain_created)
+    else:
+        # The domain stays: a hail-mail address made here is kept and audited.
+        return NewAgentInbox(sd, domain_created=domain_created, reason="unavailable")
+    if await _limit_reached(db, org) is not None:
+        return NewAgentInbox(sd, domain_created=domain_created, reason="plan_limit")
+    inbox = EmailInbox(
+        organization_id=org,
+        email_domain_id=sd.id,
+        local_part=name,
+        email_agent_id=agent.id,
+        email_agent_scope=NEW_AGENT_INBOX_SCOPE,
+    )
+    db.add(inbox)
+    await db.flush()
+    return NewAgentInbox(sd, inbox, created=True, domain_created=domain_created)
+
+
+async def give_agent_inbox(db: AsyncSession, agent: Agent) -> NewAgentInbox:
+    """Give a new agent its own email inbox, named after it, so it answers
+    email with no further step. Call in the transaction that creates the
+    agent, after its row is flushed; the caller commits.
+
+    A name an agent's email inbox on the domain already has gets a number:
+    ``front-desk-2``. An email inbox of that name with no agent is connected
+    to this agent instead, and keeps who it answers. One made here answers
+    anyone (``NEW_AGENT_INBOX_SCOPE``).
+
+    The agent is created all the same when it gets none: created with Email
+    off, the plan allows no more email inboxes, or one could not be made now.
+    Never raises: the work runs in its own savepoint, so an error here leaves
+    the agent as it was."""
+    if not agent.email_enabled:
+        return NewAgentInbox(reason="email_off")
+    try:
+        async with db.begin_nested():
+            return await _new_agent_inbox(db, agent)
+    except Exception:
+        # Any error: the agent is created with or without its email inbox.
+        logger.warning("no email inbox made for new agent %s", agent.id, exc_info=True)
+        return NewAgentInbox(reason="unavailable")
+
+
+async def audit_agent_inbox(principal: Principal, made: NewAgentInbox) -> None:
+    """The audit lines of the email inbox a new agent got: the one a
+    hand-made or hand-changed email inbox writes, marked ``with_agent``."""
+    if made.domain is None:
+        return
+    if made.domain_created:
+        # The line POST /email-domains writes for a hail-mail address.
+        actor_user_id, actor_kind = actor_of(principal)
+        await write_audit_log(
+            organization_id=principal.organization_id,
+            api_key_id=principal.api_key_id,
+            action="email_domain.create",
+            resource_type="email_domain",
+            resource_id=made.domain.id,
+            payload={
+                "kind": "hail_mail",
+                "domain": made.domain.domain,
+                "with_agent": True,
+            },
+            actor_user_id=actor_user_id,
+            actor_kind=actor_kind,
+        )
+    if made.inbox is None:
+        return
+    await _audit(
+        principal,
+        # A takeover is logged as the change PATCH /email-inboxes/{id} logs.
+        "email_inbox.create" if made.created else "email_inbox.patch",
+        made.inbox.id,
+        {
+            "email_domain_id": str(made.domain.id),
+            "name": made.inbox.local_part,
+            "agent_id": str(made.inbox.email_agent_id),
+            "agent_scope": made.inbox.email_agent_scope,
+            "with_agent": True,
+        },
+    )
+
+
+async def agent_email_inboxes(
+    db: AsyncSession, agent_ids: list[UUID]
+) -> dict[UUID, list[AgentEmailInbox]]:
+    """The email inboxes each agent answers, oldest first."""
+    out: dict[UUID, list[AgentEmailInbox]] = {}
+    if not agent_ids:
+        return out
+    rows = await db.execute(
+        select(EmailInbox, EmailDomain)
+        .join(EmailDomain, EmailDomain.id == EmailInbox.email_domain_id)
+        .where(EmailInbox.email_agent_id.in_(agent_ids))
+        .order_by(EmailInbox.created_at, EmailInbox.id)
+    )
+    for inbox, sd in rows:
+        out.setdefault(inbox.email_agent_id, []).append(
+            AgentEmailInbox(
+                id=inbox.id,
+                address=inbox_address(sd, inbox.local_part),
+                agent_scope=inbox.email_agent_scope,
+            )
+        )
+    return out
 
 
 async def _agent_for(
@@ -217,19 +531,15 @@ async def create_email_inbox(
     # One creation at a time per workspace, so two cannot both take the last place.
     await org_lock(db, org)
     sd = await _domain(db, org, domain_id, lock=True)
-    limit = await email_inbox_limit(db, org)
+    limit = await _limit_reached(db, org)
     if limit is not None:
-        count = await db.scalar(
-            select(func.count(EmailInbox.id)).where(EmailInbox.organization_id == org)
+        raise HTTPException(
+            status_code=http_status.HTTP_403_FORBIDDEN,
+            detail=(
+                f"This workspace can have up to {limit} email inboxes, and "
+                "it has that many. A bigger plan allows more."
+            ),
         )
-        if (count or 0) >= limit:
-            raise HTTPException(
-                status_code=http_status.HTTP_403_FORBIDDEN,
-                detail=(
-                    f"This workspace can have up to {limit} email inboxes, and "
-                    "it has that many. A bigger plan allows more."
-                ),
-            )
     await _refuse_taken_name(db, sd, body.name)
     agent = (
         await _agent_for(db, org, sd, body.agent_id)

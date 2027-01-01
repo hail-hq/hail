@@ -908,6 +908,28 @@
      "email_enabled": {
       "type": "boolean"
      },
+     "email_inboxes": {
+      "items": {
+       "properties": {
+        "address": {
+         "type": "string"
+        },
+        "agent_scope": {
+         "enum": [
+          "members",
+          "anyone"
+         ],
+         "type": "string"
+        },
+        "id": {
+         "format": "uuid",
+         "type": "string"
+        }
+       },
+       "type": "object"
+      },
+      "type": "array"
+     },
      "first_message": {
       "anyOf": [
        {
@@ -977,6 +999,21 @@
      },
      "name": {
       "type": "string"
+     },
+     "no_email_inbox_reason": {
+      "anyOf": [
+       {
+        "enum": [
+         "email_off",
+         "plan_limit",
+         "unavailable"
+        ],
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ]
      },
      "organization_id": {
       "format": "uuid",
@@ -1820,6 +1857,28 @@
      "email_enabled": {
       "type": "boolean"
      },
+     "email_inboxes": {
+      "items": {
+       "properties": {
+        "address": {
+         "type": "string"
+        },
+        "agent_scope": {
+         "enum": [
+          "members",
+          "anyone"
+         ],
+         "type": "string"
+        },
+        "id": {
+         "format": "uuid",
+         "type": "string"
+        }
+       },
+       "type": "object"
+      },
+      "type": "array"
+     },
      "first_message": {
       "anyOf": [
        {
@@ -1889,6 +1948,21 @@
      },
      "name": {
       "type": "string"
+     },
+     "no_email_inbox_reason": {
+      "anyOf": [
+       {
+        "enum": [
+         "email_off",
+         "plan_limit",
+         "unavailable"
+        ],
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ]
      },
      "organization_id": {
       "format": "uuid",
@@ -3998,6 +4072,28 @@
         "email_enabled": {
          "type": "boolean"
         },
+        "email_inboxes": {
+         "items": {
+          "properties": {
+           "address": {
+            "type": "string"
+           },
+           "agent_scope": {
+            "enum": [
+             "members",
+             "anyone"
+            ],
+            "type": "string"
+           },
+           "id": {
+            "format": "uuid",
+            "type": "string"
+           }
+          },
+          "type": "object"
+         },
+         "type": "array"
+        },
         "first_message": {
          "anyOf": [
           {
@@ -4067,6 +4163,21 @@
         },
         "name": {
          "type": "string"
+        },
+        "no_email_inbox_reason": {
+         "anyOf": [
+          {
+           "enum": [
+            "email_off",
+            "plan_limit",
+            "unavailable"
+           ],
+           "type": "string"
+          },
+          {
+           "type": "null"
+          }
+         ]
         },
         "organization_id": {
          "format": "uuid",
@@ -8236,6 +8347,28 @@
      "email_enabled": {
       "type": "boolean"
      },
+     "email_inboxes": {
+      "items": {
+       "properties": {
+        "address": {
+         "type": "string"
+        },
+        "agent_scope": {
+         "enum": [
+          "members",
+          "anyone"
+         ],
+         "type": "string"
+        },
+        "id": {
+         "format": "uuid",
+         "type": "string"
+        }
+       },
+       "type": "object"
+      },
+      "type": "array"
+     },
      "first_message": {
       "anyOf": [
        {
@@ -8305,6 +8438,21 @@
      },
      "name": {
       "type": "string"
+     },
+     "no_email_inbox_reason": {
+      "anyOf": [
+       {
+        "enum": [
+         "email_off",
+         "plan_limit",
+         "unavailable"
+        ],
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ]
      },
      "organization_id": {
       "format": "uuid",

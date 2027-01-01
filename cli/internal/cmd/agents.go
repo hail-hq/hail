@@ -621,6 +621,14 @@ func printAgent(opts *Options, a *client.AgentResponse, banner bool) error {
 	fmt.Fprintf(opts.Stdout, "  Calls:         %s\n", yesNo(a.VoiceEnabled))
 	fmt.Fprintf(opts.Stdout, "  Texts:         %s\n", yesNo(a.SmsEnabled))
 	fmt.Fprintf(opts.Stdout, "  Email:         %s\n", yesNo(a.EmailEnabled == nil || *a.EmailEnabled))
+	if a.EmailInboxes != nil {
+		for _, inbox := range *a.EmailInboxes {
+			fmt.Fprintf(opts.Stdout, "  Email inbox:   %s\n", inbox.Address)
+		}
+	}
+	if a.NoEmailInboxReason != nil {
+		fmt.Fprintf(opts.Stdout, "  Email inbox:   none (%s)\n", *a.NoEmailInboxReason)
+	}
 	fmt.Fprintf(opts.Stdout, "  Knowledge:     %s\n", yesNo(a.Knowledge != nil && *a.Knowledge))
 	fmt.Fprintf(opts.Stdout, "  Follow caller: %s\n", yesNo(a.FollowCallerLanguage != nil && *a.FollowCallerLanguage))
 	if a.MaxDurationSeconds != nil {

@@ -2424,7 +2424,15 @@ class AgentCreate(BaseModel):
     )
     email_enabled: bool = Field(
         default=True,
-        description="Answer email on addresses that route email to this agent.",
+        description=(
+            "Answer email on addresses that route email to this agent. While "
+            "true, a new agent gets its own email inbox, named after it; "
+            "false creates none. That email inbox answers anyone: every "
+            "sender gets a reply, the agent can use its tools for them (the "
+            "team directory is left out for senders outside the workspace), "
+            "and each reply is charged. PATCH /email-inboxes/{id} with "
+            "agent_scope members limits it to the workspace's members."
+        ),
     )
     knowledge: bool = Field(
         default=True,
@@ -2646,6 +2654,21 @@ class AgentUpdate(BaseModel):
         return v
 
 
+class AgentEmailInbox(BaseModel):
+    id: UUID = Field(description="The email inbox's id.")
+    address: str = Field(description="The address people write to.")
+    agent_scope: Literal["members", "anyone"] = Field(
+        description=(
+            "Who the agent answers at this address: members (workspace "
+            "members, and people replying to mail the agent sent) or anyone."
+        )
+    )
+
+
+# Why a new agent has no email inbox of its own.
+NoEmailInboxReason = Literal["email_off", "plan_limit", "unavailable"]
+
+
 class AgentResponse(BaseModel):
     model_config = ConfigDict(from_attributes=True)
 
@@ -2685,6 +2708,20 @@ class AgentResponse(BaseModel):
     sms_enabled: bool = Field(description="Whether the agent answers texts.")
     email_enabled: bool = Field(
         default=True, description="Whether the agent answers email."
+    )
+    email_inboxes: list[AgentEmailInbox] = Field(
+        default_factory=list,
+        description="The email inboxes this agent answers, oldest first.",
+    )
+    no_email_inbox_reason: NoEmailInboxReason | None = Field(
+        default=None,
+        description=(
+            "Only on the response to POST /agents, when the new agent got no "
+            "email inbox of its own: email_off (created with email_enabled "
+            "false), plan_limit (the plan allows no more email inboxes), or "
+            "unavailable (no email inbox could be made now). Null when it got "
+            "one, listed in email_inboxes."
+        ),
     )
     knowledge: bool = Field(
         default=False,

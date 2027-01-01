@@ -53,10 +53,9 @@ from hailhq.api.ratelimit import (
 )
 from hailhq.api.route_prefixes import request_mount_prefix
 from hailhq.api.routes.email_domains import (
-    compose_hail_mail_address,
     first_pending_custom,
     get_email_provider,
-    resolve_hail_mail_prefixes,
+    new_hail_mail_row,
     taken_workspace_prefix_detail,
     verified_senders,
 )
@@ -283,22 +282,8 @@ async def resolve_hail_mail_sender(
     # distinct address instead of colliding on one deployment-wide default. Either
     # helper still bubbles a 503 if the base domain / workspace prefix is
     # unconfigured — the right response for a tenant who hasn't set up mail.
-    workspace_prefix, name_prefix = resolve_hail_mail_prefixes(
-        None, None, organization_id
-    )
-    address = compose_hail_mail_address(workspace_prefix, name_prefix)
-    sd = EmailDomain(
-        organization_id=organization_id,
-        kind="hail_mail",
-        domain=address,
-        local_prefix_workspace=workspace_prefix,
-        local_prefix_name=name_prefix,
-        verification_status="verified",
-        dns_records=[],
-        mail_from_domain=None,
-        provider="ses",
-        verified_at=datetime.now(timezone.utc),
-    )
+    sd = new_hail_mail_row(organization_id)
+    workspace_prefix = sd.local_prefix_workspace
     db.add(sd)
     try:
         await db.flush()
