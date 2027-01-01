@@ -8,6 +8,10 @@ All notable changes to Hail are documented here. The format is based on [Keep a 
 
 - Keep a phone number on hold for a few minutes while you decide: no other workspace can take it until then (`PUT /v1/numbers/hold`).
 
+### Fixed
+
+- Knowledge base: searches order the passages they find by how well each answers the question, so the agent reads the right file first more often.
+
 ## [0.81.0] (2027-01-02)
 
 Your agent switches language when the person asks for it, and a person trying it from the browser gets their next setup steps sent to them.
@@ -122,7 +126,6 @@ Component versions cut alongside this release:
 
 ### Fixed
 
-- Knowledge base: searches order the passages they find by how well each answers the question, so the agent reads the right file first more often.
 - Calls: when the caller says something while the agent gets its answer ready, and that answer already covers it, like "Are you there?", the agent does not reply to it again a turn late. New questions said meanwhile still get their answer.
 - Numbers: a number you picked from the list is found again when you buy it or check its price again, also in countries where the carrier does not answer a search for the whole number.
 
