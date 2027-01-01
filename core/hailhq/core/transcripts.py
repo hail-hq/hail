@@ -182,6 +182,8 @@ async def erase_call_content(db: AsyncSession, call: Call) -> None:
             WebhookDelivery.payload.has_key("data"),
         )
         .values(
+            # The receiving endpoint may have answered with the payload.
+            response_body=None,
             payload=WebhookDelivery.payload.op("||")(
                 func.jsonb_build_object(
                     "data",
@@ -189,7 +191,7 @@ async def erase_call_content(db: AsyncSession, call: Call) -> None:
                         cast({"transcript": [], "summary": None}, JSONB)
                     ),
                 )
-            )
+            ),
         )
         .execution_options(synchronize_session=False)
     )

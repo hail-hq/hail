@@ -141,7 +141,8 @@ What is cleared:
 - what was said on the call (`transcript` in `GET /v1/calls/{call_id}` is
   then empty),
 - what the agent passed to its tools during the call,
-- the transcript and summary in the stored `call.summarized` deliveries,
+- the transcript and summary in the stored `call.summarized` deliveries, and
+  the answer your endpoint gave to each (it can repeat them),
 - the text of the call's summary emails in Hail.
 
 What stays: the call itself (times, length, status, numbers and charges),

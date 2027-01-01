@@ -187,13 +187,20 @@ async def test_the_summary_event_goes_out_before_the_call_is_cleared(
     await async_session.execute(
         update(WebhookDelivery)
         .where(WebhookDelivery.id == delivery.id)
-        .values(status="succeeded")
+        .values(
+            status="succeeded",
+            response_status=200,
+            # An endpoint that answers with what it got.
+            response_body=f'{{"received": {{"summary": "{SUMMARY}"}}}}',
+        )
     )
     await async_session.commit()
     assert await _sweep(async_session) == [call_id]
     [delivery] = await _deliveries(async_session, call_id)
     data = delivery.payload["data"]
     assert data["transcript"] == [] and data["summary"] is None
+    assert delivery.response_body is None
+    assert delivery.response_status == 200 and delivery.status == "succeeded"
     # The rest of what was sent stays readable in the delivery log.
     assert data["id"] == str(call_id)
     assert delivery.payload["organization_id"] == str(org)
