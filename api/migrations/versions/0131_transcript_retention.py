@@ -9,8 +9,8 @@ A call carries its own value in ``calls.metadata`` from its start. The
 partial index lets the sweep (``hailhq.core.transcripts``) read only the
 calls that carry one and are not cleared yet.
 
-Revision ID: 0130
-Revises: 0129
+Revision ID: 0131
+Revises: 0130
 Create Date: 2027-01-02 00:00:00.000000
 
 """
@@ -20,8 +20,8 @@ from __future__ import annotations
 from alembic import op
 from sqlalchemy import text
 
-revision: str = "0130"
-down_revision: str | None = "0129"
+revision: str = "0131"
+down_revision: str | None = "0130"
 branch_labels = None
 depends_on = None
 

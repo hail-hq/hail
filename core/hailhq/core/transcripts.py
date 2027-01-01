@@ -87,7 +87,7 @@ __all__ = [
 # Days a workspace can pick. 0: cleared when the call ends.
 TRANSCRIPT_RETENTION_CHOICES = (0, 7, 30, 365)
 # ``calls.metadata`` keys: the days picked when the call started, and when
-# the sweep cleared the call. Migration 0130's index reads both.
+# the sweep cleared the call. Migration 0131's index reads both.
 TRANSCRIPT_RETENTION_META = f"{TRANSCRIPT_METADATA_PREFIX}retention_days"
 # TRANSCRIPT_ERASED_META comes from schemas: the delivery worker reads it too.
 

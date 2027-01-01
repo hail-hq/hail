@@ -1652,7 +1652,7 @@ class Call(Base):
             postgresql_where=text("metadata ? 'call_trial'"),
         ),
         # The calls whose transcript is still to be cleared
-        # (hailhq.core.transcripts); mirrors migration 0130.
+        # (hailhq.core.transcripts); mirrors migration 0131.
         Index(
             "calls_transcript_due_idx",
             "ended_at",
