@@ -102,6 +102,7 @@ def _late_brand(rows: int = 400) -> dict:
 
 def test_serials_make_room_for_a_value_that_comes_late(monkeypatch) -> None:
     monkeypatch.setattr(tag_parts_module, "MAX_VALUES", 100)
+    monkeypatch.setattr(tag_parts_module, "COLUMN_VALUES", 20)
     (part,) = tag_parts("units.csv", {"tables": [_late_brand()]})
     assert "(more than 99 values in 400 rows); not tags" in part
     assert "Northgate (301), Solmark (99)" in part
@@ -109,10 +110,44 @@ def test_serials_make_room_for_a_value_that_comes_late(monkeypatch) -> None:
 
 def test_a_search_that_would_miss_values_says_so(monkeypatch) -> None:
     monkeypatch.setattr(tag_parts_module, "MAX_VALUES", 100)
+    monkeypatch.setattr(tag_parts_module, "COLUMN_VALUES", 20)
     rows = [{"r": i, "c": [f"Model {i // 2 % 200}"]} for i in range(2_000)]
     table = {"name": None, "header": ["Model"], "rows": rows}
     (part,) = tag_parts("list.csv", {"tables": [table]})
     assert "; more than 100 different values" in part
+    with pytest.raises(tag_parts_module.TooManyValues):
+        tag_parts("list.csv", {"tables": [table]}, full=True)
+
+
+@pytest.mark.parametrize(
+    "cells",
+    [
+        # Each ID twice: no column to let go, and a brand after the room is full.
+        lambda i: [f"SN{i // 2}", "Northgate" if i < 1_000 else "Solmark"],
+        # The brand column is empty until then.
+        lambda i: [f"SN{i // 2}", "" if i < 1_000 else "Solmark"],
+        # A few brands, each once at first, then one on every row.
+        lambda i: [f"SN{i}", f"B{i}" if i < 12 else "" if i < 1_000 else "Solmark"],
+    ],
+)
+def test_a_short_column_is_whole_however_long_the_others(monkeypatch, cells) -> None:
+    monkeypatch.setattr(tag_parts_module, "MAX_VALUES", 100)
+    monkeypatch.setattr(tag_parts_module, "COLUMN_VALUES", 20)
+    rows = [{"r": i, "c": cells(i)} for i in range(2_000)]
+    table = {"name": None, "header": ["Serial", "Brand"], "rows": rows}
+    (part,) = tag_parts("units.csv", {"tables": [table]})
+    assert "Solmark (1000)" in part
+
+
+def test_values_that_come_again_later_are_not_one_per_row(monkeypatch) -> None:
+    """All different at first, so let go; a whole-file search then says it
+    misses them, and never calls them serials."""
+    monkeypatch.setattr(tag_parts_module, "MAX_VALUES", 100)
+    monkeypatch.setattr(tag_parts_module, "COLUMN_VALUES", 20)
+    rows = [{"r": i, "c": [f"Model {i % 200}"]} for i in range(2_000)]
+    table = {"name": None, "header": ["Model"], "rows": rows}
+    (part,) = tag_parts("list.csv", {"tables": [table]})
+    assert "- Model: more than 100 different values" in part
     with pytest.raises(tag_parts_module.TooManyValues):
         tag_parts("list.csv", {"tables": [table]}, full=True)
 

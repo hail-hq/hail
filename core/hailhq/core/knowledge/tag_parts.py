@@ -6,6 +6,7 @@ credentials.
 
 from __future__ import annotations
 
+import math
 from collections.abc import Iterable
 
 __all__ = ["FULL_PART_CHARS", "PART_CHARS", "TooManyValues", "tag_parts"]
@@ -32,6 +33,12 @@ CELL_CHARS = 100
 # At most this many different values of a file are kept in memory. Past it,
 # the columns that differ on almost every row (serials) are let go first.
 MAX_VALUES = 500_000
+# A column keeps this many whatever the others hold, so a short one (brands)
+# is whole even when its values come late in a long file.
+COLUMN_VALUES = 1_000
+# Past its room, a column's different values are counted by the marks their
+# hashes leave in this many bits: close to exact up to a few million.
+_MARKS = 1 << 20
 
 
 class TooManyValues(Exception):
@@ -90,17 +97,45 @@ class _Column:
     def __init__(self) -> None:
         self.counts: dict[str, int] = {}
         self.filled = 0
-        # Values that came when no more could be kept, maybe more than once.
-        self.missed = 0
         # Let go: how many values it had by then.
         self.dropped = 0
+        # Set once a value is not kept: a mark for each different one.
+        self._marks: bytearray | None = None
+        self._marked = 0
+
+    @property
+    def missed(self) -> bool:
+        """Some of its values are not in ``counts``."""
+        return self._marks is not None
+
+    def _mark(self, text: str) -> None:
+        byte, bit = divmod(hash(text) % _MARKS, 8)
+        if not self._marks[byte] >> bit & 1:
+            self._marks[byte] |= 1 << bit
+            self._marked += 1
+
+    def _start_marks(self) -> None:
+        self._marks = bytearray(_MARKS // 8)
+        for text in self.counts:
+            self._mark(text)
+
+    def miss(self, text: str) -> None:
+        """Counts a value with no room to keep it."""
+        if self._marks is None:
+            self._start_marks()
+        self._mark(text)
 
     def one_per_row(self) -> bool:
-        return bool(self.dropped) or _one_per_row(
-            self.filled, len(self.counts) + self.missed
-        )
+        distinct = len(self.counts)
+        if self.missed:
+            free = max(1, _MARKS - self._marked)
+            distinct = round(_MARKS * math.log(_MARKS / free))
+        return _one_per_row(self.filled, distinct)
 
     def drop(self) -> int:
+        """Lets its values go, and says how many."""
+        if self._marks is None:
+            self._start_marks()
         self.dropped = len(self.counts)
         self.counts = {}
         return self.dropped
@@ -108,7 +143,8 @@ class _Column:
 
 def _columns(rows: Iterable[dict], room: int) -> tuple[list[_Column], list[list]]:
     """The values of each column, at most ``room`` in all, and the first
-    rows' cells. Each row is let go once counted."""
+    rows' cells. A column keeps its first ``COLUMN_VALUES`` past that room too.
+    Each row is let go once counted."""
     columns: list[_Column] = []
     first: list[list] = []
     kept = 0
@@ -127,16 +163,19 @@ def _columns(rows: Iterable[dict], room: int) -> tuple[list[_Column], list[list]
             if text in column.counts:
                 column.counts[text] += 1
                 continue
+            if column.missed:
+                column.miss(text)
+                continue
             if kept >= room and may_drop:
                 freed = sum(
-                    c.drop() for c in columns if not c.dropped and c.one_per_row()
+                    c.drop()
+                    for c in columns
+                    if len(c.counts) > COLUMN_VALUES and c.one_per_row()
                 )
                 kept -= freed
                 may_drop = freed > 0
-            if column.dropped:
-                continue
-            if kept >= room:
-                column.missed += 1
+            if column.missed or (kept >= room and len(column.counts) >= COLUMN_VALUES):
+                column.miss(text)
                 continue
             column.counts[text] = 1
             kept += 1
@@ -171,7 +210,7 @@ def _table(
     for i, (name, column) in enumerate(zip(names, columns)):
         filled = column.filled
         distinct = column.dropped or len(column.counts)
-        more_than = "more than " if column.dropped or column.missed else ""
+        more_than = "more than " if column.missed else ""
         if not filled:
             continue
         if i in hidden:
@@ -182,6 +221,10 @@ def _table(
             continue
         if full and column.missed:
             raise TooManyValues
+        if column.dropped:
+            # It looked like one per row at first, then its values came again.
+            lines.append(f"- {name}: {more_than}{distinct} different values")
+            continue
         # The most common first; those as common stay in the file's order.
         common = sorted(column.counts.items(), key=lambda v: -v[1])
         shown = common if distinct <= SMALL_COLUMN else common[:TOP_VALUES]

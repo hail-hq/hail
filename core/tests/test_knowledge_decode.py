@@ -713,3 +713,16 @@ def test_a_disk_filled_by_a_sheet_s_rows_is_not_a_damaged_file() -> None:
     with pytest.raises(OSError) as full:
         decode(XLSX, raw, Full)
     assert full.value.errno == errno.ENOSPC
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="Linux sets the memory limit")
+async def test_millions_of_rows_are_read_within_the_real_limits(tmp_path) -> None:
+    """In the real children, with a small file's memory: 4 million rows."""
+    path = tmp_path / "file"
+    path.write_text("Count\n" + "1\n" * 4_000_000)
+    decoded = await ingest_module.decode_file("text/csv", str(path))
+    made = await ingest_module.cut_file(
+        decoded, name="counts.csv", max_pieces=10, tags="first"
+    )
+    assert made.count == 11
+    assert "1 (4000000)" in made.parts[0]
