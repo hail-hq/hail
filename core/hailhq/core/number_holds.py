@@ -26,8 +26,8 @@ from sqlalchemy.ext.asyncio import AsyncSession
 logger = logging.getLogger(__name__)
 
 HOLD_FOR = timedelta(minutes=10)
-# While a payment page is open. Stripe keeps a Checkout page open for 30
-# minutes at least, and the purchase comes right after the payment.
+# While a person pays. The payment page can stay open longer: paid later, the
+# number is bought while it is still free, as with no hold.
 CHECKOUT_HOLD_FOR = timedelta(minutes=35)
 # From the pick, however often it is extended: a buyer can open the payment
 # page again, and nobody keeps a number off sale without buying it.
