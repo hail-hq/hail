@@ -11,6 +11,7 @@ from unittest.mock import AsyncMock
 import pytest
 from hailhq.core.knowledge import backfill_tags, tagger
 from hailhq.core.knowledge import ingest as ingest_module
+from hailhq.core.knowledge import tag_parts as tag_parts_module
 from hailhq.core.knowledge.ingest import KnowledgeIngestWorker
 from hailhq.core.knowledge.tag_parts import PART_CHARS, tag_parts
 from hailhq.core.models import AgentSendLog, KnowledgeDocument
@@ -85,6 +86,35 @@ def test_a_short_column_sends_every_value_and_a_long_one_its_most_common() -> No
     rest = "\n".join(full[1:])
     assert len(full) == 2 and "More values of column Model" in rest
     assert all(f"Model {i} (10)" in "\n".join(full) for i in range(40))
+
+
+def _late_brand(rows: int = 400) -> dict:
+    """Serials fill the room for values; a brand comes only after that."""
+    return {
+        "name": None,
+        "header": ["Serial", "Brand"],
+        "rows": [
+            {"r": i, "c": [f"SN{i}", "Solmark" if i > 300 else "Northgate"]}
+            for i in range(rows)
+        ],
+    }
+
+
+def test_serials_make_room_for_a_value_that_comes_late(monkeypatch) -> None:
+    monkeypatch.setattr(tag_parts_module, "MAX_VALUES", 100)
+    (part,) = tag_parts("units.csv", {"tables": [_late_brand()]})
+    assert "(more than 99 values in 400 rows); not tags" in part
+    assert "Northgate (301), Solmark (99)" in part
+
+
+def test_a_search_that_would_miss_values_says_so(monkeypatch) -> None:
+    monkeypatch.setattr(tag_parts_module, "MAX_VALUES", 100)
+    rows = [{"r": i, "c": [f"Model {i // 2 % 200}"]} for i in range(2_000)]
+    table = {"name": None, "header": ["Model"], "rows": rows}
+    (part,) = tag_parts("list.csv", {"tables": [table]})
+    assert "; more than 100 different values" in part
+    with pytest.raises(tag_parts_module.TooManyValues):
+        tag_parts("list.csv", {"tables": [table]}, full=True)
 
 
 def test_prose_sends_the_start_and_the_whole_file_every_part() -> None:

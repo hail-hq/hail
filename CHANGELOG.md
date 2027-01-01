@@ -4,6 +4,10 @@ All notable changes to Hail are documented here. The format is based on [Keep a 
 
 ## [Unreleased]
 
+### Fixed
+
+- Knowledge base: spreadsheets and CSV files with millions of rows are read to the end.
+
 ## [0.80.1] (2027-01-01)
 
 Long files go into the knowledge base whole, and your agent answers from every page.

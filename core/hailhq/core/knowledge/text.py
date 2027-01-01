@@ -629,7 +629,7 @@ def chunk_tables(
     for table in tables:
         rows = table.get("rows") or []
         header = list(table.get("header") or [])
-        width = max([len(header), *(len(r["c"]) for r in rows)])
+        width = max(len(header), max((len(r["c"]) for r in rows), default=0))
         names = [
             (header[i] if i < len(header) and header[i] else f"Column {i + 1}")
             for i in range(width)

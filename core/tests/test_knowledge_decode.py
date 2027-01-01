@@ -3,9 +3,12 @@
 from __future__ import annotations
 
 import datetime
+import errno
 import io
 import json
 import re
+import sys
+import tracemalloc
 import zipfile
 
 import openpyxl
@@ -13,6 +16,8 @@ import pytest
 from hailhq.core.isolated_process import run_isolated
 from hailhq.core.knowledge import decode as decode_module
 from hailhq.core.knowledge import ingest as ingest_module
+from hailhq.core.knowledge import tag_parts as tag_parts_module
+from hailhq.core.knowledge.cut import Job, cut, read_decoded
 from hailhq.core.knowledge.decode import (
     DOCX,
     XLSX,
@@ -456,7 +461,12 @@ async def test_child_process_reads_and_reports_errors(tmp_path) -> None:
             timeout_s=30,
             max_output=1024 * 1024,
         )
-        return json.loads(said) or json.loads(out.read_text("utf-8"))
+        if report := json.loads(said):
+            return report
+        with read_decoded(str(out)) as decoded:
+            for table in decoded.get("tables", []):
+                table["rows"] = list(table["rows"])
+            return decoded
 
     assert (await read("text/plain", b"Hello there."))["blocks"][0]["t"] == (
         "Hello there."
@@ -663,3 +673,43 @@ def test_a_large_pdf_is_opened_again_but_never_too_often() -> None:
     # Slow to open: 15 seconds of opening in all, at least one open.
     assert decode_module._pages_per_open(2000, 1000 * mb, 5.0) == 667
     assert decode_module._pages_per_open(2000, 1000 * mb, 40.0) == 2000
+
+
+def test_a_long_table_is_read_and_cut_a_row_at_a_time(tmp_path, monkeypatch) -> None:
+    """Memory does not grow with the rows: each goes to disk once read."""
+    monkeypatch.setattr(tag_parts_module, "MAX_VALUES", 1_000)
+    out = tmp_path / "out"
+    monkeypatch.setattr(decode_module, "limit_process", lambda size: None)
+    job = Job(pieces_path=str(tmp_path / "pieces"), max_pieces=100_000, tags="first")
+
+    def peaks(rows: int) -> tuple[int, int]:
+        raw = tmp_path / "file"
+        raw.write_text("Serial,Kind\n" + "".join(f"{i},k\n" for i in range(rows)))
+        monkeypatch.setattr(sys, "argv", ["decode", "text/csv", str(raw), str(out)])
+        tracemalloc.start()
+        try:
+            decode_module.main()
+            read = tracemalloc.get_traced_memory()[1]
+            tracemalloc.reset_peak()
+            with read_decoded(str(out)) as decoded:
+                assert cut(decoded, job)["pieces"] == rows / 25
+            return read, tracemalloc.get_traced_memory()[1]
+        finally:
+            tracemalloc.stop()
+
+    (read, made), (read_more, made_more) = peaks(1_000), peaks(11_000)
+    # The text itself and the pieces grow, far less than the rows would: a
+    # row in memory takes some 300 bytes.
+    assert (read_more - read) / 10_000 < 60
+    assert (made_more - made) / 10_000 < 60
+
+
+def test_a_disk_filled_by_a_sheet_s_rows_is_not_a_damaged_file() -> None:
+    class Full:
+        def append(self, row) -> None:
+            raise OSError(errno.ENOSPC, "no space left")
+
+    raw = _workbook({"Sheet": [["Serial"], ["SNTEST00017"]]})
+    with pytest.raises(OSError) as full:
+        decode(XLSX, raw, Full)
+    assert full.value.errno == errno.ENOSPC

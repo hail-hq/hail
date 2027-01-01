@@ -129,13 +129,11 @@ def one_row_pieces(monkeypatch):
     this process: the child does not see the patch."""
     real = ingest_module._run_child
 
-    async def here(module, *args, file, stdin=b""):
+    async def here(module, *args, size, stdin=b""):
         if module != "cut":
-            return await real(module, *args, file=file, stdin=stdin)
-        return cut_module.cut(
-            json.loads(Path(file).read_text("utf-8")),
-            cut_module.Job(**json.loads(stdin)),
-        )
+            return await real(module, *args, size=size, stdin=stdin)
+        with cut_module.read_decoded(args[0]) as decoded:
+            return cut_module.cut(decoded, cut_module.Job(**json.loads(stdin)))
 
     def turn_on() -> None:
         monkeypatch.setattr(text_module, "ROWS_PER_PIECE", 1)
@@ -2361,6 +2359,7 @@ def test_tags_that_fail_leave_the_pieces(tmp_path, monkeypatch) -> None:
     [
         (ValueError("killed"), ingest_module.PartsNotMade),
         (b'{"tags_error": "MemoryError", "part_count": 0, "parts": []}', None),
+        (b'{"tags_error": "TooManyValues", "part_count": 0, "parts": []}', None),
         (b'{"tags_error": "KeyError", "part_count": 0, "parts": []}', RuntimeError),
     ],
 )
