@@ -56,6 +56,7 @@ from hailhq.core.prompts import (
     other_party_section,
     welcome_call_instructions,
 )
+from hailhq.core.schemas import TRANSCRIPT_ERASED_META
 from hailhq.core.welcome_calls import SAMPLE_STEP_META, WELCOME_CALL_META, hail_pays
 from hailhq.core.welcome_calls import dispatch_metadata as welcome_dispatch_metadata
 from hailhq.voicebot import agent as agent_mod
@@ -5088,3 +5089,32 @@ def test_a_sample_agent_step_opens_like_a_call_to_the_business() -> None:
     parts = opening_parts(meta, "en")
     assert parts and "calling for" not in " ".join(p for p, _ in parts)
     assert not blends_greeting(meta, "en")
+
+
+async def test_an_event_that_arrives_after_the_clear_keeps_no_words(
+    async_session: AsyncSession,
+) -> None:
+    """A call can be ended for its worker and cleared while the worker
+    still holds a turn to write: the row is stored, without what was said."""
+    call_id = await _make_call_row(async_session)
+    await agent_mod.write_call_event(call_id, "user_turn", {"text": "before"})
+    await async_session.execute(
+        update(Call)
+        .where(Call.id == call_id)
+        .values(metadata_={TRANSCRIPT_ERASED_META: "2030-01-01T00:00:00+00:00"})
+    )
+    await async_session.commit()
+    await agent_mod.write_call_event(call_id, "user_turn", {"text": "My name is Sam"})
+    await agent_mod.write_call_event(call_id, "state_change", {"to": "completed"})
+    rows = (
+        await async_session.execute(
+            select(CallEvent.kind, CallEvent.payload)
+            .where(CallEvent.call_id == call_id)
+            .order_by(CallEvent.occurred_at, CallEvent.id)
+        )
+    ).all()
+    assert [tuple(row) for row in rows] == [
+        ("user_turn", {"text": "before"}),
+        ("user_turn", {}),
+        ("state_change", {"to": "completed"}),
+    ]

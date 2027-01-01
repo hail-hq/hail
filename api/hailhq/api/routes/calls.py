@@ -119,7 +119,7 @@ from hailhq.core.recordings import recording_call_metadata
 from hailhq.core.schemas import (
     CALL_TRIAL_META,
     TERMINAL_CALL_STATUSES,
-    TRANSCRIPT_METADATA_PREFIX,
+    TRANSCRIPT_METADATA_KEYS,
     CallCreate,
     CallListResponse,
     CallResponse,
@@ -919,8 +919,8 @@ async def create_call(
         )
     )
     # Only the workspace's setting says how long the transcript is kept.
-    for key in [k for k in call_metadata if k.startswith(TRANSCRIPT_METADATA_PREFIX)]:
-        del call_metadata[key]
+    for key in TRANSCRIPT_METADATA_KEYS:
+        call_metadata.pop(key, None)
     call_metadata.update(transcript_call_metadata(org_call_settings))
     max_duration_seconds = (
         (agent.max_duration_seconds if agent else None)

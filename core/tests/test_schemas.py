@@ -364,9 +364,7 @@ def test_number_quote_e164_refuses_another_sold_country(country, e164, msg) -> N
         NumberQuoteRequest(country_code=country, capabilities=["voice"], e164=e164)
 
 
-@pytest.mark.parametrize(
-    "key", ["transcript_retention_days", "transcript_erased_at", "transcript_x"]
-)
+@pytest.mark.parametrize("key", ["transcript_retention_days", "transcript_erased_at"])
 def test_call_create_rejects_transcript_metadata(key):
     """Only the workspace's setting says how long a call's transcript is
     kept: a caller (API or MCP) must not be able to set it on a call."""
@@ -377,3 +375,16 @@ def test_call_create_rejects_transcript_metadata(key):
             recipient_consent=True,
             metadata={key: 0},
         )
+
+
+@pytest.mark.parametrize("key", ["transcript_id", "transcript_", "transcripts"])
+def test_call_create_keeps_a_callers_own_transcript_keys(key):
+    """Only Hail's two keys are refused, never every key that starts like
+    them."""
+    call = CallCreate(
+        to="+14155551234",
+        system_prompt="Hi",
+        recipient_consent=True,
+        metadata={key: "t-1"},
+    )
+    assert call.metadata == {key: "t-1"}

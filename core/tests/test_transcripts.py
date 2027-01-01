@@ -30,6 +30,7 @@ from hailhq.core.transcripts import (
     TRANSCRIPT_ERASED_META,
     TRANSCRIPT_RETENTION_META,
     erase_call_content,
+    event_payload_to_store,
     sweep_expired_transcripts,
     transcript_call_metadata,
     transcript_retention_days,
@@ -618,9 +619,15 @@ async def test_an_answer_that_arrives_after_the_call_was_cleared_is_not_stored(
     [delivery] = await _deliveries(async_session, call_id)
     assert delivery.response_body is None
     assert delivery.response_status == status and delivery.attempt == 1
-    assert delivery.status == ("succeeded" if status == 200 else "pending")
+    # A failed send is not tried again: the next try would post nothing.
+    assert delivery.status == ("succeeded" if status == 200 else "dead")
     assert (delivery.succeeded_at is not None) == (status == 200)
     assert delivery.payload["data"]["summary"] is None
+    # One failed send of a cleared call does not count against the endpoint.
+    subscription = await async_session.scalar(
+        select(WebhookSubscription).where(WebhookSubscription.organization_id == org)
+    )
+    assert subscription.consecutive_failures == 0
 
 
 async def test_the_answer_of_a_call_that_keeps_its_transcript_is_stored(
@@ -658,3 +665,120 @@ async def test_a_cleared_call_is_never_picked_for_a_summary_again(
     call = await async_session.get(Call, call_id)
     await _email_summaries(async_session, call, saved_ago=timedelta(minutes=5))
     assert await claim_call_to_analyze(async_session) is None
+
+
+async def _never_post(url, payload, headers, **kwargs):
+    raise AssertionError("nothing may be posted for a cleared call")
+
+
+def _worker(async_session, post) -> WebhookWorker:
+    @asynccontextmanager
+    async def factory():
+        yield async_session
+
+    return WebhookWorker(session_factory=factory, http_post=post, decrypt=lambda c: c)
+
+
+async def _cleared_with_a_waiting_delivery(
+    async_session,
+) -> tuple[uuid.UUID, uuid.UUID]:
+    """A call with 0 days whose summary delivery still waits when its
+    subscription is turned off; the call is then cleared."""
+    call = await _seed_call(async_session)
+    call_id, org = call.id, call.organization_id
+    await _keep_for(async_session, call, 0)
+    turns = await call_transcript(async_session, call_id)
+    assert await send_call_summarized(async_session, call_id, turns, SUMMARY)
+    await async_session.execute(
+        update(WebhookSubscription)
+        .where(WebhookSubscription.organization_id == org)
+        .values(status="disabled")
+    )
+    await async_session.commit()
+    assert await _sweep(async_session) == [call_id]
+    return call_id, org
+
+
+async def test_a_subscription_turned_back_on_posts_nothing_for_a_cleared_call(
+    async_session,
+) -> None:
+    call_id, org = await _cleared_with_a_waiting_delivery(async_session)
+    [delivery] = await _deliveries(async_session, call_id)
+    # The delivery ended with the clear; its envelope stays in the log.
+    assert delivery.status == "dead" and delivery.attempt == 0
+    assert delivery.payload["data"]["summary"] is None
+
+    await async_session.execute(
+        update(WebhookSubscription)
+        .where(WebhookSubscription.organization_id == org)
+        .values(status="active")
+    )
+    await async_session.commit()
+    assert await _worker(async_session, _never_post).tick() == 0
+    async_session.expire_all()
+    [delivery] = await _deliveries(async_session, call_id)
+    assert delivery.status == "dead" and delivery.attempt == 0
+
+
+async def test_a_cleared_delivery_asked_for_again_is_never_posted(
+    async_session,
+) -> None:
+    """Redeliver sets any delivery back to waiting. One of a cleared call is
+    not posted with nothing in it: it ends again."""
+    call_id, org = await _cleared_with_a_waiting_delivery(async_session)
+    await async_session.execute(
+        update(WebhookSubscription)
+        .where(WebhookSubscription.organization_id == org)
+        .values(status="active")
+    )
+    await async_session.execute(
+        update(WebhookDelivery)
+        .where(WebhookDelivery.event_id == call_id)
+        .values(status="pending", attempt=0, next_attempt_at=func.now())
+    )
+    await async_session.commit()
+    await _worker(async_session, _never_post).tick()
+    async_session.expire_all()
+    [delivery] = await _deliveries(async_session, call_id)
+    assert delivery.status == "dead" and delivery.attempt == 0
+    assert delivery.response_status is None
+
+
+@pytest.mark.parametrize(
+    ("kind", "payload", "stored"),
+    [
+        ("user_turn", {"role": "user", "text": "My name is Sam Lee"}, {}),
+        ("agent_turn", {"role": "assistant", "text": "Hello Sam"}, {}),
+        (
+            "tool_call",
+            {
+                "tools": ["send_sms"],
+                "calls": [
+                    {"name": "send_sms", "args": {"body": "Sam Lee"}, "ok": True}
+                ],
+            },
+            {"tools": ["send_sms"], "calls": [{"name": "send_sms", "ok": True}]},
+        ),
+        (
+            "amd_result",
+            {"category": "human", "transcript": "Hello?"},
+            {"category": "human"},
+        ),
+        ("state_change", {"from": "in_progress", "to": "completed"}, None),
+    ],
+)
+async def test_an_event_written_after_the_clear_is_stored_without_content(
+    async_session, kind, payload, stored
+) -> None:
+    call = await _seed_call(async_session, subscribe=False)
+    call_id = call.id
+    # Before the clear the payload is stored whole.
+    assert (
+        await event_payload_to_store(async_session, call_id, kind, payload) == payload
+    )
+    await async_session.rollback()
+    await _keep_for(async_session, await async_session.get(Call, call_id), 0)
+    assert await _sweep(async_session) == [call_id]
+    got = await event_payload_to_store(async_session, call_id, kind, payload)
+    await async_session.rollback()
+    assert got == (payload if stored is None else stored)

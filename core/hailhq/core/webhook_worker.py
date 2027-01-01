@@ -226,6 +226,21 @@ class WebhookWorker:
                         select(WebhookDelivery).where(WebhookDelivery.id == delivery_id)
                     )
                 ).scalar_one()
+                if row.status != "pending":
+                    # Ended since the claim (a call's summary delivery ends
+                    # when the call's transcript is cleared): nothing to send.
+                    return
+                if await self._call_was_cleared(session, row):
+                    # Its stored payload no longer holds the summary (a
+                    # delivery asked for again after the clear): it is never
+                    # posted with nothing in it, and ends again.
+                    await session.execute(
+                        update(WebhookDelivery)
+                        .where(WebhookDelivery.id == row.id)
+                        .values(status="dead")
+                    )
+                    await session.commit()
+                    return
 
                 if telemetry_enabled():
                     org_id = row.payload.get("organization_id")
@@ -334,13 +349,12 @@ class WebhookWorker:
             return None
         return sub.target_url, sub.secret_encrypted, sub.authorization_encrypted
 
-    async def _body_to_store(
-        self, db: AsyncSession, row: WebhookDelivery, body: str
-    ) -> str | None:
-        """``body``, or None for a ``call.summarized`` delivery of a call
-        whose transcript was cleared (hailhq.core.transcripts): an endpoint
-        can answer with the payload it got, and the send may have started
-        before the call was cleared.
+    async def _call_was_cleared(self, db: AsyncSession, row: WebhookDelivery) -> bool:
+        """Whether ``row`` is a ``call.summarized`` delivery of a call whose
+        transcript was cleared (hailhq.core.transcripts) since the send
+        started. Its answer is then not stored (an endpoint can answer with
+        the payload it got) and it is not tried again (its stored payload no
+        longer holds the summary).
 
         The call row is locked first, in its own statement. The sweep holds
         a stronger lock on the call while it clears it, so this waits for
@@ -348,13 +362,14 @@ class WebhookWorker:
         second skips the call and clears this answer on its next pass.
         Whether the subscription is still on makes no difference."""
         if row.event_type != WebhookEventType.CALL_SUMMARIZED.value:
-            return body
-        erased = await db.scalar(
-            select(Call.metadata_.has_key(TRANSCRIPT_ERASED_META))
-            .where(Call.id == row.event_id)
-            .with_for_update(read=True)
+            return False
+        return bool(
+            await db.scalar(
+                select(Call.metadata_.has_key(TRANSCRIPT_ERASED_META))
+                .where(Call.id == row.event_id)
+                .with_for_update(read=True)
+            )
         )
-        return None if erased else body
 
     async def _record_success(
         self,
@@ -364,7 +379,7 @@ class WebhookWorker:
         body: str,
     ) -> None:
         new_status, _, attempt = _next_delivery_state(row, ok=True)
-        stored = await self._body_to_store(db, row, (body or "")[:RESPONSE_BODY_CAP])
+        cleared = await self._call_was_cleared(db, row)
         await db.execute(
             update(WebhookDelivery)
             .where(WebhookDelivery.id == row.id)
@@ -372,7 +387,7 @@ class WebhookWorker:
                 status=new_status,
                 attempt=attempt,
                 response_status=status_code,
-                response_body=stored,
+                response_body=None if cleared else (body or "")[:RESPONSE_BODY_CAP],
                 succeeded_at=datetime.now(timezone.utc),
             )
         )
@@ -394,11 +409,18 @@ class WebhookWorker:
         body: str,
     ) -> None:
         new_status, next_at, attempt = _next_delivery_state(row, ok=False)
+        cleared = await self._call_was_cleared(db, row)
+        # No retry for a cleared call: the next try would post the summary
+        # event with nothing in it. It ends here and does not count against
+        # the subscription, whose endpoint failed once like on any retry.
+        ends_for_good = new_status == "dead" and not cleared
+        if cleared:
+            new_status, next_at = "dead", None
         values: dict[str, Any] = {
             "status": new_status,
             "attempt": attempt,
             "response_status": status_code,
-            "response_body": await self._body_to_store(db, row, body),
+            "response_body": None if cleared else body,
         }
         if next_at is not None:
             values["next_attempt_at"] = next_at
@@ -406,7 +428,7 @@ class WebhookWorker:
             update(WebhookDelivery).where(WebhookDelivery.id == row.id).values(**values)
         )
         await self._update_subscription_on_failure(
-            db, row.subscription_id, terminal=(new_status == "dead")
+            db, row.subscription_id, terminal=ends_for_good
         )
         await db.commit()
 

@@ -11590,9 +11590,9 @@ components:
           description:
             Free-form JSON object stored with the call. Not interpreted
             by Hail. API responses and webhooks do not return it. Keys starting with
-            'recording_', 'transcript_', 'pbx_check_' or 'phone_check_' and the keys
-            'failure_code', 'caller_hidden_reason', 'help_desk_email' and 'call_trial'
-            are reserved and rejected.
+            'recording_', 'pbx_check_' or 'phone_check_' and the keys 'failure_code',
+            'caller_hidden_reason', 'help_desk_email', 'call_trial', 'transcript_retention_days'
+            and 'transcript_erased_at' are reserved and rejected.
         tools:
           anyOf:
             - items:

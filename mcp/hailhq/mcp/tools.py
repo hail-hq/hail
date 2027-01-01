@@ -2219,10 +2219,11 @@ def register_tools(
             dict[str, Any] | None,
             _d(
                 "Extra data stored on the call record. Keys starting "
-                "with ``recording_``, ``transcript_``, ``pbx_check_`` or "
-                "``phone_check_`` and "
+                "with ``recording_``, ``pbx_check_`` or ``phone_check_`` and "
                 "the keys ``failure_code``, ``caller_hidden_reason``, "
-                "``help_desk_email`` and ``call_trial`` are reserved."
+                "``help_desk_email``, ``call_trial``, "
+                "``transcript_retention_days`` and ``transcript_erased_at`` "
+                "are reserved."
             ),
         ] = None,
         idempotency_key: Annotated[str | None, _IDEMPOTENCY_KEY] = None,

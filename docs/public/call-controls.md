@@ -69,10 +69,10 @@ Every field on `POST /v1/calls` applies to that call only.
   not see it, and `GET /v1/calls/{call_id}` does not return it. Keep your
   own record keyed by the call `id`. Put what the agent must know in
   `system_prompt`.
-  Keys that start with `recording_`, `transcript_`, `pbx_check_` or
-  `phone_check_`, and
-  the keys `failure_code`, `caller_hidden_reason`, `help_desk_email` and
-  `call_trial`, are reserved and refused with `422`.
+  Keys that start with `recording_`, `pbx_check_` or `phone_check_`, and
+  the keys `failure_code`, `caller_hidden_reason`, `help_desk_email`,
+  `call_trial`, `transcript_retention_days` and `transcript_erased_at`, are
+  reserved and refused with `422`.
 - `message_type`: send `"marketing"` for a sales or promotional call, with
   `consent_source` (where the person agreed to hear from you). A call that
   reads like one and is not marked `"marketing"` is refused with `403`, and
@@ -145,6 +145,11 @@ What is cleared:
   the answer your endpoint gave to each (it can repeat them),
 - the text of the call's summary emails in Hail.
 
+A `call.summarized` delivery that still waited when the call was cleared
+(its subscription was off) ends and is not sent later, also when you turn
+the subscription back on or ask for the delivery again: the event is never
+sent with an empty transcript.
+
 What stays: the call itself (times, length, status, numbers and charges),
 which tools ran and whether they worked, the texts and emails the agent sent
 during the call (they are messages of their own), technical error details,
@@ -152,8 +157,9 @@ and the recording, which follows `recording_retention_days`. Copies already
 delivered to your webhook, email inbox or connected tools are yours to
 manage.
 
-Call `metadata` keys that start with `transcript_` are written by Hail, so a
-call cannot change how long its own transcript is kept.
+Hail writes the call `metadata` keys `transcript_retention_days` and
+`transcript_erased_at`, and a call cannot set them, so a call cannot change
+how long its own transcript is kept.
 
 Your plan sets how many calls your workspace can have at the same time.
 When all of them are in use, `POST /v1/calls` returns `429` without a

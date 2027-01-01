@@ -309,10 +309,14 @@ RESERVED_SMS_METADATA_KEYS = frozenset(
 # Call.metadata keys Hail writes for recording state; POST /calls rejects them.
 RESERVED_CALL_METADATA_PREFIX = "recording_"
 # Call.metadata keys Hail writes for how long a call's transcript and summary
-# are kept (hailhq.core.transcripts); POST /calls rejects them too.
-TRANSCRIPT_METADATA_PREFIX = "transcript_"
-# Set on a call once its transcript and summary were cleared.
-TRANSCRIPT_ERASED_META = f"{TRANSCRIPT_METADATA_PREFIX}erased_at"
+# are kept (hailhq.core.transcripts): the days picked when the call started,
+# and when the call was cleared. POST /calls rejects exactly these two; a
+# caller's own keys, like ``transcript_id``, are theirs.
+TRANSCRIPT_RETENTION_META = "transcript_retention_days"
+TRANSCRIPT_ERASED_META = "transcript_erased_at"
+TRANSCRIPT_METADATA_KEYS = frozenset(
+    {TRANSCRIPT_RETENTION_META, TRANSCRIPT_ERASED_META}
+)
 # Call.metadata keys of an ownership check call (hailhq.core.sip_connections);
 # POST /calls rejects them too.
 PBX_CHECK_METADATA_PREFIX = "pbx_check_"
@@ -482,9 +486,10 @@ class CallCreate(ConsentAttestationMixin):
         description=(
             "Free-form JSON object stored with the call. Not interpreted by "
             "Hail. API responses and webhooks do not return it. Keys starting "
-            "with 'recording_', 'transcript_', 'pbx_check_' or 'phone_check_' and the keys "
-            "'failure_code', 'caller_hidden_reason', 'help_desk_email' and "
-            "'call_trial' are reserved and rejected."
+            "with 'recording_', 'pbx_check_' or 'phone_check_' and the keys "
+            "'failure_code', 'caller_hidden_reason', 'help_desk_email', "
+            "'call_trial', 'transcript_retention_days' and "
+            "'transcript_erased_at' are reserved and rejected."
         ),
     )
 
@@ -494,7 +499,7 @@ class CallCreate(ConsentAttestationMixin):
         # Recording state (egress id, object key, status) lives under these
         # keys and is read back as Hail-owned by the voicebot, DSAR erasure
         # and retention. How long the transcript is kept, and whether it
-        # was cleared, live under theirs: the workspace's setting decides
+        # was cleared, live under two keys of their own: the workspace's setting decides
         # them, never a call's own metadata. Ownership and phone code check calls, and Hail's
         # welcome call (never billed), are found by theirs, and free trial
         # calls are counted by CALL_TRIAL_META. HELP_DESK_EMAIL_META says
@@ -508,7 +513,6 @@ class CallCreate(ConsentAttestationMixin):
                 k.startswith(
                     (
                         RESERVED_CALL_METADATA_PREFIX,
-                        TRANSCRIPT_METADATA_PREFIX,
                         PBX_CHECK_METADATA_PREFIX,
                         PHONE_CHECK_METADATA_PREFIX,
                         WELCOME_CALL_METADATA_PREFIX,
@@ -521,6 +525,7 @@ class CallCreate(ConsentAttestationMixin):
                     HELP_DESK_EMAIL_META,
                     CALL_TRIAL_META,
                 )
+                or k in TRANSCRIPT_METADATA_KEYS
             )
         )
         if bad:

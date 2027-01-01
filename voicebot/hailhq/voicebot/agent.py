@@ -143,6 +143,7 @@ from hailhq.core.telemetry_identity import (
     set_identity,
     tag_context,
 )
+from hailhq.core.transcripts import event_payload_to_store
 from hailhq.core.url_guard import assert_public_https_url
 from hailhq.core.webhook_fanout import (
     caller_hidden_data,
@@ -3668,7 +3669,11 @@ async def write_call_event(call_id: UUID, kind: str, payload: dict[str, Any]) ->
     """
     try:
         async with session_scope() as session:
-            session.add(CallEvent(call_id=call_id, kind=kind, payload=payload))
+            # Without its content when the call's transcript was already
+            # cleared (an event that arrives after the call was ended for
+            # this worker).
+            stored = await event_payload_to_store(session, call_id, kind, payload)
+            session.add(CallEvent(call_id=call_id, kind=kind, payload=stored))
             await session.commit()
     except Exception:  # pragma: no cover
         logger.warning(

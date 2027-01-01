@@ -28,8 +28,12 @@ signup run waits for the run's own summary in the same way, and so does the
 conversation from the browser that a run's passed call goes on from.
 
 Only the workspace's setting writes the two ``calls.metadata`` keys: the
-public API refuses metadata keys that start with
-``TRANSCRIPT_METADATA_PREFIX``.
+public API refuses them by name (``schemas.TRANSCRIPT_METADATA_KEYS``).
+
+Nothing is stored after a call was cleared either: a pending delivery of its
+summary ends (a subscription turned back on later posts nothing for it),
+the delivery worker stores no answer for it, and an event that arrives late
+is stored without its content (:func:`event_payload_to_store`).
 """
 
 from __future__ import annotations
@@ -58,7 +62,7 @@ from hailhq.core.schemas import (
     BROWSER,
     TERMINAL_CALL_STATUSES,
     TRANSCRIPT_ERASED_META,
-    TRANSCRIPT_METADATA_PREFIX,
+    TRANSCRIPT_RETENTION_META,
 )
 from hailhq.core.webhook_events import WebhookEventType
 from hailhq.core.welcome_calls import WELCOME_CALL_META
@@ -84,6 +88,7 @@ __all__ = [
     "TRANSCRIPT_RETENTION_CHOICES",
     "TRANSCRIPT_RETENTION_META",
     "erase_call_content",
+    "event_payload_to_store",
     "sweep_expired_transcripts",
     "transcript_call_metadata",
     "transcript_retention_days",
@@ -93,8 +98,8 @@ __all__ = [
 TRANSCRIPT_RETENTION_CHOICES = (0, 7, 30, 365)
 # ``calls.metadata`` keys: the days picked when the call started, and when
 # the sweep cleared the call. Migration 0132's index reads both.
-TRANSCRIPT_RETENTION_META = f"{TRANSCRIPT_METADATA_PREFIX}retention_days"
-# TRANSCRIPT_ERASED_META comes from schemas: the delivery worker reads it too.
+# Both key names come from schemas: the API refuses them on a new call, and
+# the delivery worker reads the second.
 
 # Calls cleared per choice of days in one sweep, so one pass never holds the
 # sweeper for long and a backlog of one choice never holds back another.
@@ -167,6 +172,61 @@ def _run_reads_browser_talk(call) -> object:
     )
 
 
+# What stays of one entry of a ``tool_call`` event: which tool ran, whether
+# it worked and when. What the agent passed to the tool can repeat what was
+# said (a name, a number, an order).
+_TOOL_ENTRY_KEPT = ("name", "ok", "started_at", "ended_at")
+# Event kinds that hold what was said on the call.
+_CONTENT_KINDS = frozenset({*TURN_KINDS, "tool_call", "amd_result"})
+
+
+def _without_content(kind: str, payload: dict) -> dict:
+    """``payload`` as it is stored for a cleared call: the same result as
+    the statements of :func:`erase_call_content` leave on an older row."""
+    if kind in TURN_KINDS:
+        return {}
+    if kind == "amd_result":
+        return {k: v for k, v in payload.items() if k != "transcript"}
+    if kind == "tool_call" and isinstance(payload.get("calls"), list):
+        return {
+            **payload,
+            "calls": [
+                {k: c[k] for k in _TOOL_ENTRY_KEPT if c.get(k) is not None}
+                for c in payload["calls"]
+                if isinstance(c, dict)
+            ],
+        }
+    return payload
+
+
+async def event_payload_to_store(
+    db: AsyncSession, call_id: UUID, kind: str, payload: dict
+) -> dict:
+    """The payload to store for a new ``call_events`` row of ``call_id``:
+    ``payload``, or the same without its content when the call's transcript
+    was cleared. Call it in the transaction that inserts the row.
+
+    A turn, a tool call or the answer check can be written after the call
+    was cleared: the worker that runs the call writes each event when it
+    happens, and a call can be ended for it (the sweeper ends a call that
+    stopped reporting, with 0 days the clear follows seconds later) while
+    that worker still holds words to write.
+
+    The call row is locked first, as the delivery worker does for an
+    answer: the sweep holds a stronger lock while it clears, so this waits
+    for it and then reads the mark, and a sweep that comes second clears
+    this row on its own pass. Only the kinds that hold content take the
+    lock; every other event is stored as it is."""
+    if kind not in _CONTENT_KINDS:
+        return payload
+    erased = await db.scalar(
+        select(Call.metadata_.has_key(TRANSCRIPT_ERASED_META))
+        .where(Call.id == call_id)
+        .with_for_update(read=True)
+    )
+    return _without_content(kind, payload) if erased else payload
+
+
 async def erase_call_content(db: AsyncSession, call: Call) -> None:
     """Clear what was said on ``call`` and its summary, and mark the call.
     Safe to run again. Does not commit."""
@@ -209,6 +269,20 @@ async def erase_call_content(db: AsyncSession, call: Call) -> None:
             CallEvent.payload.has_key("transcript"),
         )
         .values(payload=CallEvent.payload.op("-")("transcript"))
+        .execution_options(synchronize_session=False)
+    )
+    # A delivery that still waits belongs to a subscription that is off (one
+    # that is on holds the call, see _delivery_in_flight). It ends here, so
+    # turning the subscription back on never posts a summary with nothing in
+    # it. ``dead`` is the state of a delivery that will not be tried again.
+    await db.execute(
+        update(WebhookDelivery)
+        .where(
+            WebhookDelivery.event_id == call.id,
+            WebhookDelivery.event_type == WebhookEventType.CALL_SUMMARIZED.value,
+            WebhookDelivery.status == "pending",
+        )
+        .values(status="dead")
         .execution_options(synchronize_session=False)
     )
     # The envelope stays, so the delivery log still shows what was sent when.

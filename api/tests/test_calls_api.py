@@ -3555,3 +3555,24 @@ async def test_a_call_cannot_set_its_own_transcript_period(
     )
     assert response.status_code == 422, response.text
     assert "reserved" in response.text
+
+
+async def test_a_callers_own_transcript_key_is_stored(
+    client, async_session, org_and_key, livekit_mock, add_phone_number
+):
+    org_id, _, plain = org_and_key
+    await add_phone_number(async_session, org_id)
+    response = await client.post(
+        "/calls",
+        json={
+            "to": "+14155559999",
+            "system_prompt": "hi",
+            "recipient_consent": True,
+            "metadata": {"transcript_id": "t-1"},
+        },
+        headers={"Authorization": f"Bearer {plain}"},
+    )
+    assert response.status_code == 201, response.text
+    call = await async_session.get(Call, uuid.UUID(response.json()["id"]))
+    assert call.metadata_["transcript_id"] == "t-1"
+    assert "transcript_retention_days" not in call.metadata_
