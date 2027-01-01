@@ -10,6 +10,7 @@ from datetime import datetime, timedelta, timezone
 import pytest
 from hailhq.core.call_analysis import (
     call_transcript,
+    claim_call_to_analyze,
     mark_summary_emailed,
     send_call_summarized,
 )
@@ -407,6 +408,7 @@ async def test_what_the_agent_passed_to_its_tools_is_cleared(async_session) -> N
                         "ok": True,
                         "started_at": 1.0,
                         "ended_at": 2.0,
+                        "result": "Sent to Sam Lee",
                     }
                 ],
             },
@@ -522,3 +524,17 @@ async def test_the_answer_of_a_call_that_keeps_its_transcript_is_stored(
     async_session.expire_all()
     [delivery] = await _deliveries(async_session, call_id)
     assert delivery.response_body == "ok"
+
+
+async def test_a_cleared_call_is_never_picked_for_a_summary_again(
+    async_session,
+) -> None:
+    """Its turn rows stay, empty: the summary worker must not read them as
+    a call that still waits."""
+    call = await _seed_call(async_session, subscribe=False)
+    call_id = call.id
+    await _keep_for(async_session, call, 0)
+    assert await _sweep(async_session) == [call_id]
+    call = await async_session.get(Call, call_id)
+    await _email_summaries(async_session, call, saved_ago=timedelta(minutes=5))
+    assert await claim_call_to_analyze(async_session) is None

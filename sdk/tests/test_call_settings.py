@@ -47,8 +47,12 @@ async def test_update_sends_only_the_fields_given(base_url: str, api_key: str) -
         got = await client.call_settings.update(follow_caller_language=True)
         assert got.follow_caller_language is True
         await client.call_settings.update(max_duration_seconds=None)
+        await client.call_settings.update(transcript_retention_days=0)
+        await client.call_settings.update(transcript_retention_days=None)
     bodies = [json.loads(call.request.content) for call in route.calls]
     assert bodies == [
         {"follow_caller_language": True},
         {"max_duration_seconds": None},
+        {"transcript_retention_days": 0},
+        {"transcript_retention_days": None},
     ]

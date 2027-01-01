@@ -143,6 +143,11 @@ def _run_summary_pending(call) -> object:
 async def erase_call_content(db: AsyncSession, call: Call) -> None:
     """Clear what was said on ``call`` and its summary, and mark the call.
     Safe to run again. Does not commit."""
+    # The call first, as the delivery worker does before it writes an
+    # answer: the two then wait for each other in one order.
+    await db.execute(
+        select(Call.id).where(Call.id == call.id).with_for_update(key_share=True)
+    )
     await db.execute(
         update(CallEvent)
         .where(
@@ -154,12 +159,14 @@ async def erase_call_content(db: AsyncSession, call: Call) -> None:
         .execution_options(synchronize_session=False)
     )
     # What the agent passed to its tools can repeat what was said (a name,
-    # a number, an order). Which tool ran, whether it worked and when stay.
+    # a number, an order). Only which tool ran, whether it worked and when
+    # stay: anything else on an entry goes.
     await db.execute(
         text(
             "UPDATE call_events SET payload = jsonb_set(payload, '{calls}', "
-            "COALESCE((SELECT jsonb_agg(CASE WHEN jsonb_typeof(c) = 'object' "
-            "THEN c - 'args' ELSE c END) "
+            "COALESCE((SELECT jsonb_agg(jsonb_strip_nulls(jsonb_build_object("
+            "'name', c -> 'name', 'ok', c -> 'ok', "
+            "'started_at', c -> 'started_at', 'ended_at', c -> 'ended_at'))) "
             "FROM jsonb_array_elements(payload -> 'calls') AS c), '[]'::jsonb)) "
             "WHERE call_id = :call_id AND kind = 'tool_call' "
             "AND jsonb_typeof(payload -> 'calls') = 'array'"

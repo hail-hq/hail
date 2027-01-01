@@ -27,7 +27,11 @@ from datetime import datetime, timedelta, timezone
 from typing import Any
 
 from hailhq.core.models import Agent, Call, CallEvent, WebhookSubscription
-from hailhq.core.schemas import TERMINAL_CALL_STATUSES, CallTranscriptTurn
+from hailhq.core.schemas import (
+    TERMINAL_CALL_STATUSES,
+    TRANSCRIPT_ERASED_META,
+    CallTranscriptTurn,
+)
 from hailhq.core.threads import spoken_text
 from hailhq.core.webhook_events import WebhookEventType
 from hailhq.core.webhook_fanout import call_event_data, fanout_call_event
@@ -321,6 +325,8 @@ async def claim_call_to_analyze(
             or_(and_(listening, ~_summarized(Call.id)), _email_due(Call)),
             has_turn,
             ~_claimed(Call.id),
+            # Cleared (hailhq.core.transcripts): nothing is left to summarize.
+            ~Call.metadata_.has_key(TRANSCRIPT_ERASED_META),
         )
         .order_by(Call.ended_at, Call.id)
         .limit(1)
