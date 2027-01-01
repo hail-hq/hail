@@ -24,7 +24,8 @@ A call is never cleared before its summary went out: the
 ``call.summarized`` event and the summary email are sent first
 (:func:`hailhq.core.call_analysis.summary_steps_pending`), and a delivery
 that is still being tried keeps its payload until it ends. A call of a
-signup run waits for the run's own summary in the same way.
+signup run waits for the run's own summary in the same way, and so does the
+conversation from the browser that a run's passed call goes on from.
 
 Only the workspace's setting writes the two ``calls.metadata`` keys: the
 public API refuses metadata keys that start with
@@ -33,7 +34,8 @@ public API refuses metadata keys that start with
 
 from __future__ import annotations
 
-from datetime import datetime, timezone
+import logging
+from datetime import datetime, timedelta, timezone
 from uuid import UUID
 
 from hailhq.core.call_analysis import (
@@ -53,6 +55,7 @@ from hailhq.core.models import (
     WelcomeCall,
 )
 from hailhq.core.schemas import (
+    BROWSER,
     TERMINAL_CALL_STATUSES,
     TRANSCRIPT_ERASED_META,
     TRANSCRIPT_METADATA_PREFIX,
@@ -60,9 +63,9 @@ from hailhq.core.schemas import (
 from hailhq.core.webhook_events import WebhookEventType
 from hailhq.core.welcome_calls import WELCOME_CALL_META
 from sqlalchemy import (
+    Select,
     Text,
     and_,
-    case,
     cast,
     exists,
     func,
@@ -73,6 +76,8 @@ from sqlalchemy import (
 )
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.ext.asyncio import AsyncSession
+
+logger = logging.getLogger(__name__)
 
 __all__ = [
     "TRANSCRIPT_ERASED_META",
@@ -87,11 +92,12 @@ __all__ = [
 # Days a workspace can pick. 0: cleared when the call ends.
 TRANSCRIPT_RETENTION_CHOICES = (0, 7, 30, 365)
 # ``calls.metadata`` keys: the days picked when the call started, and when
-# the sweep cleared the call. Migration 0131's index reads both.
+# the sweep cleared the call. Migration 0132's index reads both.
 TRANSCRIPT_RETENTION_META = f"{TRANSCRIPT_METADATA_PREFIX}retention_days"
 # TRANSCRIPT_ERASED_META comes from schemas: the delivery worker reads it too.
 
-# Calls cleared per sweep, so one pass never holds the sweeper for long.
+# Calls cleared per choice of days in one sweep, so one pass never holds the
+# sweeper for long and a backlog of one choice never holds back another.
 SWEEP_BATCH = 100
 
 
@@ -135,6 +141,27 @@ def _run_summary_pending(call) -> object:
         call.ended_at >= func.now() - ANALYSIS_WINDOW,
         exists().where(
             cast(WelcomeCall.id, Text) == call.metadata_[WELCOME_CALL_META].astext,
+            WelcomeCall.summary_sent_at.is_(None),
+        ),
+    )
+
+
+def _run_reads_browser_talk(call) -> object:
+    """The call is a conversation from the browser with an agent, and a
+    signup run that rings only the call that agent passed on was asked for
+    after it. That call goes on from what was said here, and reads it again
+    on each ring (``_browser_transcript`` in the API's welcome calls). The
+    conversation waits for the run's summary, and is given up a day after
+    it ended, as a call of the run itself."""
+    return and_(
+        call.transport == BROWSER,
+        call.ended_at >= func.now() - ANALYSIS_WINDOW,
+        exists().where(
+            WelcomeCall.organization_id == call.organization_id,
+            WelcomeCall.agent_id == call.agent_id,
+            WelcomeCall.kind == "sample",
+            WelcomeCall.steps == ["passed"],
+            WelcomeCall.created_at >= call.created_at,
             WelcomeCall.summary_sent_at.is_(None),
         ),
     )
@@ -233,50 +260,67 @@ async def erase_call_content(db: AsyncSession, call: Call) -> None:
     )
 
 
+def _due_calls(choice: int, limit: int) -> Select:
+    """The calls that carry ``choice`` days and are due, oldest first, locked
+    for the pass. Rows another transaction holds are skipped."""
+    # The stored value is matched against the choice and never cast: a row
+    # holding anything else is left alone and cannot stop the pass for the
+    # other calls. Written as the index writes it (``metadata -> key``, the
+    # key as a literal), so the planner matches the two.
+    stored = Call.metadata_.op("->", return_type=JSONB)(
+        literal_column(f"'{TRANSCRIPT_RETENTION_META}'")
+    )
+    return (
+        select(Call)
+        .where(
+            # The two tests of the partial index, word for word.
+            Call.metadata_.has_key(TRANSCRIPT_RETENTION_META),
+            ~Call.metadata_.has_key(TRANSCRIPT_ERASED_META),
+            stored == literal_column(f"'{int(choice)}'::jsonb"),
+            Call.status.in_(TERMINAL_CALL_STATUSES),
+            # The last turn rows are written just after the end.
+            Call.ended_at <= func.now() - SETTLE_DELAY,
+            Call.ended_at <= func.now() - timedelta(days=choice),
+            ~summary_steps_pending(Call),
+            ~_delivery_in_flight(Call.id),
+            ~_run_summary_pending(Call),
+            ~_run_reads_browser_talk(Call),
+        )
+        .order_by(Call.ended_at, Call.id)
+        .limit(limit)
+        .with_for_update(of=Call, skip_locked=True, key_share=True)
+    )
+
+
 async def sweep_expired_transcripts(db: AsyncSession) -> list[UUID]:
     """Clear the calls whose time is up. Returns their ids. Does not commit.
 
     A call is due once it ended, its days have passed, its summary steps
     are done, no delivery of its summary is still being tried and, for a
-    call of a signup run, the run's summary is sent. Rows
+    call of a signup run or the conversation from the browser it goes on
+    from, the run's summary is sent. Rows
     another transaction holds are skipped and read on the next pass.
     """
-    # The stored value is matched against the choices and never cast: a
-    # row holding anything else is left alone and cannot stop the pass for
-    # the other calls.
-    stored = Call.metadata_[TRANSCRIPT_RETENTION_META]
-    days = case(
-        *(
-            (stored == literal_column(f"'{int(choice)}'::jsonb"), choice)
-            for choice in TRANSCRIPT_RETENTION_CHOICES
-        ),
-    )
-    calls = (
-        (
-            await db.execute(
-                select(Call)
-                .where(
-                    # The two tests of the partial index, word for word.
-                    Call.metadata_.has_key(TRANSCRIPT_RETENTION_META),
-                    ~Call.metadata_.has_key(TRANSCRIPT_ERASED_META),
-                    days.is_not(None),
-                    Call.status.in_(TERMINAL_CALL_STATUSES),
-                    Call.ended_at.is_not(None),
-                    # The last turn rows are written just after the end.
-                    Call.ended_at <= func.now() - SETTLE_DELAY,
-                    Call.ended_at + func.make_interval(0, 0, 0, days) <= func.now(),
-                    ~summary_steps_pending(Call),
-                    ~_delivery_in_flight(Call.id),
-                    ~_run_summary_pending(Call),
+    cleared: list[UUID] = []
+    # One read per choice: the index holds the stored value, then the end
+    # time, so each read stops at the calls of that choice whose days have
+    # passed and never walks the calls that are still kept.
+    for choice in TRANSCRIPT_RETENTION_CHOICES:
+        calls = (await db.execute(_due_calls(choice, SWEEP_BATCH))).scalars().all()
+        for call in calls:
+            call_id = call.id
+            # A savepoint per call: one call that cannot be cleared (a lock
+            # wait that ran out, a row no statement here expects) is left
+            # for the next pass and never undoes or holds back the others.
+            try:
+                async with db.begin_nested():
+                    await erase_call_content(db, call)
+            except Exception:
+                logger.warning(
+                    "call_id=%s transcript not cleared; the next pass tries again",
+                    call_id,
+                    exc_info=True,
                 )
-                .order_by(Call.ended_at, Call.id)
-                .limit(SWEEP_BATCH)
-                .with_for_update(of=Call, skip_locked=True, key_share=True)
-            )
-        )
-        .scalars()
-        .all()
-    )
-    for call in calls:
-        await erase_call_content(db, call)
-    return [call.id for call in calls]
+                continue
+            cleared.append(call_id)
+    return cleared

@@ -8,6 +8,7 @@ from contextlib import asynccontextmanager
 from datetime import datetime, timedelta, timezone
 
 import pytest
+from hailhq.core import transcripts
 from hailhq.core.call_analysis import (
     call_transcript,
     claim_call_to_analyze,
@@ -35,7 +36,9 @@ from hailhq.core.transcripts import (
 )
 from hailhq.core.webhook_worker import WebhookWorker
 from hailhq.core.welcome_calls import WELCOME_CALL_META
-from sqlalchemy import func, select, update
+from sqlalchemy import func, select, text, update
+from sqlalchemy.ext.compiler import compiles
+from sqlalchemy.sql.expression import ClauseElement, Executable
 
 from .test_call_analysis import (
     _deliveries,
@@ -368,6 +371,57 @@ async def test_a_signup_run_without_a_summary_holds_its_call_for_a_day(
     assert await _sweep(async_session) == [call_id]
 
 
+async def test_a_browser_talk_waits_for_the_run_that_goes_on_from_it(
+    async_session,
+) -> None:
+    """The passed call of a signup run reads the conversation from the
+    browser before it, again on each ring: the conversation is kept until
+    the run's summary is sent. One with no such run is cleared."""
+    talk = await _seed_call(async_session, subscribe=False)
+    talk_id, org, agent_id = talk.id, talk.organization_id, talk.agent_id
+    other = await _seed_call(async_session, subscribe=False)
+    other_id = other.id
+    for call in (talk, other):
+        await _keep_for(async_session, call, 0)
+    await async_session.execute(
+        update(Call)
+        .where(Call.id.in_([talk_id, other_id]))
+        .values(
+            transport="browser",
+            provider="browser",
+            to_number_id=None,
+            from_e164=None,
+            to_e164=None,
+        )
+    )
+    run = WelcomeCall(
+        user_id=uuid.uuid4(),
+        organization_id=org,
+        agent_id=agent_id,
+        kind="sample",
+        steps=["passed"],
+        phone_e164="+14155550134",
+        first_name="Sam",
+        workspace_name="Northgate Dental",
+        email="sam@example.com",
+        due_at=datetime.now(timezone.utc),
+    )
+    async_session.add(run)
+    await async_session.flush()
+    run_id = run.id
+    await async_session.commit()
+    assert await _sweep(async_session) == [other_id]
+    assert await call_transcript(async_session, talk_id)
+
+    await async_session.execute(
+        update(WelcomeCall)
+        .where(WelcomeCall.id == run_id)
+        .values(summary_sent_at=func.now())
+    )
+    await async_session.commit()
+    assert await _sweep(async_session) == [talk_id]
+
+
 async def test_the_words_heard_at_pickup_are_cleared_with_the_turns(
     async_session,
 ) -> None:
@@ -448,6 +502,72 @@ async def test_a_stored_value_that_is_no_choice_never_stops_the_other_calls(
 
     assert await _sweep(async_session) == [other_id]
     assert await call_transcript(async_session, odd_id)
+
+
+async def test_a_call_that_cannot_be_cleared_never_holds_back_the_others(
+    async_session, monkeypatch
+) -> None:
+    """What one call's failure changed is undone alone. The other calls of
+    the pass are cleared and committed, and the next pass tries that call
+    again."""
+    stuck = await _seed_call(
+        async_session, subscribe=False, ended_ago=timedelta(hours=2)
+    )
+    stuck_id = stuck.id
+    await _keep_for(async_session, stuck, 0)
+    other = await _seed_call(async_session, subscribe=False)
+    other_id = other.id
+    await _keep_for(async_session, other, 0)
+
+    erase = transcripts.erase_call_content
+
+    async def refused(db, call):
+        await erase(db, call)
+        if call.id == stuck_id:
+            # A statement the database refuses, after the call's rows changed.
+            await db.execute(text("SELECT 1 / 0"))
+
+    monkeypatch.setattr(transcripts, "erase_call_content", refused)
+    assert await _sweep(async_session) == [other_id]
+    assert len(await call_transcript(async_session, stuck_id)) == 2
+    assert await call_transcript(async_session, other_id) == []
+    row = await async_session.get(Call, stuck_id)
+    assert TRANSCRIPT_ERASED_META not in row.metadata_
+
+    monkeypatch.undo()
+    assert await _sweep(async_session) == [stuck_id]
+    assert await call_transcript(async_session, stuck_id) == []
+
+
+class _Explain(Executable, ClauseElement):
+    """``EXPLAIN`` of a statement, with that statement's own parameters."""
+
+    inherit_cache = False
+
+    def __init__(self, statement) -> None:
+        self.statement = statement
+
+
+@compiles(_Explain)
+def _compile_explain(element, compiler, **kw) -> str:
+    return "EXPLAIN (COSTS OFF) " + compiler.process(element.statement, **kw)
+
+
+@pytest.mark.parametrize("days", [0, 7, 30, 365])
+async def test_each_choice_is_read_through_the_index_up_to_its_own_days(
+    async_session, days
+) -> None:
+    """The pass reads one choice at a time, by the stored value and then the
+    end time, so a call that is still kept is never read. For that the
+    query must name the stored value the way the index does."""
+    # The table is empty here: without this the planner reads it whole.
+    await async_session.execute(text("SET LOCAL enable_seqscan = off"))
+    plan = list(await async_session.scalars(_Explain(transcripts._due_calls(days, 10))))
+    await async_session.rollback()
+    [at] = [i for i, line in enumerate(plan) if "calls_transcript_due_idx" in line]
+    index_cond = plan[at + 1]
+    assert "Index Cond" in index_cond
+    assert f"'{days}'::jsonb" in index_cond and "ended_at <=" in index_cond
 
 
 @pytest.mark.parametrize(

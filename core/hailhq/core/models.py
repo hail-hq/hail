@@ -1652,9 +1652,12 @@ class Call(Base):
             postgresql_where=text("metadata ? 'call_trial'"),
         ),
         # The calls whose transcript is still to be cleared
-        # (hailhq.core.transcripts); mirrors migration 0131.
+        # (hailhq.core.transcripts), by the days each carries, then by its
+        # end: the sweep reads one choice at a time and stops at the calls
+        # whose days have passed. Mirrors migration 0132.
         Index(
             "calls_transcript_due_idx",
+            text("(metadata -> 'transcript_retention_days')"),
             "ended_at",
             postgresql_where=text(
                 "metadata ? 'transcript_retention_days' "
@@ -3116,6 +3119,14 @@ class WebhookDelivery(Base):
         CheckConstraint(
             "status IN ('pending','succeeded','failed','dead')",
             name="webhook_deliveries_status_check",
+        ),
+        # A call's ``call.summarized`` deliveries, read by the call when its
+        # transcript is cleared (hailhq.core.transcripts); mirrors migration
+        # 0133.
+        Index(
+            "webhook_deliveries_call_summarized_idx",
+            "event_id",
+            postgresql_where=text("event_type = 'call.summarized'"),
         ),
     )
 
