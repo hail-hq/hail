@@ -707,6 +707,15 @@ async def test_one_person_cannot_stop_a_phones_codes_elsewhere(
     assert (await _start(client, other, FR_PHONE)).status_code == 201
 
 
+@pytest.mark.parametrize("kind", ["trial", "number"])
+@pytest.mark.parametrize("scope", ["workspace", "person"])
+def test_the_hour_for_all_holds_many_senders_days(kind, scope):
+    """A sender can use a whole day's codes within the hour, so the hour for
+    every workspace is many times that."""
+    everyone = _size("all", kind, timedelta(hours=1))
+    assert everyone >= 20 * _size(scope, kind, _DAY)
+
+
 async def test_a_workspace_on_a_plan_is_not_limited_as_a_signup(
     client, async_session, session_factory, sms_mock, monkeypatch
 ):
