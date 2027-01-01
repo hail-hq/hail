@@ -788,6 +788,28 @@ async def test_find_tags_in_the_whole_file_replaces_automatic_tags(
     assert "NS-5000" in tag_model.call_args.kwargs["prompt"]
 
 
+async def test_find_tags_says_so_when_the_file_is_too_large_for_its_parts(
+    client, async_session, org_and_key, s3, tag_model, monkeypatch
+) -> None:
+    org, _, plain = org_and_key
+    await _turn_on(async_session, org)
+    doc = await _add_document(client, plain, await _stored_upload(async_session, org))
+    await _ready(async_session, UUID(doc["id"]))
+    s3.fetch_file = _writes(_MD)
+
+    async def killed(*_args, **_kwargs):
+        raise knowledge_routes.PartsNotMade("the tag parts could not be made")
+
+    monkeypatch.setattr(knowledge_routes, "cut_file", killed)
+    path = f"/v1/knowledge/documents/{doc['id']}/tags/find"
+    response = await client.post(path, headers=_auth(plain))
+    assert response.status_code == 409
+    assert "too large to read in full" in response.json()["detail"]
+    # Not left marked as being read.
+    assert (await client.post(path, headers=_auth(plain))).status_code == 409
+    assert UUID(doc["id"]) not in knowledge_routes._finding
+
+
 async def test_find_tags_refuses_members_a_switched_off_base_and_a_used_day(
     client, async_session, org_and_key, s3, tag_model, monkeypatch
 ) -> None:

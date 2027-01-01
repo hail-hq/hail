@@ -91,8 +91,6 @@ __all__ = [
     "KNOWLEDGE_OFF",
     "KNOWLEDGE_OFF_SELF_HOST",
     "MEMORY_MAX_PIECES",
-    "PIECE_ROW_BYTES",
-    "PIECE_VECTOR_BYTES",
     "PLAN_END_GRACE",
     "PLAN_END_PAYMENT_HOLD",
     "PLAN_END_WINDOW",
@@ -115,7 +113,6 @@ __all__ = [
     "knowledge_off_detail",
     "largest_file",
     "log_failure",
-    "piece_bytes",
     "plan_end_keeps",
     "plan_end_pending",
     "prune_unused_tag_values",
@@ -128,12 +125,9 @@ __all__ = [
 logger = logging.getLogger(__name__)
 T = TypeVar("T")
 
-GLOBAL_MAX_BYTES = 1024**3
-# What one piece's vector counts toward ``GLOBAL_MAX_BYTES``: about 3 KB of
-# halfvec(1536) and about as much for its entry in the HNSW index.
-PIECE_VECTOR_BYTES = 6 * 1024
-# A piece row's header, ids, locators and its btree and GIN index entries.
-PIECE_ROW_BYTES = 256
+# Over ``db_size_alert.ALERT_BYTES``, so Hail hears of it before a file is
+# refused.
+GLOBAL_MAX_BYTES = 4 * 1024**3
 # A workspace with more pieces than this is searched in SQL during calls
 # instead of being loaded into each call's memory (hailhq.voicebot.knowledge).
 # 5,000 pieces is about 7.5 MB of vectors plus their text per call.
@@ -358,13 +352,6 @@ async def knowledge_lock(db: AsyncSession, organization_id: UUID) -> None:
     """Serialize cap checks for one workspace until the transaction ends.
     Its own key: never the workspace lock, which carrier calls hold."""
     await key_lock(db, f"knowledge:{organization_id}")
-
-
-def piece_bytes(text_: str, terms: list[str]) -> int:
-    """What one piece counts toward ``GLOBAL_MAX_BYTES``: its text and
-    search words, its vector (written or not) and its row overhead."""
-    words = sum(len(t.encode()) + 4 for t in terms)
-    return len(text_.encode()) + words + PIECE_VECTOR_BYTES + PIECE_ROW_BYTES
 
 
 async def knowledge_bytes(

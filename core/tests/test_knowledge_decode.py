@@ -12,10 +12,12 @@ import openpyxl
 import pytest
 from hailhq.core.isolated_process import run_isolated
 from hailhq.core.knowledge import decode as decode_module
+from hailhq.core.knowledge import ingest as ingest_module
 from hailhq.core.knowledge.decode import (
     DOCX,
     XLSX,
     DecodeError,
+    cpu_seconds,
     decode,
     memory_limit,
 )
@@ -274,13 +276,14 @@ def test_xlsx_reads_every_sheet_as_a_table() -> None:
     }
 
 
-def test_xlsx_rows_are_capped_across_sheets(monkeypatch: pytest.MonkeyPatch) -> None:
-    from hailhq.core.knowledge import decode as module
+def test_a_workbook_may_have_any_number_of_sheets() -> None:
+    raw = _workbook({f"S{i}": [["h"], [str(i)]] for i in range(60)})
+    assert len(decode(XLSX, raw)["tables"]) == 60
 
-    monkeypatch.setattr(module, "MAX_CSV_ROWS", 3)
-    raw = _workbook({"A": [["h"], ["1"], ["2"]], "B": [["h"], ["3"], ["4"]]})
-    with pytest.raises(DecodeError, match="more than 3 rows"):
-        decode(XLSX, raw)
+
+def test_a_long_pdf_is_read_to_its_last_page() -> None:
+    raw = make_pdf([f"Page {i} of the service manual" for i in range(2_500)])
+    assert decode("application/pdf", raw)["blocks"][-1]["p"] == 2_500
 
 
 def test_xlsx_with_a_dtd_is_refused_before_parsing() -> None:
@@ -443,15 +446,17 @@ async def test_child_process_reads_and_reports_errors(tmp_path) -> None:
     async def read(content_type: str, data: bytes) -> dict:
         path = tmp_path / "file"
         path.write_bytes(data)
-        out = await run_isolated(
+        out = tmp_path / "out"
+        said = await run_isolated(
             "hailhq.core.knowledge.decode",
             content_type,
             str(path),
+            str(out),
             stdin=b"",
             timeout_s=30,
             max_output=1024 * 1024,
         )
-        return json.loads(out)
+        return json.loads(said) or json.loads(out.read_text("utf-8"))
 
     assert (await read("text/plain", b"Hello there."))["blocks"][0]["t"] == (
         "Hello there."
@@ -592,6 +597,22 @@ def test_a_merged_cell_never_passes_the_table_s_own_columns() -> None:
     assert block["t"] == "Model |  | Price | \nNS-WB-02 | 40 |  | "
 
 
+def test_a_long_word_table_keeps_only_its_cells_text_in_memory() -> None:
+    cell = (
+        '<w:tc><w:tcPr><w:tcW w:w="2000"/></w:tcPr><w:p><w:pPr><w:spacing/></w:pPr>'
+        "<w:r><w:rPr><w:b/></w:rPr><w:t>NS-</w:t></w:r><w:r><w:t>WB-02</w:t></w:r>"
+        "</w:p></w:tc>"
+    )
+    raw = make_docx(f"<w:tbl>{f'<w:tr>{cell}{cell}</w:tr>' * 3}</w:tbl>")
+    with zipfile.ZipFile(io.BytesIO(raw)) as archive:
+        xml = archive.read("word/document.xml")
+    (table,) = (len(list(part.iter())) for part in decode_module._docx_body(xml))
+    # The table, its rows, and per cell: the cell, a paragraph and its text.
+    assert table == 1 + 3 + 6 * 3
+    (block,) = decode(DOCX, raw)["blocks"]
+    assert block["t"] == "\n".join(["NS-WB-02 | NS-WB-02"] * 3)
+
+
 def test_a_very_wide_word_table_stops_at_the_text_limit(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -611,8 +632,17 @@ def test_a_very_wide_word_table_stops_at_the_text_limit(
 
 
 def test_only_a_large_file_is_read_with_more_memory() -> None:
-    assert memory_limit(500_000) == memory_limit(25 * 1024**2) == 1024**3
-    assert memory_limit(100 * 1024**2) > 1024**3
+    assert memory_limit(500_000) == memory_limit(10 * 1024**2) == 1024**3
+    assert memory_limit(20 * 1024**2) > 1024**3
+
+
+def test_a_larger_file_gets_more_time_up_to_a_cap() -> None:
+    mb = 1024**2
+    assert cpu_seconds(1000) < cpu_seconds(10 * mb) < cpu_seconds(100 * mb)
+    assert cpu_seconds(100 * mb) == cpu_seconds(1024 * mb)
+    # Both children at their limit, and the waits, fit in the claim's lease.
+    longest = 2 * (cpu_seconds(1024 * mb) + ingest_module._CHILD_WAIT_SECONDS)
+    assert longest < 0.75 * ingest_module.LEASE.total_seconds()
 
 
 def test_a_word_file_may_hold_thousands_of_photos() -> None:

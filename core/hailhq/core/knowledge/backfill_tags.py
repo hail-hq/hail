@@ -28,12 +28,12 @@ from collections import Counter
 
 from hailhq.core.config import settings
 from hailhq.core.db import session_scope
-from hailhq.core.knowledge.ingest import read_stored_file
+from hailhq.core.knowledge.ingest import cut_file, read_stored_file
 from hailhq.core.knowledge.tagger import (
     TAG_CHANNEL,
     WORKER_RESERVE,
     tag_calls_left,
-    tag_document,
+    tag_document_parts,
     tagging_configured,
 )
 from hailhq.core.models import (
@@ -120,15 +120,15 @@ async def backfill(store: S3MailClient, *, dry_run: bool = False) -> Counter:
             outcome["skipped"] += 1
             continue
         try:
-            decoded = await read_stored_file(
+            async with read_stored_file(
                 store, row.s3_key, row.size_bytes, row.content_type
-            )
-            written = await tag_document(
+            ) as decoded:
+                cut = await cut_file(decoded, name=row.name, tags="first")
+            written = await tag_document_parts(
                 session_scope,
                 row.organization_id,
                 row.id,
-                row.name,
-                decoded,
+                cut.parts,
                 keep=WORKER_RESERVE,
             )
         except Exception as exc:

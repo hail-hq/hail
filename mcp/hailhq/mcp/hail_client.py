@@ -593,8 +593,9 @@ class HailClient:
         doc_id = _path_id(document_id, name="document_id")
         resp = await self._client.post(
             f"/knowledge/documents/{doc_id}/tags/find",
-            # Hail reads the whole file before it answers.
-            timeout=300.0,
+            # Hail reads the whole file before it answers: two child
+            # processes of up to 5 minutes each, and the waits before them.
+            timeout=780.0,
         )
         return KnowledgeTagFindResponse.model_validate(_decode(resp)).model_dump(
             mode="json"

@@ -35,7 +35,7 @@ __all__ = ["ALERT_BYTES", "ALERT_FLAG", "Sender", "check_database_size", "ses_se
 
 logger = logging.getLogger(__name__)
 
-ALERT_BYTES = 1536 * 1024 * 1024
+ALERT_BYTES = 3 * 1024**3
 ALERT_FLAG = "database_size_alert_day"
 
 # (subject, body) -> None. Raises on failure.

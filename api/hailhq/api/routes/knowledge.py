@@ -64,7 +64,13 @@ from hailhq.core.knowledge.access import (
     upload_limits,
     workspace_full,
 )
-from hailhq.core.knowledge.ingest import FileRefused, ReadTooSlow, read_stored_file
+from hailhq.core.knowledge.ingest import (
+    FileRefused,
+    PartsNotMade,
+    ReadTooSlow,
+    cut_file,
+    read_stored_file,
+)
 from hailhq.core.knowledge.passages import CodeSearch, reply_pieces
 from hailhq.core.knowledge.tagger import (
     DAILY_TAG_CALLS,
@@ -72,7 +78,6 @@ from hailhq.core.knowledge.tagger import (
     find_and_write_tags,
     reserve_tag_calls,
     tag_calls_left,
-    tag_parts,
     tagging_configured,
 )
 from hailhq.core.knowledge.tags import TagType, check_tag_value, tag_key
@@ -738,6 +743,13 @@ async def find_knowledge_document_tags(
         status_code=http_status.HTTP_503_SERVICE_UNAVAILABLE,
         detail="finding tags is not available right now; try again later",
     )
+    too_large = HTTPException(
+        status_code=http_status.HTTP_409_CONFLICT,
+        detail=(
+            "this file is too large to read in full; its automatic "
+            "tags come from its first pages"
+        ),
+    )
     if not tagging_configured() or s3 is None:
         raise unavailable
     stored = (
@@ -818,12 +830,19 @@ async def find_knowledge_document_tags(
                 # The worker may be reading a large file now.
                 async with large_file_slot(stored.size_bytes, _DECODE_WAIT_S):
                     try:
-                        decoded = await read_stored_file(
+                        async with read_stored_file(
                             s3,
                             stored.s3_key,
                             stored.size_bytes,
                             stored.content_type,
-                        )
+                        ) as decoded:
+                            cut = await cut_file(
+                                decoded,
+                                name=stored.name,
+                                tags="full",
+                                max_parts=DAILY_TAG_CALLS - WORKER_RESERVE,
+                                wait_s=_DECODE_WAIT_S,
+                            )
                     except ClientError as exc:
                         code = str(exc.response.get("Error", {}).get("Code", ""))
                         if code in {"NoSuchKey", "404", "NotFound"}:
@@ -831,11 +850,6 @@ async def find_knowledge_document_tags(
                         raise
                     except ValueError as exc:
                         raise FileRefused("size") from exc
-                    # Still under the slot: the decoded file is the large part.
-                    parts = await asyncio.to_thread(
-                        tag_parts, stored.name, decoded, full=True
-                    )
-                    del decoded
             finally:
                 slot.release()
         except (_Busy, TimeoutError) as exc:
@@ -844,6 +858,9 @@ async def find_knowledge_document_tags(
             if isinstance(exc, ReadTooSlow):
                 # Read once already at upload: a slow read now is load.
                 raise unavailable from exc
+            if isinstance(exc, PartsNotMade):
+                # Read fine; only its size stops a search of all of it.
+                raise too_large from exc
             raise HTTPException(
                 status_code=http_status.HTTP_409_CONFLICT,
                 detail="the stored file could not be read",
@@ -855,19 +872,14 @@ async def find_knowledge_document_tags(
                 type(exc).__name__,
             )
             raise unavailable from exc
-        if not parts:
+        if not cut.part_count:
             raise HTTPException(
                 status_code=http_status.HTTP_409_CONFLICT,
                 detail="the file has no text, so there are no tags in it",
             )
-        if len(parts) > DAILY_TAG_CALLS - WORKER_RESERVE:
-            raise HTTPException(
-                status_code=http_status.HTTP_409_CONFLICT,
-                detail=(
-                    "this file is too large to read in full; its automatic "
-                    "tags come from its first pages"
-                ),
-            )
+        parts = cut.parts
+        if not parts:
+            raise too_large
         async with session_scope() as counter:
             reserved = await reserve_tag_calls(
                 counter, org, document_id, len(parts), keep=WORKER_RESERVE

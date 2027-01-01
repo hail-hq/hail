@@ -43,6 +43,8 @@ import regex
 __all__ = [
     "MAX_PIECE_TOKENS",
     "OVERLAP_TOKENS",
+    "PIECE_ROW_BYTES",
+    "PIECE_VECTOR_BYTES",
     "ROWS_PER_PIECE",
     "TARGET_PIECE_TOKENS",
     "Block",
@@ -51,6 +53,7 @@ __all__ = [
     "chunk_tables",
     "compact_id",
     "estimate_tokens",
+    "piece_bytes",
     "query_terms",
     "terms",
 ]
@@ -676,3 +679,17 @@ def chunk_tables(
             if max_pieces is not None and len(chunks) > max_pieces:
                 return chunks
     return chunks
+
+
+# What one piece's vector counts toward ``access.GLOBAL_MAX_BYTES``: about
+# 3 KB of halfvec(1536) and about as much for its entry in the HNSW index.
+PIECE_VECTOR_BYTES = 6 * 1024
+# A piece row's header, ids, locators and its btree and GIN index entries.
+PIECE_ROW_BYTES = 256
+
+
+def piece_bytes(text_: str, terms: list[str]) -> int:
+    """What one piece counts toward ``access.GLOBAL_MAX_BYTES``: its text
+    and search words, its vector (written or not) and its row overhead."""
+    words = sum(len(t.encode()) + 4 for t in terms)
+    return len(text_.encode()) + words + PIECE_VECTOR_BYTES + PIECE_ROW_BYTES
