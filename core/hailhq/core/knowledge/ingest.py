@@ -151,7 +151,9 @@ from hailhq.core.knowledge.embed import (
     EmbeddingUnavailable,
     get_embedder,
 )
+from hailhq.core.knowledge.rows import text_bytes
 from hailhq.core.knowledge.search import vector_literal
+from hailhq.core.knowledge.tag_parts import TooManyValues
 from hailhq.core.models import (
     FileUpload,
     KnowledgeDocument,
@@ -1202,7 +1204,9 @@ async def decode_file(content_type: str, path: str) -> DecodedFile:
     (``decode``). ``FileRefused`` with a reason for the customer when it
     cannot be read."""
     out = f"{path}.json"
-    result = await _run_child("decode", content_type, path, out, file=path)
+    result = await _run_child(
+        "decode", content_type, path, out, size=os.path.getsize(path)
+    )
     return DecodedFile(out, result.get("formulas_without_value", 0))
 
 
@@ -1228,12 +1232,10 @@ async def cut_file(
         max_parts=max_parts,
     )
     # A large file's reader holds the slot already: taking it again would hang.
-    text_bytes = 0 if decoded.large else os.path.getsize(decoded.path)
-    async with large_file_slot(text_bytes, wait_s):
+    size = text_bytes(decoded.path)
+    async with large_file_slot(0 if decoded.large else size, wait_s):
         try:
-            result = await _run_child(
-                "cut", decoded.path, file=decoded.path, stdin=job.dump()
-            )
+            result = await _run_child("cut", decoded.path, size=size, stdin=job.dump())
         except _ChildDied:
             if max_pieces is None:
                 # Only the tag parts were asked for, and the text was read.
@@ -1242,7 +1244,7 @@ async def cut_file(
     if error := result.get("tags_error"):
         logger.warning("knowledge: tag parts not made (%s)", error)
         if max_pieces is None:
-            if error == "MemoryError":
+            if error in ("MemoryError", TooManyValues.__name__):
                 raise PartsNotMade("the tag parts could not be made")
             raise RuntimeError(f"tag parts: {error}")
     return CutFile(
@@ -1254,13 +1256,13 @@ async def cut_file(
     )
 
 
-async def _run_child(module: str, *args: str, file: str, stdin: bytes = b"") -> dict:
+async def _run_child(module: str, *args: str, size: int, stdin: bytes = b"") -> dict:
     try:
         out = await run_isolated(
             f"hailhq.core.knowledge.{module}",
             *args,
             stdin=stdin,
-            timeout_s=cpu_seconds(os.path.getsize(file)) + _CHILD_WAIT_SECONDS,
+            timeout_s=cpu_seconds(size) + _CHILD_WAIT_SECONDS,
             max_output=_MAX_CHILD_OUTPUT,
         )
     except TimeoutError:

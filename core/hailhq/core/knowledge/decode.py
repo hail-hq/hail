@@ -11,7 +11,10 @@ is up. It writes JSON to the output path, which ``cut`` reads:
   a table in prose (a Markdown table, a Word table) is one block with
   ``"tb": true`` and one line per row, its header row first
 * tables (CSV, Excel): ``{"tables": [{"name": sheet name or null,
-  "header": [column names], "rows": [{"r": row number, "c": [cells]}]}]}``
+  "header": [column names], "rows": rows}]}``, each row being ``{"r": row
+  number, "c": [cells]}``. They go to a file of their own as they are read
+  (``rows``), so a table of any length takes little memory, and "rows" says
+  where they are in it
 
 On stdout: ``{}``, or ``{"formulas_without_value": count}``. A file it cannot
 read gives ``{"error": reason}`` there, a short reason the worker shows the
@@ -58,11 +61,13 @@ import re
 import sys
 import time
 import zipfile
+from collections.abc import Callable
 from xml.etree import ElementTree
 
 import openpyxl
 import pypdfium2 as pdfium
 from hailhq.core.isolated_process import LARGE_FILE_BYTES
+from hailhq.core.knowledge.rows import RowsFile, rows_path
 
 try:
     import resource
@@ -105,9 +110,11 @@ _CPU_SECONDS_PER_MB = 6
 _MAX_CPU_SECONDS = 240
 _MEMORY_BYTES = 1024**3
 # A large file (``LARGE_FILE_BYTES``) gets more room: the PDF reader keeps parts
-# it has read, and a table of a million short rows takes many times its size.
+# it has read, and a long text takes many times its size.
 # A small file never does: a small one that needs it is packed to unpack huge.
 _LARGE_MEMORY_BYTES = 1536 * 1024**2
+
+_FULL_DISK = (errno.ENOSPC, errno.EDQUOT)
 
 _W = "{http://schemas.openxmlformats.org/wordprocessingml/2006/main}"
 
@@ -423,14 +430,14 @@ def _cell(value) -> str:
     return " ".join(text.replace("|", "/").split())[:MAX_CELL_CHARS]
 
 
-def _table(name: str | None, lines, budget: _Budget) -> dict | None:
+def _table(name: str | None, lines, budget: _Budget, new_rows: Callable) -> dict | None:
     """A table from ``lines`` ((row number, raw cells) pairs, in order): the
     first line with a value is the header, empty lines are left out, and a
     table with no data row under its header is None. A title line above the
     real header becomes the header: guessing past it could turn a data row
-    into column names."""
+    into column names. The rows go to what ``new_rows`` gives."""
     header: list[str] | None = None
-    rows = []
+    rows = new_rows()
     for number, raw in lines:
         cells = [_cell(v) for v in list(raw)[:MAX_CSV_COLUMNS]]
         while cells and not cells[-1]:
@@ -448,7 +455,7 @@ def _table(name: str | None, lines, budget: _Budget) -> dict | None:
     return {"name": name, "header": header, "rows": rows}
 
 
-def _csv(raw: bytes, budget: _Budget) -> list[dict]:
+def _csv(raw: bytes, budget: _Budget, new_rows: Callable) -> list[dict]:
     text = _text(raw)
     sample = text[:8192]
     try:
@@ -457,7 +464,7 @@ def _csv(raw: bytes, budget: _Budget) -> list[dict]:
         dialect = csv.excel
     reader = csv.reader(io.StringIO(text), dialect)
     try:
-        table = _table(None, enumerate(reader, start=1), budget)
+        table = _table(None, enumerate(reader, start=1), budget, new_rows)
     except csv.Error:
         raise DecodeError("the CSV file could not be read") from None
     if table is None:
@@ -535,7 +542,7 @@ def _xml_part_checked(data: bytes) -> None:
         raise DecodeError("the Excel file has unsupported XML declarations")
 
 
-def _xlsx(raw: bytes, budget: _Budget) -> tuple[list[dict], int]:
+def _xlsx(raw: bytes, budget: _Budget, new_rows: Callable) -> tuple[list[dict], int]:
     """One table per visible worksheet. Hidden sheets are left out: people
     hide internal data (costs, notes) there. Formula cells with no saved
     result read as empty; their count is returned so the worker logs it."""
@@ -562,12 +569,15 @@ def _xlsx(raw: bytes, budget: _Budget) -> tuple[list[dict], int]:
                 " ".join(str(sheet.title).split())[:MAX_CELL_CHARS] or None,
                 lines,
                 budget,
+                new_rows,
             )
             if table is not None:
                 tables.append(table)
     except DecodeError:
         raise
-    except Exception:
+    except Exception as exc:
+        if isinstance(exc, OSError) and exc.errno in _FULL_DISK:
+            raise  # the rows' file, not this one (``report_full_disk``)
         raise DecodeError("the Excel file could not be read") from None
     finally:
         book.close()
@@ -576,10 +586,10 @@ def _xlsx(raw: bytes, budget: _Budget) -> tuple[list[dict], int]:
     return tables, unsaved
 
 
-def decode(content_type: str, raw: bytes | str) -> dict:
+def decode(content_type: str, raw: bytes | str, new_rows: Callable = list) -> dict:
     """The blocks or rows (see the module docstring) of a file, given as its
-    bytes or its path. Raises
-    ``DecodeError`` with a reason for the customer."""
+    bytes or its path. ``new_rows`` makes what a table's rows are added to.
+    Raises ``DecodeError`` with a reason for the customer."""
     budget = _Budget()
     if content_type == "application/pdf":
         blocks = _pdf(raw, budget)
@@ -588,15 +598,15 @@ def decode(content_type: str, raw: bytes | str) -> dict:
     elif isinstance(raw, str):
         # Small types only (``KNOWLEDGE_MAX_OTHER_BYTES``).
         with open(raw, "rb") as file:
-            return decode(content_type, file.read())
+            return decode(content_type, file.read(), new_rows)
     elif content_type in ("text/plain", "text/markdown"):
         blocks = _paragraphs(
             _text(raw), None, budget, markdown=content_type == "text/markdown"
         )
     elif content_type == "text/csv":
-        return {"tables": _csv(raw, budget)}
+        return {"tables": _csv(raw, budget, new_rows)}
     elif content_type == XLSX:
-        tables, unsaved = _xlsx(raw, budget)
+        tables, unsaved = _xlsx(raw, budget, new_rows)
         out: dict = {"tables": tables}
         if unsaved:
             out["formulas_without_value"] = unsaved
@@ -618,11 +628,10 @@ def cpu_seconds(size: int) -> int:
     return min(_CPU_SECONDS + _CPU_SECONDS_PER_MB * (size // 1024**2), _MAX_CPU_SECONDS)
 
 
-def limit_process(path: str) -> None:
-    """Limits this child for the file at ``path``, and lets the process that
+def limit_process(size: int) -> None:
+    """Limits this child for a file of ``size`` bytes, and lets the process that
     started it go first (live calls go before both: the voicebot's
     ``cpu_shares`` in docker-compose.yml)."""
-    size = os.path.getsize(path)
     try:
         os.nice(10)
         if resource is not None:
@@ -642,21 +651,24 @@ def report_full_disk():
     try:
         yield
     except OSError as exc:
-        if exc.errno not in (errno.ENOSPC, errno.EDQUOT):
+        if exc.errno not in _FULL_DISK:
             raise
         sys.stdout.write(json.dumps({"disk": exc.errno}))
 
 
 def main() -> None:
     content_type, path, out = sys.argv[1:4]
-    limit_process(path)
-    try:
-        result = decode(content_type, path)
-    except DecodeError as exc:
-        sys.stdout.write(json.dumps({"error": str(exc)}))
-        return
-    unsaved = result.pop("formulas_without_value", 0)
+    limit_process(os.path.getsize(path))
     with report_full_disk():
+        try:
+            with open(rows_path(out), "wb") as rows:
+                result = decode(content_type, path, lambda: RowsFile(rows))
+        except DecodeError as exc:
+            sys.stdout.write(json.dumps({"error": str(exc)}))
+            return
+        unsaved = result.pop("formulas_without_value", 0)
+        for table in result.get("tables", []):
+            table["rows"] = table["rows"].where()
         with open(out, "w", encoding="utf-8") as file:
             json.dump(result, file, ensure_ascii=False)
         sys.stdout.write(

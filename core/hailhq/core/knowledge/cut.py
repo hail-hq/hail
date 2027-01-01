@@ -20,11 +20,14 @@ What to make is JSON on stdin (``Job``). On stdout:
 
 from __future__ import annotations
 
+import contextlib
 import json
 import sys
+from collections.abc import Iterator
 from dataclasses import asdict, dataclass
 
 from hailhq.core.knowledge.decode import limit_process, report_full_disk
+from hailhq.core.knowledge.rows import RowsFile, rows_path, text_bytes
 from hailhq.core.knowledge.tag_parts import tag_parts
 from hailhq.core.knowledge.text import (
     Block,
@@ -36,7 +39,7 @@ from hailhq.core.knowledge.text import (
     terms,
 )
 
-__all__ = ["Job", "cut"]
+__all__ = ["Job", "cut", "read_decoded"]
 
 
 @dataclass(frozen=True)
@@ -51,6 +54,18 @@ class Job:
 
     def dump(self) -> bytes:
         return json.dumps(asdict(self)).encode()
+
+
+@contextlib.contextmanager
+def read_decoded(path: str) -> Iterator[dict]:
+    """What ``decode`` wrote: the blocks, or the tables with their rows read
+    from disk each time they are gone through."""
+    with open(path, encoding="utf-8") as file:
+        decoded = json.load(file)
+    with open(rows_path(path), "rb") as rows:
+        for table in decoded.get("tables", []):
+            table["rows"] = RowsFile(rows, **table["rows"])
+        yield decoded
 
 
 def _chunks(decoded: dict, max_pieces: int | None) -> list[Chunk]:
@@ -103,12 +118,12 @@ def cut(decoded: dict, job: Job) -> dict:
 
 def main() -> None:
     path = sys.argv[1]
-    limit_process(path)
+    limit_process(text_bytes(path))
     job = Job(**json.loads(sys.stdin.buffer.read()))
     with report_full_disk():
-        with open(path, encoding="utf-8") as file:
-            decoded = json.load(file)
-        sys.stdout.write(json.dumps(cut(decoded, job), ensure_ascii=False))
+        with read_decoded(path) as decoded:
+            result = cut(decoded, job)
+        sys.stdout.write(json.dumps(result, ensure_ascii=False))
 
 
 if __name__ == "__main__":

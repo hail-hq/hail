@@ -11,6 +11,7 @@ from unittest.mock import AsyncMock
 import pytest
 from hailhq.core.knowledge import backfill_tags, tagger
 from hailhq.core.knowledge import ingest as ingest_module
+from hailhq.core.knowledge import tag_parts as tag_parts_module
 from hailhq.core.knowledge.ingest import KnowledgeIngestWorker
 from hailhq.core.knowledge.tag_parts import PART_CHARS, tag_parts
 from hailhq.core.models import AgentSendLog, KnowledgeDocument
@@ -85,6 +86,88 @@ def test_a_short_column_sends_every_value_and_a_long_one_its_most_common() -> No
     rest = "\n".join(full[1:])
     assert len(full) == 2 and "More values of column Model" in rest
     assert all(f"Model {i} (10)" in "\n".join(full) for i in range(40))
+
+
+def _late_brand(rows: int = 400) -> dict:
+    """Serials fill the room for values; a brand comes only after that."""
+    return {
+        "name": None,
+        "header": ["Serial", "Brand"],
+        "rows": [
+            {"r": i, "c": [f"SN{i}", "Solmark" if i > 300 else "Northgate"]}
+            for i in range(rows)
+        ],
+    }
+
+
+def test_serials_make_room_for_a_value_that_comes_late(monkeypatch) -> None:
+    monkeypatch.setattr(tag_parts_module, "MAX_VALUES", 100)
+    monkeypatch.setattr(tag_parts_module, "COLUMN_VALUES", 20)
+    (part,) = tag_parts("units.csv", {"tables": [_late_brand()]})
+    assert "(more than 99 values in 400 rows); not tags" in part
+    assert "Northgate (301), Solmark (99)" in part
+
+
+def test_a_search_that_would_miss_values_says_so(monkeypatch) -> None:
+    monkeypatch.setattr(tag_parts_module, "MAX_VALUES", 100)
+    monkeypatch.setattr(tag_parts_module, "COLUMN_VALUES", 20)
+    rows = [{"r": i, "c": [f"Model {i // 2 % 200}"]} for i in range(2_000)]
+    table = {"name": None, "header": ["Model"], "rows": rows}
+    (part,) = tag_parts("list.csv", {"tables": [table]})
+    assert "; more than 100 different values" in part
+    with pytest.raises(tag_parts_module.TooManyValues):
+        tag_parts("list.csv", {"tables": [table]}, full=True)
+
+
+@pytest.mark.parametrize(
+    "cells",
+    [
+        # Each ID twice: no column to let go, and a brand after the room is full.
+        lambda i: [f"SN{i // 2}", "Northgate" if i < 1_000 else "Solmark"],
+        # The brand column is empty until then.
+        lambda i: [f"SN{i // 2}", "" if i < 1_000 else "Solmark"],
+        # A few brands, each once at first, then one on every row.
+        lambda i: [f"SN{i}", f"B{i}" if i < 12 else "" if i < 1_000 else "Solmark"],
+    ],
+)
+def test_a_short_column_is_whole_however_long_the_others(monkeypatch, cells) -> None:
+    monkeypatch.setattr(tag_parts_module, "MAX_VALUES", 100)
+    monkeypatch.setattr(tag_parts_module, "COLUMN_VALUES", 20)
+    rows = [{"r": i, "c": cells(i)} for i in range(2_000)]
+    table = {"name": None, "header": ["Serial", "Brand"], "rows": rows}
+    (part,) = tag_parts("units.csv", {"tables": [table]})
+    assert "Solmark (1000)" in part
+
+
+def test_values_that_come_again_later_are_not_one_per_row(monkeypatch) -> None:
+    """All different at first, so let go, and too many to read again; a
+    whole-file search then says it misses them, and never calls them serials."""
+    monkeypatch.setattr(tag_parts_module, "MAX_VALUES", 100)
+    monkeypatch.setattr(tag_parts_module, "COLUMN_VALUES", 20)
+    rows = [{"r": i, "c": [f"Model {i % 200}"]} for i in range(2_000)]
+    table = {"name": None, "header": ["Model"], "rows": rows}
+    (part,) = tag_parts("list.csv", {"tables": [table]})
+    assert "- Model: more than 100 different values" in part
+    with pytest.raises(tag_parts_module.TooManyValues):
+        tag_parts("list.csv", {"tables": [table]}, full=True)
+
+
+def test_a_column_let_go_too_early_is_read_again(monkeypatch) -> None:
+    """Codes that come again for each store look one per row in the first
+    store. Real serials beside them fill the room."""
+    monkeypatch.setattr(tag_parts_module, "MAX_VALUES", 100)
+    monkeypatch.setattr(tag_parts_module, "COLUMN_VALUES", 20)
+    rows = [
+        {"r": i, "c": [f"SN{i}", f"Model {i % 80}", f"Store {i // 80}"]}
+        for i in range(240)
+    ]
+    table = {"name": None, "header": ["Serial", "Model", "Store"], "rows": rows}
+    (part,) = tag_parts("stock.csv", {"tables": [table]})
+    assert "values in 240 rows); not tags" in part
+    assert "Model 0 (3), Model 1 (3)" in part and "; 80 different values" in part
+    assert "Store 0 (80), Store 1 (80), Store 2 (80)" in part
+    whole = "\n".join(tag_parts("stock.csv", {"tables": [table]}, full=True))
+    assert all(f"Model {i} (3)" in whole for i in range(80))
 
 
 def test_prose_sends_the_start_and_the_whole_file_every_part() -> None:
