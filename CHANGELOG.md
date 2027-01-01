@@ -4,6 +4,18 @@ All notable changes to Hail are documented here. The format is based on [Keep a 
 
 ## [Unreleased]
 
+## [0.80.1] (2027-01-01)
+
+Long files go into the knowledge base whole, and your agent answers from every page.
+
+Component versions cut alongside this release:
+**SDK `0.51.1`**, **MCP server `0.27.1`**. The CLI is unchanged.
+
+### Fixed
+
+- Knowledge base: files of any length are read to the end, like manuals with thousands of pages and spreadsheets with hundreds of thousands of rows.
+- Knowledge base: finding tags in a whole long file finishes in the SDK and the MCP server, which now wait for the full read.
+
 ## [0.80.0] (2027-01-01)
 
 A new agent gets its own email inbox, named after it, and answers mail from the first minute. Calls stop being charged the moment someone hangs up.
@@ -61,7 +73,6 @@ Component versions cut alongside this release:
 - Texts: when you have no credits yet, the error says how to send a free trial text to your own phone.
 - Texts and emails: after your agent books an appointment, its next replies remember it and stand by the time.
 - Knowledge base: add PDFs and Word files as large as your plan's storage from the console, like manuals full of photos, and PDFs with stray accent marks are read.
-- Knowledge base: files of any length are read to the end, like manuals with thousands of pages and spreadsheets with hundreds of thousands of rows.
 
 ## [0.78.0] (2026-12-29)
 
