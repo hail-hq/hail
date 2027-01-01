@@ -327,6 +327,9 @@ class KnowledgeIngestWorker:
         # The workspaces whose PDFs were read since none was waiting, the
         # latest last: the one read longest ago goes first.
         self._pdf_turns: list[UUID] = []
+        # A PDF is stored beside another file: one at a time, so the second
+        # counts the pieces of the first toward the workspace's limit.
+        self._storing = asyncio.Lock()
         # Automatic tag tasks of files made ready, ``TAG_TASKS`` at once.
         self._tag_tasks: set[asyncio.Task] = set()
         self._tag_slots = asyncio.Semaphore(TAG_TASKS)
@@ -1075,7 +1078,8 @@ class KnowledgeIngestWorker:
             raise FileRefused("the file has no text")
         if cut.count > limits.max_pieces:
             raise FileRefused(_too_many(limits))
-        stored = await self._store(document_id, attempt, row.organization_id, cut)
+        async with self._storing:
+            stored = await self._store(document_id, attempt, row.organization_id, cut)
         return cut if stored else None
 
     def _tag(self, document_id: UUID, org_id: UUID, parts: list[str]) -> None:
@@ -1167,8 +1171,10 @@ class KnowledgeIngestWorker:
                 )
             ).scalar_one()
             if held + cut.count > limits.max_pieces:
+                # Before the rollback, which empties ``limits``.
+                refused = FileRefused(_too_many(limits, held))
                 await db.rollback()
-                raise FileRefused(_too_many(limits, held))
+                raise refused
             # Live data only: the new pieces with their vectors (counted
             # whether or not an embedding API is set up yet), this
             # document's earlier pieces left out since they are replaced.

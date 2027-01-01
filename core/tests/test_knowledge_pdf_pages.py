@@ -22,7 +22,12 @@ from hailhq.core.knowledge.cut import with_tables
 from hailhq.core.knowledge.decode import PAGES, split_pages
 from hailhq.core.knowledge.ingest import KnowledgeIngestWorker
 from hailhq.core.knowledge.pdf_tables import Piece, joined
-from hailhq.core.models import AgentSendLog, KnowledgeDocument, KnowledgePiece
+from hailhq.core.models import (
+    AgentSendLog,
+    KnowledgeDocument,
+    KnowledgePiece,
+    OrganizationKnowledge,
+)
 from hailhq.core.providers.llm import document_reader
 from sqlalchemy import func, select
 
@@ -762,6 +767,46 @@ async def test_a_large_pdf_takes_the_large_file_slot_only_to_be_cut(
     go.set()
     assert await asyncio.wait_for(task, timeout=30) == 1
     assert cuts == [PAGES]
+
+
+async def test_a_pdf_and_another_file_share_the_piece_limit(
+    async_session, worker, monkeypatch
+) -> None:
+    """Both are cut before either is stored, and there is room for one."""
+    run, s3 = worker
+    org = uuid.uuid4()
+    both = asyncio.Barrier(2)
+    cut, write = ingest.cut_file, run._write_pieces
+
+    async def cut_file(*args, **kwargs):
+        made = await cut(*args, **kwargs)
+        await asyncio.wait_for(both.wait(), timeout=30)
+        return made
+
+    async def slow_write(*args):
+        await asyncio.sleep(0.3)
+        return await write(*args)
+
+    monkeypatch.setattr(ingest, "cut_file", cut_file)
+    monkeypatch.setattr(run, "_write_pieces", slow_write)
+    ids = [
+        await add_document(
+            async_session,
+            s3,
+            org,
+            make_pdf(["Open on Sunday from nine to five."]),
+            "application/pdf",
+        ),
+        await add_document(async_session, s3, org, b"Closed on Monday.", "text/plain"),
+    ]
+    (await async_session.get(OrganizationKnowledge, org)).max_pieces = 1
+    await async_session.commit()
+    assert await asyncio.wait_for(run.tick(), timeout=60) == 2
+    async_session.expire_all()
+    docs = [await async_session.get(KnowledgeDocument, n) for n in ids]
+    assert sorted(doc.status for doc in docs) == ["failed", "ready"]
+    refused = next(doc for doc in docs if doc.status == "failed")
+    assert "the workspace holds 1 pieces" in refused.error
 
 
 async def test_workspaces_take_turns_with_their_pdfs(async_session, worker) -> None:
