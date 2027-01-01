@@ -311,6 +311,8 @@ RESERVED_CALL_METADATA_PREFIX = "recording_"
 # Call.metadata keys Hail writes for how long a call's transcript and summary
 # are kept (hailhq.core.transcripts); POST /calls rejects them too.
 TRANSCRIPT_METADATA_PREFIX = "transcript_"
+# Set on a call once its transcript and summary were cleared.
+TRANSCRIPT_ERASED_META = f"{TRANSCRIPT_METADATA_PREFIX}erased_at"
 # Call.metadata keys of an ownership check call (hailhq.core.sip_connections);
 # POST /calls rejects them too.
 PBX_CHECK_METADATA_PREFIX = "pbx_check_"

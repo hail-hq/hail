@@ -52,7 +52,11 @@ from hailhq.core.models import (
     WebhookSubscription,
     WelcomeCall,
 )
-from hailhq.core.schemas import TERMINAL_CALL_STATUSES, TRANSCRIPT_METADATA_PREFIX
+from hailhq.core.schemas import (
+    TERMINAL_CALL_STATUSES,
+    TRANSCRIPT_ERASED_META,
+    TRANSCRIPT_METADATA_PREFIX,
+)
 from hailhq.core.webhook_events import WebhookEventType
 from hailhq.core.welcome_calls import WELCOME_CALL_META
 from sqlalchemy import (
@@ -85,7 +89,7 @@ TRANSCRIPT_RETENTION_CHOICES = (0, 7, 30, 365)
 # ``calls.metadata`` keys: the days picked when the call started, and when
 # the sweep cleared the call. Migration 0130's index reads both.
 TRANSCRIPT_RETENTION_META = f"{TRANSCRIPT_METADATA_PREFIX}retention_days"
-TRANSCRIPT_ERASED_META = f"{TRANSCRIPT_METADATA_PREFIX}erased_at"
+# TRANSCRIPT_ERASED_META comes from schemas: the delivery worker reads it too.
 
 # Calls cleared per sweep, so one pass never holds the sweeper for long.
 SWEEP_BATCH = 100

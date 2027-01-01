@@ -33,7 +33,8 @@ from typing import Any
 from uuid import UUID
 
 from hailhq.core.http_post import describe_send_error
-from hailhq.core.models import WebhookDelivery, WebhookSubscription
+from hailhq.core.models import Call, WebhookDelivery, WebhookSubscription
+from hailhq.core.schemas import TRANSCRIPT_ERASED_META
 from hailhq.core.telemetry import operation, telemetry_enabled
 from hailhq.core.telemetry_identity import (
     db_queue_poll,
@@ -41,6 +42,7 @@ from hailhq.core.telemetry_identity import (
     resolve_identity,
     set_identity,
 )
+from hailhq.core.webhook_events import WebhookEventType
 from hailhq.core.webhooks import build_event_payload, next_attempt_delay, sign_payload
 from sqlalchemy import select, update
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -332,6 +334,28 @@ class WebhookWorker:
             return None
         return sub.target_url, sub.secret_encrypted, sub.authorization_encrypted
 
+    async def _body_to_store(
+        self, db: AsyncSession, row: WebhookDelivery, body: str
+    ) -> str | None:
+        """``body``, or None for a ``call.summarized`` delivery of a call
+        whose transcript was cleared (hailhq.core.transcripts): an endpoint
+        can answer with the payload it got, and the send may have started
+        before the call was cleared.
+
+        The call row is locked first, in its own statement. The sweep holds
+        a stronger lock on the call while it clears it, so this waits for
+        the sweep to commit and then reads the mark; a sweep that comes
+        second skips the call and clears this answer on its next pass.
+        Whether the subscription is still on makes no difference."""
+        if row.event_type != WebhookEventType.CALL_SUMMARIZED.value:
+            return body
+        erased = await db.scalar(
+            select(Call.metadata_.has_key(TRANSCRIPT_ERASED_META))
+            .where(Call.id == row.event_id)
+            .with_for_update(read=True)
+        )
+        return None if erased else body
+
     async def _record_success(
         self,
         db: AsyncSession,
@@ -340,6 +364,7 @@ class WebhookWorker:
         body: str,
     ) -> None:
         new_status, _, attempt = _next_delivery_state(row, ok=True)
+        stored = await self._body_to_store(db, row, (body or "")[:RESPONSE_BODY_CAP])
         await db.execute(
             update(WebhookDelivery)
             .where(WebhookDelivery.id == row.id)
@@ -347,7 +372,7 @@ class WebhookWorker:
                 status=new_status,
                 attempt=attempt,
                 response_status=status_code,
-                response_body=(body or "")[:RESPONSE_BODY_CAP],
+                response_body=stored,
                 succeeded_at=datetime.now(timezone.utc),
             )
         )
@@ -373,7 +398,7 @@ class WebhookWorker:
             "status": new_status,
             "attempt": attempt,
             "response_status": status_code,
-            "response_body": body,
+            "response_body": await self._body_to_store(db, row, body),
         }
         if next_at is not None:
             values["next_attempt_at"] = next_at

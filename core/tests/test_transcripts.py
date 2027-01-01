@@ -4,6 +4,7 @@ call, and the sweep that clears them when their time is up."""
 from __future__ import annotations
 
 import uuid
+from contextlib import asynccontextmanager
 from datetime import datetime, timedelta, timezone
 
 import pytest
@@ -20,15 +21,18 @@ from hailhq.core.models import (
     EmailDomain,
     OrganizationCallSettings,
     WebhookDelivery,
+    WebhookSubscription,
     WelcomeCall,
 )
 from hailhq.core.transcripts import (
     TRANSCRIPT_ERASED_META,
     TRANSCRIPT_RETENTION_META,
+    erase_call_content,
     sweep_expired_transcripts,
     transcript_call_metadata,
     transcript_retention_days,
 )
+from hailhq.core.webhook_worker import WebhookWorker
 from hailhq.core.welcome_calls import WELCOME_CALL_META
 from sqlalchemy import func, select, update
 
@@ -442,3 +446,79 @@ async def test_a_stored_value_that_is_no_choice_never_stops_the_other_calls(
 
     assert await _sweep(async_session) == [other_id]
     assert await call_transcript(async_session, odd_id)
+
+
+@pytest.mark.parametrize(
+    ("status", "subscription_off"),
+    [(200, False), (500, False), (200, True), (500, True)],
+)
+async def test_an_answer_that_arrives_after_the_call_was_cleared_is_not_stored(
+    async_session, status, subscription_off
+) -> None:
+    """The send started while the payload was whole; the call is cleared
+    before the endpoint's answer is written. The answer repeats the summary
+    and must not be stored, whether the subscription is still on or not."""
+    call = await _seed_call(async_session)
+    call_id, org = call.id, call.organization_id
+    await _keep_for(async_session, call, 0)
+    turns = await call_transcript(async_session, call_id)
+    assert await send_call_summarized(async_session, call_id, turns, SUMMARY)
+    await async_session.commit()
+
+    async def post(url, payload, headers, **kwargs):
+        sent = payload.decode() if isinstance(payload, bytes) else str(payload)
+        assert SUMMARY in sent
+        if subscription_off:
+            # Turned off mid-send: the pass no longer waits for the delivery.
+            await async_session.execute(
+                update(WebhookSubscription)
+                .where(WebhookSubscription.organization_id == org)
+                .values(status="disabled")
+            )
+            await async_session.commit()
+            # Not _sweep: the worker still holds rows of this shared session.
+            assert await sweep_expired_transcripts(async_session) == [call_id]
+            await async_session.commit()
+        else:
+            await erase_call_content(
+                async_session, await async_session.get(Call, call_id)
+            )
+            await async_session.commit()
+        return status, f'{{"echo": "{SUMMARY}"}}'
+
+    @asynccontextmanager
+    async def factory():
+        yield async_session
+
+    worker = WebhookWorker(session_factory=factory, http_post=post, decrypt=lambda c: c)
+    assert await worker.tick() == 1
+    async_session.expire_all()
+    [delivery] = await _deliveries(async_session, call_id)
+    assert delivery.response_body is None
+    assert delivery.response_status == status and delivery.attempt == 1
+    assert delivery.status == ("succeeded" if status == 200 else "pending")
+    assert (delivery.succeeded_at is not None) == (status == 200)
+    assert delivery.payload["data"]["summary"] is None
+
+
+async def test_the_answer_of_a_call_that_keeps_its_transcript_is_stored(
+    async_session,
+) -> None:
+    call = await _seed_call(async_session)
+    call_id = call.id
+    turns = await call_transcript(async_session, call_id)
+    assert await send_call_summarized(async_session, call_id, turns, SUMMARY)
+    await async_session.commit()
+
+    async def post(url, payload, headers, **kwargs):
+        return 200, "ok"
+
+    @asynccontextmanager
+    async def factory():
+        yield async_session
+
+    worker = WebhookWorker(session_factory=factory, http_post=post, decrypt=lambda c: c)
+    assert await worker.tick() == 1
+    async_session.expire_all()
+    [delivery] = await _deliveries(async_session, call_id)
+    assert delivery.response_body == "ok"
