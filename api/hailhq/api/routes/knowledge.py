@@ -66,6 +66,7 @@ from hailhq.core.knowledge.access import (
 )
 from hailhq.core.knowledge.ingest import (
     FileRefused,
+    PartsNotMade,
     ReadTooSlow,
     cut_file,
     read_stored_file,
@@ -742,6 +743,13 @@ async def find_knowledge_document_tags(
         status_code=http_status.HTTP_503_SERVICE_UNAVAILABLE,
         detail="finding tags is not available right now; try again later",
     )
+    too_large = HTTPException(
+        status_code=http_status.HTTP_409_CONFLICT,
+        detail=(
+            "this file is too large to read in full; its automatic "
+            "tags come from its first pages"
+        ),
+    )
     if not tagging_configured() or s3 is None:
         raise unavailable
     stored = (
@@ -850,6 +858,9 @@ async def find_knowledge_document_tags(
             if isinstance(exc, ReadTooSlow):
                 # Read once already at upload: a slow read now is load.
                 raise unavailable from exc
+            if isinstance(exc, PartsNotMade):
+                # Read fine; only its size stops a search of all of it.
+                raise too_large from exc
             raise HTTPException(
                 status_code=http_status.HTTP_409_CONFLICT,
                 detail="the stored file could not be read",
@@ -868,13 +879,7 @@ async def find_knowledge_document_tags(
             )
         parts = cut.parts
         if not parts:
-            raise HTTPException(
-                status_code=http_status.HTTP_409_CONFLICT,
-                detail=(
-                    "this file is too large to read in full; its automatic "
-                    "tags come from its first pages"
-                ),
-            )
+            raise too_large
         async with session_scope() as counter:
             reserved = await reserve_tag_calls(
                 counter, org, document_id, len(parts), keep=WORKER_RESERVE

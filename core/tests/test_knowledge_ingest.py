@@ -1494,6 +1494,24 @@ async def test_a_stop_while_the_pieces_are_read_stays_a_stop(
     assert doc.stored_bytes == 0
 
 
+async def test_a_stop_after_the_pieces_are_written_keeps_their_room(
+    async_session, worker, s3, monkeypatch
+) -> None:
+    write = worker._write_pieces
+
+    async def written_then_stopped(*args):
+        await write(*args)
+        raise asyncio.CancelledError
+
+    monkeypatch.setattr(worker, "_write_pieces", written_then_stopped)
+    doc_id = await add_document(async_session, s3, uuid.uuid4(), b"Hello there.")
+    with pytest.raises(asyncio.CancelledError):
+        await worker.tick()
+    doc = await async_session.get(KnowledgeDocument, doc_id)
+    await async_session.refresh(doc)
+    assert doc.status == "ready" and doc.stored_bytes > 0
+
+
 async def test_a_failed_write_gives_its_room_back(
     async_session, worker, s3, monkeypatch
 ) -> None:
@@ -2333,9 +2351,43 @@ def test_tags_that_fail_leave_the_pieces(tmp_path, monkeypatch) -> None:
     out = cut_module.cut(decoded, job)
     assert out["pieces"] == 1 and out["parts"] == []
     assert out["tags_error"] == "MemoryError"
-    # Asked for tags alone, the failure is the answer.
-    with pytest.raises(MemoryError):
-        cut_module.cut(decoded, cut_module.Job(tags="full"))
+    # Asked for tags alone, the failure is named the same way.
+    out = cut_module.cut(decoded, cut_module.Job(tags="full"))
+    assert out == {"tags_error": "MemoryError", "part_count": 0, "parts": []}
+
+
+@pytest.mark.parametrize(
+    ("child", "raised"),
+    [
+        (ValueError("killed"), ingest_module.PartsNotMade),
+        (b'{"tags_error": "MemoryError", "part_count": 0, "parts": []}', None),
+        (b'{"tags_error": "KeyError", "part_count": 0, "parts": []}', RuntimeError),
+    ],
+)
+async def test_tag_parts_that_cannot_be_made_are_not_an_unreadable_file(
+    tmp_path, monkeypatch, child, raised
+) -> None:
+    async def run(*_args, **_kwargs) -> bytes:
+        if isinstance(child, Exception):
+            raise child
+        return child
+
+    monkeypatch.setattr(ingest_module, "run_isolated", run)
+    text = tmp_path / "file.json"
+    text.write_text("{}")
+    decoded = ingest_module.DecodedFile(str(text))
+    # The whole-file tag search asks for the parts alone.
+    with pytest.raises(raised or ingest_module.PartsNotMade):
+        await ingest_module.cut_file(decoded, name="a.xlsx", tags="full")
+    # The worker asks for the pieces: a killed child fails the file, and
+    # parts that failed leave the pieces.
+    if isinstance(child, Exception):
+        with pytest.raises(ingest_module.FileRefused) as refused:
+            await ingest_module.cut_file(decoded, name="a.xlsx", max_pieces=10)
+        assert not isinstance(refused.value, ingest_module.PartsNotMade)
+    else:
+        cut = await ingest_module.cut_file(decoded, name="a.xlsx", max_pieces=10)
+        assert cut.parts == []
 
 
 async def test_a_request_does_not_wait_long_for_the_large_file_slot() -> None:

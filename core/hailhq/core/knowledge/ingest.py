@@ -182,6 +182,7 @@ __all__ = [
     "DecodedFile",
     "FileRefused",
     "KnowledgeIngestWorker",
+    "PartsNotMade",
     "ReadTooSlow",
     "cut_file",
     "decode_file",
@@ -243,6 +244,15 @@ class FileRefused(Exception):
 
 class ReadTooSlow(FileRefused):
     """The read ran out of time: the file, or a busy server."""
+
+
+class _ChildDied(FileRefused):
+    """A child process was killed or crashed."""
+
+
+class PartsNotMade(FileRefused):
+    """The file's text was read, but its tag parts need more memory or CPU
+    than a child process gets: the file's size, not damage."""
 
 
 class _Held(Exception):
@@ -1083,11 +1093,14 @@ class KnowledgeIngestWorker:
             stored = await self._write_pieces(mine, document_id, org_id, cut)
         except BaseException:
             # Its earlier pieces, if any, are still there: so is their room.
+            # Only while it is still being read: a stop can come after the
+            # write was committed, and the new pieces then keep their room.
             async with self._session_factory() as db:
                 await db.execute(
                     update(KnowledgeDocument)
                     .where(
                         KnowledgeDocument.id == document_id,
+                        KnowledgeDocument.status == "processing",
                         KnowledgeDocument.attempts == attempt,
                     )
                     .values(stored_bytes=before)
@@ -1217,11 +1230,21 @@ async def cut_file(
     # A large file's reader holds the slot already: taking it again would hang.
     text_bytes = 0 if decoded.large else os.path.getsize(decoded.path)
     async with large_file_slot(text_bytes, wait_s):
-        result = await _run_child(
-            "cut", decoded.path, file=decoded.path, stdin=job.dump()
-        )
-    if "tags_error" in result:
-        logger.warning("knowledge: tag parts not made (%s)", result["tags_error"])
+        try:
+            result = await _run_child(
+                "cut", decoded.path, file=decoded.path, stdin=job.dump()
+            )
+        except _ChildDied:
+            if max_pieces is None:
+                # Only the tag parts were asked for, and the text was read.
+                raise PartsNotMade("the tag parts could not be made") from None
+            raise
+    if error := result.get("tags_error"):
+        logger.warning("knowledge: tag parts not made (%s)", error)
+        if max_pieces is None:
+            if error == "MemoryError":
+                raise PartsNotMade("the tag parts could not be made")
+            raise RuntimeError(f"tag parts: {error}")
     return CutFile(
         pieces_path=pieces,
         count=result.get("pieces", 0),
@@ -1243,7 +1266,7 @@ async def _run_child(module: str, *args: str, file: str, stdin: bytes = b"") -> 
     except TimeoutError:
         raise ReadTooSlow("reading the file took too long") from None
     except ValueError:
-        raise FileRefused("the file could not be read") from None
+        raise _ChildDied("the file could not be read") from None
     result = await asyncio.to_thread(json.loads, out)
     if "disk" in result:
         raise OSError(result["disk"], "the disk is full")
