@@ -362,3 +362,18 @@ def test_number_quote_e164_accepts_shared_and_unlisted_ranges(country, e164) -> 
 def test_number_quote_e164_refuses_another_sold_country(country, e164, msg) -> None:
     with pytest.raises(ValidationError, match=msg):
         NumberQuoteRequest(country_code=country, capabilities=["voice"], e164=e164)
+
+
+@pytest.mark.parametrize(
+    "key", ["transcript_retention_days", "transcript_erased_at", "transcript_x"]
+)
+def test_call_create_rejects_transcript_metadata(key):
+    """Only the workspace's setting says how long a call's transcript is
+    kept: a caller (API or MCP) must not be able to set it on a call."""
+    with pytest.raises(ValidationError, match="reserved"):
+        CallCreate(
+            to="+14155551234",
+            system_prompt="Hi",
+            recipient_consent=True,
+            metadata={key: 0},
+        )

@@ -132,6 +132,7 @@ from hailhq.core.sms_trial import (
     text_segments,
 )
 from hailhq.core.telephony_catalog import sells_in
+from hailhq.core.transcripts import transcript_call_metadata
 from hailhq.core.webhook_fanout import call_event_data, fanout_call_event
 from hailhq.core.welcome_calls import (
     CALL_SOURCE,
@@ -814,6 +815,7 @@ async def _claim_due(claimed: list[UUID]) -> _Dial | bool | None:
                 WELCOME_CALL_META: str(row.id),
                 **({SAMPLE_STEP_META: sample["step"]} if sample else {}),
                 **recording_call_metadata(workspace, override=None),
+                **transcript_call_metadata(workspace),
             },
         )
         db.add(call)

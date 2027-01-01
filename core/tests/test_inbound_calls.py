@@ -468,10 +468,31 @@ async def test_inbound_call_snapshots_recording_retention(async_session):
         await async_session.execute(select(Call).where(Call.organization_id == org))
     ).scalar_one()
     assert call.metadata_["recording_retention_days"] == 30
+    # No transcript choice: the call carries none and keeps its transcript.
+    assert "transcript_retention_days" not in call.metadata_
     workspace.recording_retention_days = 7
     await async_session.commit()
     await async_session.refresh(call)
     assert call.metadata_["recording_retention_days"] == 30
+
+
+async def test_inbound_call_snapshots_transcript_retention(async_session):
+    org, _, _ = await _seed(async_session)
+    workspace = OrganizationCallSettings(
+        organization_id=org, transcript_retention_days=0
+    )
+    async_session.add(workspace)
+    await async_session.commit()
+    result = await inbound_calls.open_inbound_call(async_session, _attrs())
+    assert isinstance(result, inbound_calls.Accepted)
+    call = (
+        await async_session.execute(select(Call).where(Call.organization_id == org))
+    ).scalar_one()
+    assert call.metadata_["transcript_retention_days"] == 0
+    workspace.transcript_retention_days = 30
+    await async_session.commit()
+    await async_session.refresh(call)
+    assert call.metadata_["transcript_retention_days"] == 0
 
 
 async def test_org_name_comes_from_the_organizations_table(

@@ -308,6 +308,9 @@ RESERVED_SMS_METADATA_KEYS = frozenset(
 
 # Call.metadata keys Hail writes for recording state; POST /calls rejects them.
 RESERVED_CALL_METADATA_PREFIX = "recording_"
+# Call.metadata keys Hail writes for how long a call's transcript and summary
+# are kept (hailhq.core.transcripts); POST /calls rejects them too.
+TRANSCRIPT_METADATA_PREFIX = "transcript_"
 # Call.metadata keys of an ownership check call (hailhq.core.sip_connections);
 # POST /calls rejects them too.
 PBX_CHECK_METADATA_PREFIX = "pbx_check_"
@@ -477,7 +480,7 @@ class CallCreate(ConsentAttestationMixin):
         description=(
             "Free-form JSON object stored with the call. Not interpreted by "
             "Hail. API responses and webhooks do not return it. Keys starting "
-            "with 'recording_', 'pbx_check_' or 'phone_check_' and the keys "
+            "with 'recording_', 'transcript_', 'pbx_check_' or 'phone_check_' and the keys "
             "'failure_code', 'caller_hidden_reason', 'help_desk_email' and "
             "'call_trial' are reserved and rejected."
         ),
@@ -488,7 +491,9 @@ class CallCreate(ConsentAttestationMixin):
     def _metadata_has_no_reserved_keys(cls, v: dict) -> dict:
         # Recording state (egress id, object key, status) lives under these
         # keys and is read back as Hail-owned by the voicebot, DSAR erasure
-        # and retention. Ownership and phone code check calls, and Hail's
+        # and retention. How long the transcript is kept, and whether it
+        # was cleared, live under theirs: the workspace's setting decides
+        # them, never a call's own metadata. Ownership and phone code check calls, and Hail's
         # welcome call (never billed), are found by theirs, and free trial
         # calls are counted by CALL_TRIAL_META. HELP_DESK_EMAIL_META says
         # what the send route found of the caller's help desk email. A
@@ -501,6 +506,7 @@ class CallCreate(ConsentAttestationMixin):
                 k.startswith(
                     (
                         RESERVED_CALL_METADATA_PREFIX,
+                        TRANSCRIPT_METADATA_PREFIX,
                         PBX_CHECK_METADATA_PREFIX,
                         PHONE_CHECK_METADATA_PREFIX,
                         WELCOME_CALL_METADATA_PREFIX,
@@ -6294,6 +6300,9 @@ class NumberHoldState(BaseModel):
 
 # Days a call recording is kept; the same choices as the console.
 RecordingRetentionDays = Literal[7, 30, 365]
+# Days a call's transcript and summary are kept; 0 clears them when the call
+# ends. The same choices as the console.
+TranscriptRetentionDays = Literal[0, 7, 30, 365]
 
 
 class CallSettingsResponse(BaseModel):
@@ -6319,6 +6328,13 @@ class CallSettingsResponse(BaseModel):
     )
     recording_retention_days: int = Field(
         description="Days a recording is kept: 7, 30 or 365."
+    )
+    transcript_retention_days: int | None = Field(
+        description=(
+            "Days a call's transcript and summary are kept after it ends: 7, "
+            "30 or 365. 0: cleared when the call ends, after the summary was "
+            "sent. Null: kept while the account is open."
+        )
     )
     max_duration_seconds: int | None = Field(
         description=(
@@ -6356,6 +6372,19 @@ class CallSettingsUpdate(BaseModel):
     )
     recording_retention_days: RecordingRetentionDays | None = Field(
         default=None, description="Days a recording is kept: 7, 30 or 365."
+    )
+    transcript_retention_days: TranscriptRetentionDays | None = Field(
+        default=None,
+        description=(
+            "Days a call's transcript and summary are kept after it ends: 7, "
+            "30 or 365. 0 clears them when the call ends, after the summary "
+            "was sent. Null keeps them while the account is open. Calls "
+            "started before the change keep the value they started with. "
+            "Cleared: what was said, what the agent passed to its tools, and "
+            "the summary. Kept: the call's times, length, status and "
+            "charges, the texts and emails the agent sent, and the "
+            "recording, which has its own setting."
+        ),
     )
     max_duration_seconds: int | None = Field(
         default=None,

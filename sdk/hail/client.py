@@ -1779,6 +1779,9 @@ class _CallSettingsResource:
         caller's language when they switch to another one the call can hear
         and speak (off by default). ``recording_enabled`` and
         ``recording_retention_days`` (7, 30 or 365) set recording.
+        ``transcript_retention_days`` (7, 30 or 365) is how long a call's
+        transcript and summary are kept after it ends; ``0`` clears them when
+        the call ends, and ``None`` keeps them while the account is open.
         ``max_duration_seconds`` (60..3600) is the limit for agents without
         their own; ``None`` returns to the default. ``ai_disclosure_line``
         must tell the person they are talking to an AI; ``None`` or ``""``

@@ -14,6 +14,7 @@ Component versions cut alongside this release:
 ### Added
 
 - Keep a phone number on hold for a few minutes while you decide: no other workspace can take it until then (`PUT /v1/numbers/hold`).
+- Calls: choose how long call transcripts and summaries are kept with `transcript_retention_days` in your workspace call settings: 7, 30 or 365 days, or cleared when the call ends, after your webhook and summary email got them. API, MCP, CLI (`hail call settings set --transcript-days`) and SDK. Nothing changes until you pick a value.
 
 ## [0.81.0] (2027-01-02)
 

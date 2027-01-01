@@ -42,6 +42,7 @@ __all__ = [
     "JOB_KINDS",
     "SETTLE_DELAY",
     "SUMMARIZED_KIND",
+    "TURN_KINDS",
     "call_duration_seconds",
     "call_summarized_data",
     "call_transcript",
@@ -49,6 +50,7 @@ __all__ = [
     "mark_summary_emailed",
     "send_call_summarized",
     "summary_email_wanted",
+    "summary_steps_pending",
     "transcript_text",
 ]
 
@@ -201,6 +203,40 @@ def _email_due(call: Any) -> Any:
     )
 
 
+def _listening(call: Any) -> Any:
+    """The call's org has an active ``call.summarized`` subscription that
+    was last created or changed before the call ended, so a new, edited or
+    re-enabled subscription never gets events for older calls."""
+    return exists().where(
+        WebhookSubscription.organization_id == call.organization_id,
+        WebhookSubscription.status == "active",
+        # Set on create and by every PATCH (event types, status, URL) or
+        # secret rotation, never by the delivery worker: adding the event
+        # or re-enabling a subscription does not replay past calls.
+        WebhookSubscription.updated_at <= call.ended_at,
+        literal(WebhookEventType.CALL_SUMMARIZED.value)
+        == any_(WebhookSubscription.event_types),
+    )
+
+
+def summary_steps_pending(call: Any) -> Any:
+    """SQL test: the call may still get its ``call.summarized`` event or its
+    summary email, or a worker is writing its summary now. False once both
+    steps are done, and once the call is older than ``ANALYSIS_WINDOW``
+    (:func:`claim_call_to_analyze` no longer picks it). What clears a
+    transcript waits for this (``hailhq.core.transcripts``)."""
+    return or_(
+        _claimed(call.id),
+        and_(
+            call.ended_at >= func.now() - ANALYSIS_WINDOW,
+            exists().where(
+                CallEvent.call_id == call.id, CallEvent.kind.in_(TURN_KINDS)
+            ),
+            or_(and_(_listening(call), ~_summarized(call.id)), _email_due(call)),
+        ),
+    )
+
+
 async def summary_email_wanted(db: AsyncSession, call_id: uuid.UUID) -> bool:
     """True when the call's agent emails a summary of this call, and the
     email step is not done yet."""
@@ -268,16 +304,7 @@ async def claim_call_to_analyze(
     ).all()
     if not orgs:
         return None
-    listening = exists().where(
-        WebhookSubscription.organization_id == Call.organization_id,
-        WebhookSubscription.status == "active",
-        # Set on create and by every PATCH (event types, status, URL) or
-        # secret rotation, never by the delivery worker: adding the event
-        # or re-enabling a subscription does not replay past calls.
-        WebhookSubscription.updated_at <= Call.ended_at,
-        literal(WebhookEventType.CALL_SUMMARIZED.value)
-        == any_(WebhookSubscription.event_types),
-    )
+    listening = _listening(Call)
     has_turn = exists().where(
         CallEvent.call_id == Call.id, CallEvent.kind.in_(TURN_KINDS)
     )

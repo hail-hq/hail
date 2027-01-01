@@ -17,6 +17,7 @@ _SETTINGS = {
     "recording_enabled": True,
     "recording_available": True,
     "recording_retention_days": 30,
+    "transcript_retention_days": None,
     "max_duration_seconds": 900,
     "default_max_duration_seconds": 300,
     "ai_disclosure_line": None,
@@ -49,6 +50,12 @@ async def test_get_reads_the_settings(client) -> None:
             {"recording_enabled": True, "recording_retention_days": 7},
             {"recording_enabled": True, "recording_retention_days": 7},
         ),
+        ({"transcript_retention_days": 0}, {"transcript_retention_days": 0}),
+        ({"transcript_retention_days": 30}, {"transcript_retention_days": 30}),
+        (
+            {"clear_fields": ["transcript_retention_days"]},
+            {"transcript_retention_days": None},
+        ),
         ({"clear_fields": ["max_duration_seconds"]}, {"max_duration_seconds": None}),
         (
             {"ai_disclosure_line": None, "clear_fields": ["ai_disclosure_line"]},
@@ -76,6 +83,13 @@ async def test_update_sends_only_what_was_given(client, args, body) -> None:
             "cannot both set and clear",
         ),
         ({"max_duration_seconds": 30}, "max_duration_seconds"),
+        (
+            {
+                "transcript_retention_days": 7,
+                "clear_fields": ["transcript_retention_days"],
+            },
+            "cannot both set and clear",
+        ),
     ],
 )
 @respx.mock

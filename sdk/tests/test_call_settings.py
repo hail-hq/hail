@@ -16,6 +16,7 @@ def make_call_settings(**overrides) -> dict:
         "recording_enabled": True,
         "recording_available": True,
         "recording_retention_days": 30,
+        "transcript_retention_days": None,
         "max_duration_seconds": None,
         "default_max_duration_seconds": 300,
         "ai_disclosure_line": None,

@@ -51,6 +51,10 @@ async def get_call_settings(
             override.recording_retention_days if override else None
         )
         or settings.hail_recording_retention_days,
+        # Null: transcripts and summaries are kept while the account is open.
+        "transcript_retention_days": (
+            override.transcript_retention_days if override else None
+        ),
         "max_duration_seconds": seconds or default,
         "default_max_duration_seconds": default,
         "uses_default": seconds is None,

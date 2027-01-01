@@ -68,6 +68,7 @@ from hailhq.core.schemas import (
 )
 from hailhq.core.setup_steps import SETUP_WAYS_META, TEXT_SEGMENTS, Way, ways_used
 from hailhq.core.sms_trial import is_verified_trial_phone, trial_hint_applies
+from hailhq.core.transcripts import transcript_call_metadata
 from hailhq.core.webhook_fanout import call_event_data, fanout_call_event
 from sqlalchemy import func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -305,6 +306,7 @@ async def open_browser_call(
             **({CALL_META_PLAN_ONLY: True} if plan_only else {}),
             **({CALL_META_DOCUMENTS: True} if documents else {}),
             **recording_call_metadata(workspace, override=agent.recording_enabled),
+            **transcript_call_metadata(workspace),
         },
     )
     db.add(call)

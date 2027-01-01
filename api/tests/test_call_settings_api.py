@@ -47,11 +47,14 @@ async def test_a_new_workspace_reads_the_defaults(
     assert body["default_max_duration_seconds"] == 420
     assert body["ai_disclosure_line"] is None
     assert body["recording_retention_days"] == settings.hail_recording_retention_days
+    # No choice: transcripts and summaries are kept while the account is open.
+    assert body["transcript_retention_days"] is None
     assert set(body) == {
         "follow_caller_language",
         "recording_enabled",
         "recording_available",
         "recording_retention_days",
+        "transcript_retention_days",
         "max_duration_seconds",
         "default_max_duration_seconds",
         "ai_disclosure_line",
@@ -91,6 +94,8 @@ async def test_patch_changes_only_the_fields_sent(
         {"follow_caller_language": None},
         {"recording_enabled": None},
         {"recording_retention_days": 14},
+        {"transcript_retention_days": 14},
+        {"transcript_retention_days": -1},
         {"max_duration_seconds": 30},
         {"max_duration_seconds": 3601},
         {"follow_caller_language": "sometimes"},
@@ -101,6 +106,40 @@ async def test_patch_changes_only_the_fields_sent(
 async def test_bad_values_are_refused(client: httpx.AsyncClient, headers, body) -> None:
     r = await client.patch(URL, json=body, headers=headers)
     assert r.status_code == 422, r.text
+
+
+@pytest.mark.parametrize("days", [0, 7, 30, 365])
+async def test_transcript_days_are_saved_and_null_keeps_them_again(
+    client: httpx.AsyncClient,
+    async_session: AsyncSession,
+    org_and_key,
+    headers,
+    days,
+) -> None:
+    r = await client.patch(
+        URL, json={"transcript_retention_days": days}, headers=headers
+    )
+    assert r.status_code == 200, r.text
+    assert r.json()["transcript_retention_days"] == days
+    assert (await client.get(URL, headers=headers)).json()[
+        "transcript_retention_days"
+    ] == days
+    # Another setting's change leaves the choice alone.
+    r = await client.patch(URL, json={"follow_caller_language": True}, headers=headers)
+    assert r.json()["transcript_retention_days"] == days
+    saved = select(
+        OrganizationCallSettings.transcript_retention_days,
+        OrganizationCallSettings.recording_confirmed_at,
+    ).where(OrganizationCallSettings.organization_id == org_and_key[0])
+    # Recording was never sent: the console still asks for the choice once.
+    assert (await async_session.execute(saved)).one() == (days, None)
+
+    r = await client.patch(
+        URL, json={"transcript_retention_days": None}, headers=headers
+    )
+    assert r.status_code == 200, r.text
+    assert r.json()["transcript_retention_days"] is None
+    assert (await async_session.execute(saved)).one() == (None, None)
 
 
 async def test_recording_saves_the_choice(

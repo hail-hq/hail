@@ -1347,6 +1347,9 @@ class CallSettings(BaseModel):
     recording_enabled: bool
     recording_available: bool
     recording_retention_days: int
+    # Days a call's transcript and summary are kept; 0: cleared when the call
+    # ends. None: kept while the account is open.
+    transcript_retention_days: int | None = None
     # None: the default limit (default_max_duration_seconds).
     max_duration_seconds: int | None = None
     default_max_duration_seconds: int

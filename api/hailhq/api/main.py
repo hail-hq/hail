@@ -103,6 +103,7 @@ from hailhq.core.telemetry import (
     request_span_attributes,
 )
 from hailhq.core.telemetry_identity import IdentityMiddleware, tag_refusal
+from hailhq.core.transcripts import sweep_expired_transcripts
 from hailhq.core.webhook_worker import RESPONSE_BODY_CAP, WebhookWorker
 
 _telemetry = configure_telemetry("hail-api")
@@ -159,6 +160,13 @@ async def _backstop_sweeper_loop() -> None:
             async with session_scope() as session:
                 stale_recordings = await sweep_stale_recordings(session)
                 await session.commit()
+            # Own transaction too: a failure here never rolls back the
+            # sweeps above, and theirs never keeps a transcript past its time.
+            async with session_scope() as session:
+                cleared = await sweep_expired_transcripts(session)
+                await session.commit()
+            if cleared:
+                logger.info("transcript sweeper cleared %d call(s)", len(cleared))
             if stale_calls:
                 logger.warning(
                     "call reconciler force-closed %d stale call(s): %s",

@@ -119,6 +119,7 @@ from hailhq.core.recordings import recording_call_metadata
 from hailhq.core.schemas import (
     CALL_TRIAL_META,
     TERMINAL_CALL_STATUSES,
+    TRANSCRIPT_METADATA_PREFIX,
     CallCreate,
     CallListResponse,
     CallResponse,
@@ -130,6 +131,7 @@ from hailhq.core.schemas import (
 )
 from hailhq.core.secret_cipher import SecretKeyMissing
 from hailhq.core.telemetry_identity import tag_context
+from hailhq.core.transcripts import transcript_call_metadata
 from hailhq.core.url_guard import UnsafeUrlError, assert_public_https_url
 from hailhq.core.voice_catalog import VoiceNeedsOwnKey, with_voice_provider
 from hailhq.core.webhook_fanout import call_event_data, fanout_call_event
@@ -916,6 +918,10 @@ async def create_call(
             override=body.recording_enabled,
         )
     )
+    # Only the workspace's setting says how long the transcript is kept.
+    for key in [k for k in call_metadata if k.startswith(TRANSCRIPT_METADATA_PREFIX)]:
+        del call_metadata[key]
+    call_metadata.update(transcript_call_metadata(org_call_settings))
     max_duration_seconds = (
         (agent.max_duration_seconds if agent else None)
         or (org_call_settings.max_duration_seconds if org_call_settings else None)

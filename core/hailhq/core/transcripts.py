@@ -1,0 +1,269 @@
+"""How long a call's transcript and summary are kept.
+
+A workspace picks ``transcript_retention_days`` in its call settings, next
+to ``recording_retention_days``: 0 (cleared when the call ends), 7, 30 or
+365 days. No choice keeps them while the account is open.
+
+A call carries the choice of its start in ``calls.metadata``
+(:func:`transcript_call_metadata`), so a later change never reaches an
+older call, as for recordings. Recordings expire through object storage;
+a transcript is database rows, so :func:`sweep_expired_transcripts` clears
+them from the API's backstop sweeper.
+
+Cleared means: what was said (the ``user_turn`` and ``agent_turn`` rows of
+``call_events`` keep their row and lose their payload, a ``tool_call`` row
+loses what the agent passed to each tool, and the answer check's row loses
+the words it heard at pickup), the transcript and summary stored on
+``call.summarized`` deliveries, and the text of the call's summary emails.
+The call itself stays: times, length, status, numbers and charges. So do
+the texts and emails the agent sent during the call (they are messages of
+their own, with their own records), the recording (it has its own setting)
+and technical error rows.
+
+A call is never cleared before its summary went out: the
+``call.summarized`` event and the summary email are sent first
+(:func:`hailhq.core.call_analysis.summary_steps_pending`), and a delivery
+that is still being tried keeps its payload until it ends. A call of a
+signup run waits for the run's own summary in the same way.
+
+Only the workspace's setting writes the two ``calls.metadata`` keys: the
+public API refuses metadata keys that start with
+``TRANSCRIPT_METADATA_PREFIX``.
+"""
+
+from __future__ import annotations
+
+from datetime import datetime, timezone
+from uuid import UUID
+
+from hailhq.core.call_analysis import (
+    ANALYSIS_WINDOW,
+    SETTLE_DELAY,
+    TURN_KINDS,
+    summary_steps_pending,
+)
+from hailhq.core.call_summary_email import CALL_SUMMARY_META
+from hailhq.core.models import (
+    Call,
+    CallEvent,
+    Email,
+    OrganizationCallSettings,
+    WebhookDelivery,
+    WebhookSubscription,
+    WelcomeCall,
+)
+from hailhq.core.schemas import TERMINAL_CALL_STATUSES, TRANSCRIPT_METADATA_PREFIX
+from hailhq.core.webhook_events import WebhookEventType
+from hailhq.core.welcome_calls import WELCOME_CALL_META
+from sqlalchemy import (
+    Text,
+    and_,
+    case,
+    cast,
+    exists,
+    func,
+    literal_column,
+    select,
+    text,
+    update,
+)
+from sqlalchemy.dialects.postgresql import JSONB
+from sqlalchemy.ext.asyncio import AsyncSession
+
+__all__ = [
+    "TRANSCRIPT_ERASED_META",
+    "TRANSCRIPT_RETENTION_CHOICES",
+    "TRANSCRIPT_RETENTION_META",
+    "erase_call_content",
+    "sweep_expired_transcripts",
+    "transcript_call_metadata",
+    "transcript_retention_days",
+]
+
+# Days a workspace can pick. 0: cleared when the call ends.
+TRANSCRIPT_RETENTION_CHOICES = (0, 7, 30, 365)
+# ``calls.metadata`` keys: the days picked when the call started, and when
+# the sweep cleared the call. Migration 0130's index reads both.
+TRANSCRIPT_RETENTION_META = f"{TRANSCRIPT_METADATA_PREFIX}retention_days"
+TRANSCRIPT_ERASED_META = f"{TRANSCRIPT_METADATA_PREFIX}erased_at"
+
+# Calls cleared per sweep, so one pass never holds the sweeper for long.
+SWEEP_BATCH = 100
+
+
+def transcript_call_metadata(workspace: OrganizationCallSettings | None) -> dict:
+    """Snapshot the workspace's choice onto a new ``Call``. Empty when the
+    workspace made none: the call then keeps its transcript."""
+    days = workspace.transcript_retention_days if workspace else None
+    if type(days) is not int or days not in TRANSCRIPT_RETENTION_CHOICES:
+        return {}
+    return {TRANSCRIPT_RETENTION_META: days}
+
+
+def transcript_retention_days(call: Call) -> int | None:
+    """The call's snapshot; None keeps the transcript. Changing the
+    workspace setting never changes an older call."""
+    days = (call.metadata_ or {}).get(TRANSCRIPT_RETENTION_META)
+    if type(days) is int and days in TRANSCRIPT_RETENTION_CHOICES:
+        return days
+    return None
+
+
+def _delivery_in_flight(call_id_col) -> object:
+    """A ``call.summarized`` delivery of the call that the worker still
+    tries. One of a subscription that is off is not tried, so it does not
+    hold the call."""
+    return exists().where(
+        WebhookDelivery.event_id == call_id_col,
+        WebhookDelivery.event_type == WebhookEventType.CALL_SUMMARIZED.value,
+        WebhookDelivery.status == "pending",
+        WebhookSubscription.id == WebhookDelivery.subscription_id,
+        WebhookSubscription.status == "active",
+    )
+
+
+def _run_summary_pending(call) -> object:
+    """The call belongs to a signup run whose summary is not sent yet. That
+    summary reads the transcript, and is given up a day after the call, as
+    the call's own summary is."""
+    return and_(
+        call.metadata_.has_key(WELCOME_CALL_META),
+        call.ended_at >= func.now() - ANALYSIS_WINDOW,
+        exists().where(
+            cast(WelcomeCall.id, Text) == call.metadata_[WELCOME_CALL_META].astext,
+            WelcomeCall.summary_sent_at.is_(None),
+        ),
+    )
+
+
+async def erase_call_content(db: AsyncSession, call: Call) -> None:
+    """Clear what was said on ``call`` and its summary, and mark the call.
+    Safe to run again. Does not commit."""
+    await db.execute(
+        update(CallEvent)
+        .where(
+            CallEvent.call_id == call.id,
+            CallEvent.kind.in_(TURN_KINDS),
+            CallEvent.payload != {},
+        )
+        .values(payload={})
+        .execution_options(synchronize_session=False)
+    )
+    # What the agent passed to its tools can repeat what was said (a name,
+    # a number, an order). Which tool ran, whether it worked and when stay.
+    await db.execute(
+        text(
+            "UPDATE call_events SET payload = jsonb_set(payload, '{calls}', "
+            "COALESCE((SELECT jsonb_agg(CASE WHEN jsonb_typeof(c) = 'object' "
+            "THEN c - 'args' ELSE c END) "
+            "FROM jsonb_array_elements(payload -> 'calls') AS c), '[]'::jsonb)) "
+            "WHERE call_id = :call_id AND kind = 'tool_call' "
+            "AND jsonb_typeof(payload -> 'calls') = 'array'"
+        ),
+        {"call_id": call.id},
+    )
+    # The words the answer check heard when the line was picked up.
+    await db.execute(
+        update(CallEvent)
+        .where(
+            CallEvent.call_id == call.id,
+            CallEvent.kind == "amd_result",
+            CallEvent.payload.has_key("transcript"),
+        )
+        .values(payload=CallEvent.payload.op("-")("transcript"))
+        .execution_options(synchronize_session=False)
+    )
+    # The envelope stays, so the delivery log still shows what was sent when.
+    await db.execute(
+        update(WebhookDelivery)
+        .where(
+            WebhookDelivery.event_id == call.id,
+            WebhookDelivery.event_type == WebhookEventType.CALL_SUMMARIZED.value,
+            WebhookDelivery.payload.has_key("data"),
+        )
+        .values(
+            payload=WebhookDelivery.payload.op("||")(
+                func.jsonb_build_object(
+                    "data",
+                    WebhookDelivery.payload["data"].op("||")(
+                        cast({"transcript": [], "summary": None}, JSONB)
+                    ),
+                )
+            )
+        )
+        .execution_options(synchronize_session=False)
+    )
+    # emails_body_required needs one body that is not NULL: "" clears it.
+    await db.execute(
+        update(Email)
+        .where(
+            Email.organization_id == call.organization_id,
+            Email.metadata_["call_id"].astext == str(call.id),
+            Email.metadata_.has_key(CALL_SUMMARY_META),
+        )
+        .values(subject="", body_text="", body_html=None, raw_s3_key=None)
+        .execution_options(synchronize_session=False)
+    )
+    await db.execute(
+        update(Call)
+        .where(Call.id == call.id)
+        .values(
+            transcript=None,
+            metadata_=Call.metadata_.op("||")(
+                cast(
+                    {TRANSCRIPT_ERASED_META: datetime.now(timezone.utc).isoformat()},
+                    JSONB,
+                )
+            ),
+        )
+        .execution_options(synchronize_session=False)
+    )
+
+
+async def sweep_expired_transcripts(db: AsyncSession) -> list[UUID]:
+    """Clear the calls whose time is up. Returns their ids. Does not commit.
+
+    A call is due once it ended, its days have passed, its summary steps
+    are done, no delivery of its summary is still being tried and, for a
+    call of a signup run, the run's summary is sent. Rows
+    another transaction holds are skipped and read on the next pass.
+    """
+    # The stored value is matched against the choices and never cast: a
+    # row holding anything else is left alone and cannot stop the pass for
+    # the other calls.
+    stored = Call.metadata_[TRANSCRIPT_RETENTION_META]
+    days = case(
+        *(
+            (stored == literal_column(f"'{int(choice)}'::jsonb"), choice)
+            for choice in TRANSCRIPT_RETENTION_CHOICES
+        ),
+    )
+    calls = (
+        (
+            await db.execute(
+                select(Call)
+                .where(
+                    # The two tests of the partial index, word for word.
+                    Call.metadata_.has_key(TRANSCRIPT_RETENTION_META),
+                    ~Call.metadata_.has_key(TRANSCRIPT_ERASED_META),
+                    days.is_not(None),
+                    Call.status.in_(TERMINAL_CALL_STATUSES),
+                    Call.ended_at.is_not(None),
+                    # The last turn rows are written just after the end.
+                    Call.ended_at <= func.now() - SETTLE_DELAY,
+                    Call.ended_at + func.make_interval(0, 0, 0, days) <= func.now(),
+                    ~summary_steps_pending(Call),
+                    ~_delivery_in_flight(Call.id),
+                    ~_run_summary_pending(Call),
+                )
+                .order_by(Call.ended_at, Call.id)
+                .limit(SWEEP_BATCH)
+                .with_for_update(of=Call, skip_locked=True, key_share=True)
+            )
+        )
+        .scalars()
+        .all()
+    )
+    for call in calls:
+        await erase_call_content(db, call)
+    return [call.id for call in calls]

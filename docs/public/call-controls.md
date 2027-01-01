@@ -69,7 +69,8 @@ Every field on `POST /v1/calls` applies to that call only.
   not see it, and `GET /v1/calls/{call_id}` does not return it. Keep your
   own record keyed by the call `id`. Put what the agent must know in
   `system_prompt`.
-  Keys that start with `recording_`, `pbx_check_` or `phone_check_`, and
+  Keys that start with `recording_`, `transcript_`, `pbx_check_` or
+  `phone_check_`, and
   the keys `failure_code`, `caller_hidden_reason`, `help_desk_email` and
   `call_trial`, are reserved and refused with `422`.
 - `message_type`: send `"marketing"` for a sales or promotional call, with
@@ -111,6 +112,10 @@ with `PATCH /v1/call-settings`, sending only the fields to change.
   language when they switch. Off by default. See
   [Calls in more than one language](languages.md#calls-in-more-than-one-language).
 - `recording_enabled` and `recording_retention_days` (7, 30 or 365).
+- `transcript_retention_days`: how long a call's transcript and summary are
+  kept after the call ends: 7, 30 or 365 days, or `0` to clear them when the
+  call ends. `null` keeps them while the account is open, which is the
+  default. See [Transcripts and summaries](#transcripts-and-summaries).
 - `max_duration_seconds` (60 to 3600): the limit for agents without their
   own. `null` returns to the default.
 - `ai_disclosure_line`: the workspace AI line. It must tell the person they
@@ -120,6 +125,34 @@ with `PATCH /v1/call-settings`, sending only the fields to change.
 The same settings are in the console
 ([Call settings](https://hail.so/console/calls/settings) ↗), in MCP, and
 in the SDK (`client.call_settings`).
+
+### Transcripts and summaries
+
+A call keeps the `transcript_retention_days` saved when it starts, so a
+later change applies to future calls only, as for recordings.
+
+With `0`, everything you set up still arrives first: the `call.summarized`
+webhook with the transcript and summary, and the summary email. The
+transcript and summary are cleared after that, within about a minute of the
+last delivery. With 7, 30 or 365 the days count from the end of the call.
+
+What is cleared:
+
+- what was said on the call (`transcript` in `GET /v1/calls/{call_id}` is
+  then empty),
+- what the agent passed to its tools during the call,
+- the transcript and summary in the stored `call.summarized` deliveries,
+- the text of the call's summary emails in Hail.
+
+What stays: the call itself (times, length, status, numbers and charges),
+which tools ran and whether they worked, the texts and emails the agent sent
+during the call (they are messages of their own), technical error details,
+and the recording, which follows `recording_retention_days`. Copies already
+delivered to your webhook, email inbox or connected tools are yours to
+manage.
+
+Call `metadata` keys that start with `transcript_` are written by Hail, so a
+call cannot change how long its own transcript is kept.
 
 Your plan sets how many calls your workspace can have at the same time.
 When all of them are in use, `POST /v1/calls` returns `429` without a

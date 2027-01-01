@@ -42,6 +42,7 @@ async def _view(db: AsyncSession, principal: Principal) -> dict:
         "recording_enabled": saved["recording_enabled"],
         "recording_available": saved["recording_available"],
         "recording_retention_days": saved["recording_retention_days"],
+        "transcript_retention_days": saved["transcript_retention_days"],
         # The saved limit; null when the workspace uses the default.
         "max_duration_seconds": (
             None if saved["uses_default"] else saved["max_duration_seconds"]
@@ -71,8 +72,8 @@ async def read_call_settings(
     principal: Annotated[Principal, Depends(get_current_principal)],
     db: Annotated[AsyncSession, Depends(get_session)],
 ) -> dict:
-    """Read the workspace's call settings: caller language, recording, time
-    limit and AI line.
+    """Read the workspace's call settings: caller language, recording,
+    transcripts, time limit and AI line.
 
     An agent's own setting and a call's own value win over each of these.
     """

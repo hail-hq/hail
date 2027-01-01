@@ -60,6 +60,12 @@ class OrganizationCallSettings(Base):
     max_duration_seconds: Mapped[int | None] = mapped_column(Integer, nullable=True)
     recording_enabled: Mapped[bool | None] = mapped_column(Boolean, nullable=True)
     recording_retention_days: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    # Days a call's transcript and summary are kept after it ends
+    # (hailhq.core.transcripts). 0 = cleared when the call ends. NULL = kept
+    # while the account is open.
+    transcript_retention_days: Mapped[int | None] = mapped_column(
+        Integer, nullable=True
+    )
     # When an owner saved the recording choice. NULL = still the default the
     # row was created with, so onboarding asks once.
     recording_confirmed_at: Mapped[datetime | None] = mapped_column(
@@ -87,6 +93,11 @@ class OrganizationCallSettings(Base):
         CheckConstraint(
             "recording_retention_days IS NULL OR recording_retention_days IN (7, 30, 365)",
             name="organization_recording_retention_days_check",
+        ),
+        CheckConstraint(
+            "transcript_retention_days IS NULL "
+            "OR transcript_retention_days IN (0, 7, 30, 365)",
+            name="organization_transcript_retention_days_check",
         ),
     )
 
@@ -1639,6 +1650,16 @@ class Call(Base):
             "calls_trial_to_idx",
             "to_e164",
             postgresql_where=text("metadata ? 'call_trial'"),
+        ),
+        # The calls whose transcript is still to be cleared
+        # (hailhq.core.transcripts); mirrors migration 0130.
+        Index(
+            "calls_transcript_due_idx",
+            "ended_at",
+            postgresql_where=text(
+                "metadata ? 'transcript_retention_days' "
+                "AND NOT (metadata ? 'transcript_erased_at')"
+            ),
         ),
     )
 

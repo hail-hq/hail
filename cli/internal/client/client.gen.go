@@ -188,19 +188,43 @@ func (e CallResponseStatus) Valid() bool {
 
 // Defines values for CallSettingsUpdateRecordingRetentionDays.
 const (
-	N30  CallSettingsUpdateRecordingRetentionDays = 30
-	N365 CallSettingsUpdateRecordingRetentionDays = 365
-	N7   CallSettingsUpdateRecordingRetentionDays = 7
+	CallSettingsUpdateRecordingRetentionDaysN30  CallSettingsUpdateRecordingRetentionDays = 30
+	CallSettingsUpdateRecordingRetentionDaysN365 CallSettingsUpdateRecordingRetentionDays = 365
+	CallSettingsUpdateRecordingRetentionDaysN7   CallSettingsUpdateRecordingRetentionDays = 7
 )
 
 // Valid indicates whether the value is a known member of the CallSettingsUpdateRecordingRetentionDays enum.
 func (e CallSettingsUpdateRecordingRetentionDays) Valid() bool {
 	switch e {
-	case N30:
+	case CallSettingsUpdateRecordingRetentionDaysN30:
 		return true
-	case N365:
+	case CallSettingsUpdateRecordingRetentionDaysN365:
 		return true
-	case N7:
+	case CallSettingsUpdateRecordingRetentionDaysN7:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for CallSettingsUpdateTranscriptRetentionDays.
+const (
+	CallSettingsUpdateTranscriptRetentionDaysN0   CallSettingsUpdateTranscriptRetentionDays = 0
+	CallSettingsUpdateTranscriptRetentionDaysN30  CallSettingsUpdateTranscriptRetentionDays = 30
+	CallSettingsUpdateTranscriptRetentionDaysN365 CallSettingsUpdateTranscriptRetentionDays = 365
+	CallSettingsUpdateTranscriptRetentionDaysN7   CallSettingsUpdateTranscriptRetentionDays = 7
+)
+
+// Valid indicates whether the value is a known member of the CallSettingsUpdateTranscriptRetentionDays enum.
+func (e CallSettingsUpdateTranscriptRetentionDays) Valid() bool {
+	switch e {
+	case CallSettingsUpdateTranscriptRetentionDaysN0:
+		return true
+	case CallSettingsUpdateTranscriptRetentionDaysN30:
+		return true
+	case CallSettingsUpdateTranscriptRetentionDaysN365:
+		return true
+	case CallSettingsUpdateTranscriptRetentionDaysN7:
 		return true
 	default:
 		return false
@@ -3396,7 +3420,7 @@ type CallCreate struct {
 	// MessageType 'marketing' additionally requires a non-empty consent_source. Use 'informational' for transactional/service communications. Hail refuses a call that reads like a sales or promotional message with 403 when it is marked 'informational', or when its content shows the recipient did not agree to hear from you.
 	MessageType *CallCreateMessageType `json:"message_type,omitempty"`
 
-	// Metadata Free-form JSON object stored with the call. Not interpreted by Hail. API responses and webhooks do not return it. Keys starting with 'recording_', 'pbx_check_' or 'phone_check_' and the keys 'failure_code', 'caller_hidden_reason', 'help_desk_email' and 'call_trial' are reserved and rejected.
+	// Metadata Free-form JSON object stored with the call. Not interpreted by Hail. API responses and webhooks do not return it. Keys starting with 'recording_', 'transcript_', 'pbx_check_' or 'phone_check_' and the keys 'failure_code', 'caller_hidden_reason', 'help_desk_email' and 'call_trial' are reserved and rejected.
 	Metadata *map[string]interface{} `json:"metadata,omitempty"`
 
 	// RecipientConsent Attestation that you have obtained the lawful consent required to contact this recipient. Hail does not verify consent itself — you are responsible for a lawful basis under TCPA/ePrivacy/PECR/CAN-SPAM/GDPR as applicable. Rejected (422) if not true.
@@ -3526,6 +3550,9 @@ type CallSettingsResponse struct {
 
 	// RecordingRetentionDays Days a recording is kept: 7, 30 or 365.
 	RecordingRetentionDays int `json:"recording_retention_days"`
+
+	// TranscriptRetentionDays Days a call's transcript and summary are kept after it ends: 7, 30 or 365. 0: cleared when the call ends, after the summary was sent. Null: kept while the account is open.
+	TranscriptRetentionDays *int `json:"transcript_retention_days"`
 }
 
 // CallSettingsUpdate “PATCH /call-settings“: only the fields you send change.
@@ -3544,10 +3571,16 @@ type CallSettingsUpdate struct {
 
 	// RecordingRetentionDays Days a recording is kept: 7, 30 or 365.
 	RecordingRetentionDays *CallSettingsUpdateRecordingRetentionDays `json:"recording_retention_days,omitempty"`
+
+	// TranscriptRetentionDays Days a call's transcript and summary are kept after it ends: 7, 30 or 365. 0 clears them when the call ends, after the summary was sent. Null keeps them while the account is open. Calls started before the change keep the value they started with. Cleared: what was said, what the agent passed to its tools, and the summary. Kept: the call's times, length, status and charges, the texts and emails the agent sent, and the recording, which has its own setting.
+	TranscriptRetentionDays *CallSettingsUpdateTranscriptRetentionDays `json:"transcript_retention_days,omitempty"`
 }
 
 // CallSettingsUpdateRecordingRetentionDays Days a recording is kept: 7, 30 or 365.
 type CallSettingsUpdateRecordingRetentionDays int
+
+// CallSettingsUpdateTranscriptRetentionDays Days a call's transcript and summary are kept after it ends: 7, 30 or 365. 0 clears them when the call ends, after the summary was sent. Null keeps them while the account is open. Calls started before the change keep the value they started with. Cleared: what was said, what the agent passed to its tools, and the summary. Kept: the call's times, length, status and charges, the texts and emails the agent sent, and the recording, which has its own setting.
+type CallSettingsUpdateTranscriptRetentionDays int
 
 // CallTranscriptTurn defines model for CallTranscriptTurn.
 type CallTranscriptTurn struct {

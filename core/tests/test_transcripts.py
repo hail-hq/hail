@@ -1,0 +1,437 @@
+"""How long a call's transcript and summary are kept: the snapshot on a
+call, and the sweep that clears them when their time is up."""
+
+from __future__ import annotations
+
+import uuid
+from datetime import datetime, timedelta, timezone
+
+import pytest
+from hailhq.core.call_analysis import (
+    call_transcript,
+    mark_summary_emailed,
+    send_call_summarized,
+)
+from hailhq.core.call_summary_email import CALL_SUMMARY_META
+from hailhq.core.models import (
+    Call,
+    CallEvent,
+    Email,
+    EmailDomain,
+    OrganizationCallSettings,
+    WebhookDelivery,
+    WelcomeCall,
+)
+from hailhq.core.transcripts import (
+    TRANSCRIPT_ERASED_META,
+    TRANSCRIPT_RETENTION_META,
+    sweep_expired_transcripts,
+    transcript_call_metadata,
+    transcript_retention_days,
+)
+from hailhq.core.welcome_calls import WELCOME_CALL_META
+from sqlalchemy import func, select, update
+
+from .test_call_analysis import (
+    _deliveries,
+    _email_summaries,
+    _seed_call,
+    _subscription,
+)
+
+SUMMARY = "Moved the appointment."
+
+
+async def _keep_for(session, call: Call, days: int | None) -> None:
+    """Give ``call`` the snapshot a workspace with ``days`` writes."""
+    workspace = OrganizationCallSettings(
+        organization_id=call.organization_id, transcript_retention_days=days
+    )
+    await session.execute(
+        update(Call)
+        .where(Call.id == call.id)
+        .values(metadata_={"source": "api", **transcript_call_metadata(workspace)})
+    )
+    await session.commit()
+
+
+async def _sweep(session) -> list[uuid.UUID]:
+    cleared = await sweep_expired_transcripts(session)
+    await session.commit()
+    session.expire_all()
+    return cleared
+
+
+async def _turn_payloads(session, call_id) -> list[dict]:
+    return list(
+        await session.scalars(
+            select(CallEvent.payload).where(
+                CallEvent.call_id == call_id,
+                CallEvent.kind.in_(("user_turn", "agent_turn")),
+            )
+        )
+    )
+
+
+@pytest.mark.parametrize("days", [None, 14, "7", True])
+def test_no_choice_or_an_unknown_value_snapshots_nothing(days) -> None:
+    workspace = OrganizationCallSettings(
+        organization_id=uuid.uuid4(), transcript_retention_days=days
+    )
+    assert transcript_call_metadata(workspace) == {}
+    assert transcript_call_metadata(None) == {}
+
+
+@pytest.mark.parametrize("days", [0, 7, 30, 365])
+def test_a_choice_is_snapshotted(days) -> None:
+    workspace = OrganizationCallSettings(
+        organization_id=uuid.uuid4(), transcript_retention_days=days
+    )
+    meta = transcript_call_metadata(workspace)
+    assert meta == {TRANSCRIPT_RETENTION_META: days}
+    assert transcript_retention_days(Call(metadata_=meta)) == days
+    assert transcript_retention_days(Call(metadata_={})) is None
+
+
+async def test_a_call_with_no_choice_keeps_everything(async_session) -> None:
+    """A workspace that never set the days: nothing is cleared, at any age."""
+    call = await _seed_call(
+        async_session, subscribe=False, ended_ago=timedelta(days=900)
+    )
+    call_id = call.id
+    await _keep_for(async_session, call, None)
+    assert await _sweep(async_session) == []
+    assert len(await call_transcript(async_session, call_id)) == 2
+    row = await async_session.get(Call, call_id)
+    assert TRANSCRIPT_ERASED_META not in row.metadata_
+
+
+async def test_zero_days_clears_the_call_once_it_ended(async_session) -> None:
+    call = await _seed_call(async_session, subscribe=False)
+    call_id = call.id
+    await _keep_for(async_session, call, 0)
+    assert await _sweep(async_session) == [call_id]
+    assert await call_transcript(async_session, call_id) == []
+    # The rows stay, so the call keeps its turn count; their words go.
+    assert await _turn_payloads(async_session, call_id) == [{}, {}]
+    row = await async_session.get(Call, call_id)
+    assert row.status == "completed" and row.ended_at is not None
+    assert row.answered_at is not None and row.from_e164 and row.to_e164
+    assert row.metadata_["source"] == "api"
+    assert row.metadata_[TRANSCRIPT_ERASED_META]
+    # Cleared once: the next pass has nothing to do.
+    assert await _sweep(async_session) == []
+
+
+async def test_a_call_just_ended_waits_for_its_last_turns(async_session) -> None:
+    call = await _seed_call(
+        async_session, subscribe=False, ended_ago=timedelta(seconds=2)
+    )
+    await _keep_for(async_session, call, 0)
+    assert await _sweep(async_session) == []
+
+
+@pytest.mark.parametrize(
+    ("days", "ended_ago", "cleared"),
+    [
+        (7, timedelta(days=6, hours=23), False),
+        (7, timedelta(days=7, minutes=1), True),
+        (30, timedelta(days=29), False),
+        (30, timedelta(days=31), True),
+        (365, timedelta(days=364), False),
+        (365, timedelta(days=366), True),
+    ],
+)
+async def test_days_count_from_the_end_of_the_call(
+    async_session, days, ended_ago, cleared
+) -> None:
+    call = await _seed_call(async_session, subscribe=False, ended_ago=ended_ago)
+    call_id = call.id
+    await _keep_for(async_session, call, days)
+    assert await _sweep(async_session) == ([call_id] if cleared else [])
+    assert len(await call_transcript(async_session, call_id)) == (0 if cleared else 2)
+
+
+async def test_a_later_workspace_change_does_not_reach_an_older_call(
+    async_session,
+) -> None:
+    call = await _seed_call(async_session, subscribe=False)
+    call_id = call.id
+    await _keep_for(async_session, call, 30)
+    async_session.add(
+        OrganizationCallSettings(
+            organization_id=call.organization_id, transcript_retention_days=0
+        )
+    )
+    await async_session.commit()
+    assert await _sweep(async_session) == []
+    assert len(await call_transcript(async_session, call_id)) == 2
+
+
+async def test_the_summary_event_goes_out_before_the_call_is_cleared(
+    async_session,
+) -> None:
+    call = await _seed_call(async_session)
+    call_id, org = call.id, call.organization_id
+    await _keep_for(async_session, call, 0)
+    # A subscriber waits for call.summarized: nothing is cleared yet.
+    assert await _sweep(async_session) == []
+
+    turns = await call_transcript(async_session, call_id)
+    assert await send_call_summarized(async_session, call_id, turns, SUMMARY)
+    # Enqueued and still being tried: the payload must stay whole.
+    assert await _sweep(async_session) == []
+    [delivery] = await _deliveries(async_session, call_id)
+    assert delivery.payload["data"]["summary"] == SUMMARY
+
+    await async_session.execute(
+        update(WebhookDelivery)
+        .where(WebhookDelivery.id == delivery.id)
+        .values(status="succeeded")
+    )
+    await async_session.commit()
+    assert await _sweep(async_session) == [call_id]
+    [delivery] = await _deliveries(async_session, call_id)
+    data = delivery.payload["data"]
+    assert data["transcript"] == [] and data["summary"] is None
+    # The rest of what was sent stays readable in the delivery log.
+    assert data["id"] == str(call_id)
+    assert delivery.payload["organization_id"] == str(org)
+    assert await call_transcript(async_session, call_id) == []
+
+
+async def test_a_delivery_of_a_subscription_that_is_off_does_not_hold_the_call(
+    async_session,
+) -> None:
+    call = await _seed_call(async_session)
+    call_id = call.id
+    await _keep_for(async_session, call, 0)
+    turns = await call_transcript(async_session, call_id)
+    assert await send_call_summarized(async_session, call_id, turns, SUMMARY)
+    sub = await _subscription(async_session, call.organization_id)
+    sub.status = "disabled"
+    await async_session.commit()
+    assert await _sweep(async_session) == [call_id]
+    [delivery] = await _deliveries(async_session, call_id)
+    assert delivery.payload["data"]["transcript"] == []
+
+
+async def test_a_summary_nobody_wrote_in_a_day_no_longer_holds_the_call(
+    async_session,
+) -> None:
+    """The summary worker drops a call a day after its end; so does this."""
+    call = await _seed_call(async_session, ended_ago=timedelta(hours=25))
+    call_id = call.id
+    await _keep_for(async_session, call, 0)
+    assert await _sweep(async_session) == [call_id]
+
+
+async def test_the_summary_email_goes_out_before_its_text_is_cleared(
+    async_session,
+) -> None:
+    call = await _seed_call(async_session, subscribe=False)
+    call_id, org = call.id, call.organization_id
+    await _keep_for(async_session, call, 0)
+    await _email_summaries(async_session, call, saved_ago=timedelta(minutes=5))
+    assert await _sweep(async_session) == []
+
+    domain = EmailDomain(
+        organization_id=org,
+        kind="hail_mail",
+        domain="acme@amber-heron-42.hail-mail.example",
+        local_prefix_workspace="amber-heron-42",
+        local_prefix_name="acme",
+        verification_status="verified",
+        provider="ses",
+    )
+    async_session.add(domain)
+    await async_session.flush()
+    summary = Email(
+        organization_id=org,
+        email_domain_id=domain.id,
+        from_address="agent@example.com",
+        to_addresses=["sam@example.com"],
+        subject="Call from +1 415 555 0134",
+        body_text=SUMMARY,
+        status="sent",
+        provider="ses",
+        metadata_={"call_id": str(call_id), CALL_SUMMARY_META: "member:1"},
+    )
+    other = Email(
+        organization_id=org,
+        email_domain_id=domain.id,
+        from_address="agent@example.com",
+        to_addresses=["sam@example.com"],
+        subject="Your invoice",
+        body_text="Attached.",
+        status="sent",
+        provider="ses",
+        metadata_={"call_id": str(call_id)},
+    )
+    async_session.add_all([summary, other])
+    await async_session.commit()
+    summary_id, other_id = summary.id, other.id
+    await mark_summary_emailed(async_session, call_id)
+
+    assert await _sweep(async_session) == [call_id]
+    summary = await async_session.get(Email, summary_id)
+    assert summary.subject == "" and summary.body_text == ""
+    # An email that is not a call summary is not this setting's to clear.
+    other = await async_session.get(Email, other_id)
+    assert other.subject == "Your invoice" and other.body_text == "Attached."
+
+
+async def test_a_signup_run_reads_its_call_before_the_call_is_cleared(
+    async_session,
+) -> None:
+    call = await _seed_call(async_session, subscribe=False)
+    call_id = call.id
+    run = WelcomeCall(
+        user_id=uuid.uuid4(),
+        organization_id=call.organization_id,
+        phone_e164="+14155550134",
+        first_name="Sam",
+        workspace_name="Northgate Dental",
+        email="sam@example.com",
+        due_at=datetime.now(timezone.utc),
+        status="answered",
+        last_call_id=call_id,
+    )
+    async_session.add(run)
+    await async_session.flush()
+    run_id = run.id
+    await async_session.execute(
+        update(Call)
+        .where(Call.id == call_id)
+        .values(
+            metadata_={
+                WELCOME_CALL_META: str(run_id),
+                TRANSCRIPT_RETENTION_META: 0,
+            }
+        )
+    )
+    await async_session.commit()
+    assert await _sweep(async_session) == []
+    assert await call_transcript(async_session, call_id)
+
+    await async_session.execute(
+        update(WelcomeCall)
+        .where(WelcomeCall.id == run_id)
+        .values(summary_sent_at=func.now())
+    )
+    await async_session.commit()
+    assert await _sweep(async_session) == [call_id]
+
+
+async def test_a_signup_run_without_a_summary_holds_its_call_for_a_day(
+    async_session,
+) -> None:
+    call = await _seed_call(
+        async_session, subscribe=False, ended_ago=timedelta(hours=25)
+    )
+    call_id = call.id
+    run = WelcomeCall(
+        user_id=uuid.uuid4(),
+        organization_id=call.organization_id,
+        phone_e164="+14155550134",
+        first_name="Sam",
+        workspace_name="Northgate Dental",
+        email="sam@example.com",
+        due_at=datetime.now(timezone.utc),
+        last_call_id=call_id,
+    )
+    async_session.add(run)
+    await async_session.flush()
+    await async_session.execute(
+        update(Call)
+        .where(Call.id == call_id)
+        .values(
+            metadata_={
+                WELCOME_CALL_META: str(run.id),
+                TRANSCRIPT_RETENTION_META: 0,
+            }
+        )
+    )
+    await async_session.commit()
+    assert await _sweep(async_session) == [call_id]
+
+
+async def test_the_words_heard_at_pickup_are_cleared_with_the_turns(
+    async_session,
+) -> None:
+    call = await _seed_call(async_session, subscribe=False)
+    call_id = call.id
+    await _keep_for(async_session, call, 0)
+    async_session.add(
+        CallEvent(
+            call_id=call_id,
+            kind="amd_result",
+            payload={"category": "human", "transcript": "Hello?", "delay": 1.2},
+        )
+    )
+    await async_session.commit()
+    assert await _sweep(async_session) == [call_id]
+    checked = await async_session.scalar(
+        select(CallEvent.payload).where(
+            CallEvent.call_id == call_id, CallEvent.kind == "amd_result"
+        )
+    )
+    assert checked == {"category": "human", "delay": 1.2}
+
+
+async def test_what_the_agent_passed_to_its_tools_is_cleared(async_session) -> None:
+    call = await _seed_call(async_session, subscribe=False)
+    call_id = call.id
+    await _keep_for(async_session, call, 0)
+    async_session.add(
+        CallEvent(
+            call_id=call_id,
+            kind="tool_call",
+            payload={
+                "tools": ["send_sms"],
+                "calls": [
+                    {
+                        "name": "send_sms",
+                        "args": {"body": "Sam Lee, order 4471"},
+                        "ok": True,
+                        "started_at": 1.0,
+                        "ended_at": 2.0,
+                    }
+                ],
+            },
+        )
+    )
+    await async_session.commit()
+    assert await _sweep(async_session) == [call_id]
+    kept = await async_session.scalar(
+        select(CallEvent.payload).where(
+            CallEvent.call_id == call_id, CallEvent.kind == "tool_call"
+        )
+    )
+    assert kept == {
+        "tools": ["send_sms"],
+        "calls": [{"name": "send_sms", "ok": True, "started_at": 1.0, "ended_at": 2.0}],
+    }
+
+
+@pytest.mark.parametrize("stored", ["soon", "7", 14, 7.5, None, [7], {"days": 7}, True])
+async def test_a_stored_value_that_is_no_choice_never_stops_the_other_calls(
+    async_session, stored
+) -> None:
+    """One workspace's odd row is left alone; another workspace's call is
+    still cleared in the same pass."""
+    odd = await _seed_call(async_session, subscribe=False)
+    odd_id = odd.id
+    await async_session.execute(
+        update(Call)
+        .where(Call.id == odd_id)
+        .values(metadata_={TRANSCRIPT_RETENTION_META: stored})
+    )
+    await async_session.commit()
+    other = await _seed_call(async_session, subscribe=False)
+    other_id = other.id
+    assert other.organization_id != odd.organization_id
+    await _keep_for(async_session, other, 0)
+
+    assert await _sweep(async_session) == [other_id]
+    assert await call_transcript(async_session, odd_id)

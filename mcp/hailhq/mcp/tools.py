@@ -549,7 +549,9 @@ async def get_call_settings(*, client: HailClient) -> dict[str, Any]:
 
 # Workspace call settings update_call_settings can return to their default
 # (sent to the API as null).
-ClearableCallSetting = Literal["max_duration_seconds", "ai_disclosure_line"]
+ClearableCallSetting = Literal[
+    "max_duration_seconds", "ai_disclosure_line", "transcript_retention_days"
+]
 _CLEARABLE_CALL_SETTINGS = get_args(ClearableCallSetting)
 
 
@@ -2217,7 +2219,8 @@ def register_tools(
             dict[str, Any] | None,
             _d(
                 "Extra data stored on the call record. Keys starting "
-                "with ``recording_``, ``pbx_check_`` or ``phone_check_`` and "
+                "with ``recording_``, ``transcript_``, ``pbx_check_`` or "
+                "``phone_check_`` and "
                 "the keys ``failure_code``, ``caller_hidden_reason``, "
                 "``help_desk_email`` and ``call_trial`` are reserved."
             ),
@@ -5105,7 +5108,10 @@ def register_tools(
         Returns ``follow_caller_language`` (calls without an agent answer in
         the caller's language when they switch), ``recording_enabled``,
         ``recording_available``, ``recording_retention_days``,
-        ``max_duration_seconds`` (null: ``default_max_duration_seconds``)
+        ``transcript_retention_days`` (days a call's transcript and summary
+        are kept; 0: cleared when the call ends; null: kept while the
+        account is open), ``max_duration_seconds`` (null:
+        ``default_max_duration_seconds``)
         and ``ai_disclosure_line`` (null: the built-in line). An agent's own
         setting and a call's own value win over each of them."""
         try:
@@ -5143,6 +5149,18 @@ def register_tools(
         recording_retention_days: Annotated[
             Literal[7, 30, 365] | None, _d("Days a recording is kept.")
         ] = None,
+        transcript_retention_days: Annotated[
+            Literal[0, 7, 30, 365] | None,
+            _d(
+                "Days a call's transcript and summary are kept after it "
+                "ends. 0 clears them when the call ends, after the summary "
+                "was sent. To keep them while the account is open, name "
+                "this setting in clear_fields. Cleared: what was said, what "
+                "the agent passed to its tools, and the summary. Kept: the "
+                "call's times, length, status and charges, the texts and "
+                "emails the agent sent, and the recording (its own setting)."
+            ),
+        ] = None,
         max_duration_seconds: Annotated[
             int | None,
             Field(ge=60, le=3600),
@@ -5179,6 +5197,7 @@ def register_tools(
                     follow_caller_language=follow_caller_language,
                     recording_enabled=recording_enabled,
                     recording_retention_days=recording_retention_days,
+                    transcript_retention_days=transcript_retention_days,
                     max_duration_seconds=max_duration_seconds,
                     ai_disclosure_line=ai_disclosure_line,
                 )
