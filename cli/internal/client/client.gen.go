@@ -3132,7 +3132,7 @@ type AgentCreate struct {
 	// FirstMessage Opening line. The AI line, when it is on, comes first. It is said as written, except that a start that only repeats the AI line (a hello, or that an AI agent is speaking for your business or for you) is usually left out (not on your own model). On a call the agent answers with Hail's built-in AI line, a short form of that line, in the call's language, goes after the greeting's first sentence (or first, when the greeting is one question). Omitted, empty or only spaces: on a call the agent answers, it speaks the AI line when it is on, then waits for the caller; on a call it places, its model usually writes a short opening after pickup.
 	FirstMessage *string `json:"first_message,omitempty"`
 
-	// FollowCallerLanguage Answer in the caller's language when they switch to another one the call can hear and speak (see https://hail.so/docs/languages#calls-in-more-than-one-language). Off by default: every call stays in the language in voice_config.
+	// FollowCallerLanguage Answer in the caller's language when they switch to another one the call can hear and speak (see https://hail.so/docs/languages#calls-in-more-than-one-language). Off by default: every call stays in the language in voice_config until the person asks for another one.
 	FollowCallerLanguage *bool `json:"follow_caller_language,omitempty"`
 
 	// HandoverContacts People the agent may hand a live call to, in order. The agent never sees their numbers.
@@ -3168,7 +3168,7 @@ type AgentCreate struct {
 	// SystemPrompt Task instructions, sent as the agent's leading system message.
 	SystemPrompt string `json:"system_prompt"`
 
-	// Tools Agent tools to allow. Omitted: every tool the organization's channels support. Empty list: only the tools every call keeps (end_call, extend_call, send_dtmf and wait_for_other_party, plus opt_out_of_calls on calls Hail places, Hail's settings guide when a workspace member is on the line, and search_knowledge when the agent answers from the knowledge base). HTTP tools and integration_tools stay on with any list.
+	// Tools Agent tools to allow. Omitted: every tool the organization's channels support. Empty list: only the tools every call keeps (end_call, extend_call, send_dtmf, switch_language and wait_for_other_party, plus opt_out_of_calls on calls Hail places, Hail's settings guide when a workspace member is on the line, send_setup_steps on a free conversation from the browser, and search_knowledge when the agent answers from the knowledge base). HTTP tools and integration_tools stay on with any list.
 	Tools       *[]string    `json:"tools,omitempty"`
 	VoiceConfig *VoiceConfig `json:"voice_config,omitempty"`
 
@@ -3223,7 +3223,7 @@ type AgentResponse struct {
 	// FirstMessage Opening line, placed with the AI line as on POST /agents, or null: on calls it answers, the agent waits for the caller after the AI line; on calls it places, its model usually writes an opening.
 	FirstMessage *string `json:"first_message"`
 
-	// FollowCallerLanguage Whether calls answer in the caller's language when they switch to another one the call can hear and speak (see https://hail.so/docs/languages#calls-in-more-than-one-language). False keeps every call in the language in voice_config.
+	// FollowCallerLanguage Whether calls answer in the caller's language when they switch to another one the call can hear and speak (see https://hail.so/docs/languages#calls-in-more-than-one-language). False keeps every call in the language in voice_config until the person asks for another one.
 	FollowCallerLanguage *bool `json:"follow_caller_language,omitempty"`
 
 	// HandoverContacts People the agent may hand a live call to.
@@ -3309,7 +3309,7 @@ type AgentUpdate struct {
 	// FirstMessage New opening line, placed with the AI line as on POST /agents. A start that only repeats the AI line (a hello, or that an AI assistant for your business is speaking) is usually left out (not on your own model). null, empty or only spaces removes it: on calls it answers, the agent then waits for the caller after the AI line; on calls it places, its model usually writes an opening.
 	FirstMessage *string `json:"first_message,omitempty"`
 
-	// FollowCallerLanguage Whether calls answer in the caller's language when they switch to another one the call can hear and speak (see https://hail.so/docs/languages#calls-in-more-than-one-language). False keeps every call in the language in voice_config.
+	// FollowCallerLanguage Whether calls answer in the caller's language when they switch to another one the call can hear and speak (see https://hail.so/docs/languages#calls-in-more-than-one-language). False keeps every call in the language in voice_config until the person asks for another one.
 	FollowCallerLanguage *bool `json:"follow_caller_language,omitempty"`
 
 	// HandoverContacts New handover list; replaces the old one. [] removes all; null leaves it.
@@ -3345,7 +3345,7 @@ type AgentUpdate struct {
 	// SystemPrompt New task instructions.
 	SystemPrompt *string `json:"system_prompt,omitempty"`
 
-	// Tools New allowed tools; null allows every tool. Calls always keep end_call, extend_call, send_dtmf and wait_for_other_party, plus opt_out_of_calls on calls Hail places, Hail's settings guide when a workspace member is on the line, and search_knowledge when the agent answers from the knowledge base. HTTP tools and integration_tools stay on with any list.
+	// Tools New allowed tools; null allows every tool. Calls always keep end_call, extend_call, send_dtmf, switch_language and wait_for_other_party, plus opt_out_of_calls on calls Hail places, Hail's settings guide when a workspace member is on the line, send_setup_steps on a free conversation from the browser, and search_knowledge when the agent answers from the knowledge base. HTTP tools and integration_tools stay on with any list.
 	Tools *[]string `json:"tools,omitempty"`
 
 	// VoiceConfig New TTS voice and language settings.
@@ -3384,7 +3384,7 @@ type CallCreate struct {
 	// FirstMessage Opening line, spoken after the AI disclosure line when it is on. It is said as written, except that a start that only repeats the AI line (a hello, or that an AI agent is speaking for your business or for you) is usually left out (not on your own model). Omitted: the saved agent's first_message when agent_id is set. Null, empty or only spaces, or omitted with no agent greeting: no opening line, and the agent's model usually writes a short opening after pickup.
 	FirstMessage *string `json:"first_message,omitempty"`
 
-	// FollowCallerLanguage Answer in the caller's language when they switch to another one the call can hear and speak (see https://hail.so/docs/languages#calls-in-more-than-one-language). Omitted or null: the agent's setting, else the workspace's (off unless turned on). False keeps the call in the language in voice_config.
+	// FollowCallerLanguage Answer in the caller's language when they switch to another one the call can hear and speak (see https://hail.so/docs/languages#calls-in-more-than-one-language). Omitted or null: the agent's setting, else the workspace's (off unless turned on). False keeps the call in the language in voice_config until the person asks for another one.
 	FollowCallerLanguage *bool `json:"follow_caller_language,omitempty"`
 
 	// From Caller-id phone number, E.164 format. Must be a number owned by the organization with the voice capability. Omitted: the organization's oldest active number with the voice capability. A number on a connected phone system is used only when from names it. A new organization with none can place a few free trial calls from a Hail number to its own phone, once that phone is verified with a code. Other calls fail with 422, which says what to do next.
@@ -3411,7 +3411,7 @@ type CallCreate struct {
 	// To Recipient phone number, E.164 format (e.g. +14155551234).
 	To string `json:"to"`
 
-	// Tools Agent tools to allow on this call. Omitted: every tool the organization's configured channels support (new channels appear automatically). Empty list: only the tools every call keeps (end_call, extend_call, send_dtmf and wait_for_other_party, plus opt_out_of_calls on calls Hail places, Hail's settings guide when a workspace member is on the line, and search_knowledge when the agent answers from the knowledge base). A saved agent's HTTP tools and integration tools (the agent's integration_tools) stay on with any list. Tool names are validated against the server's registry.
+	// Tools Agent tools to allow on this call. Omitted: every tool the organization's configured channels support (new channels appear automatically). Empty list: only the tools every call keeps (end_call, extend_call, send_dtmf, switch_language and wait_for_other_party, plus opt_out_of_calls on calls Hail places, Hail's settings guide when a workspace member is on the line, send_setup_steps on a free conversation from the browser, and search_knowledge when the agent answers from the knowledge base). A saved agent's HTTP tools and integration tools (the agent's integration_tools) stay on with any list. Tool names are validated against the server's registry.
 	Tools       *[]string    `json:"tools,omitempty"`
 	VoiceConfig *VoiceConfig `json:"voice_config,omitempty"`
 }

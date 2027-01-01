@@ -1997,7 +1997,8 @@ _AGENT_FOLLOW_LANGUAGE = _d(
     "Answer in the caller's language when they switch to another one the "
     "call can hear and speak (see "
     "https://hail.so/docs/languages#calls-in-more-than-one-language). Off by "
-    "default: every call stays in the agent's language."
+    "default: every call stays in the agent's language until the person asks "
+    "for another one."
 )
 _AGENT_RECORDING = _d(
     "Recording preference for this agent's calls, overriding the workspace setting."

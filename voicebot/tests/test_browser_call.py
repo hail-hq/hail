@@ -637,9 +637,84 @@ def test_the_person_is_on_the_line_but_is_no_carrier_leg():
     assert not legs.any_up()
 
 
-async def test_a_member_hears_what_a_caller_hears():
-    party = await agent_mod.party_on_line(uuid.uuid4(), {"transport": "browser"})
-    assert party == (None, False)
+@pytest.mark.parametrize("free", [True, False])
+async def test_the_agent_knows_who_is_signed_in(free):
+    """On every conversation from the browser. Setup help only before the
+    first payment: after it a member tests what a caller hears."""
+    meta = {
+        "transport": "browser",
+        "browser_trial": free,
+        "signed_in": {"name": "Sam Lee", "email": True},
+    }
+    known, member = await agent_mod.party_on_line(uuid.uuid4(), meta)
+    assert (known.name, known.has_email, member) == ("Sam Lee", True, free)
+    text = agent_mod.other_party_text(meta, known, ["send_email"])
+    assert '"Sam Lee". They are signed in' in text
+    assert ("setting you up" in text) is free
+    nobody = await agent_mod.party_on_line(uuid.uuid4(), {"transport": "browser"})
+    assert nobody == (None, False)
+
+
+SETUP = {"transport": "browser", "browser_trial": True, "setup_steps": ["email"]}
+
+
+def _talked(*items):
+    return SimpleNamespace(history=SimpleNamespace(items=items))
+
+
+def _said(role, text):
+    return SimpleNamespace(type="message", role=role, text_content=text)
+
+
+def _steps_by(way):
+    return SimpleNamespace(
+        type="function_call", name="send_setup_steps", arguments=f'{{"by": "{way}"}}'
+    )
+
+
+class _Api:
+    def __init__(self, fails=False):
+        self.posts, self.closed, self.fails = [], 0, fails
+
+    async def post(self, path, payload):
+        self.posts.append((path, payload))
+        if self.fails:
+            raise TimeoutError
+        return {"ok": True, "spoken": ""}
+
+    async def aclose(self):
+        self.closed += 1
+
+
+@pytest.mark.parametrize("fails", [True, False])
+async def test_the_steps_go_by_email_after_a_talk(fails):
+    """One request with an id of the conversation, so a second end sends
+    nothing new. A failure never breaks the close."""
+    api, call_id = _Api(fails), uuid.uuid4()
+    for _ in range(2):
+        await agent_mod.send_steps_after(
+            api, SETUP, call_id, _talked(_said("user", "Hello"))
+        )
+    (path, first), (_, second) = api.posts
+    assert path == "/internal/agent/setup-steps" and first == second
+    assert (first["way"], first["after_call"]) == ("email", True)
+    assert api.closed == 2
+
+
+@pytest.mark.parametrize(
+    "meta, items",
+    [
+        (SETUP, [_said("assistant", "Hello")]),  # they never talked
+        (SETUP, [_said("user", "No, thanks"), _steps_by("none")]),
+        ({**SETUP, "browser_trial": False}, [_said("user", "Hello")]),
+        ({**SETUP, "setup_steps": ["text"]}, [_said("user", "Hello")]),
+        ({**SETUP, "transport": "phone"}, [_said("user", "Hello")]),
+    ],
+)
+async def test_no_steps_are_sent_by_hail_alone(meta, items):
+    api = _Api()
+    await agent_mod.send_steps_after(api, meta, uuid.uuid4(), _talked(*items))
+    assert api.posts == []
 
 
 @pytest.mark.parametrize("trial, kept", [(True, False), (False, True)])

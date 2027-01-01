@@ -89,6 +89,7 @@ from hailhq.voicebot.agent import (
     opening_instructions,
     opening_parts,
     opening_words,
+    other_party_text,
     parse_metadata,
     soft_cap_announce_and_hangup,
     speak_greeting,
@@ -153,23 +154,19 @@ def test_metadata_parser_rejects_empty_string() -> None:
 
 
 def test_build_instructions_uses_the_selected_spoken_language() -> None:
-    assert "Speak in French for this call." in build_instructions(
-        "Welcome the user", language="fr"
-    )
+    assert "Speak in French." in build_instructions("Welcome the user", language="fr")
     # No (or an unknown) language: the call runs in English.
     for language in (None, "invalid"):
         out = build_instructions("Welcome the user", language=language)
         assert call_language_section("English") in out
 
 
-def test_build_instructions_never_offers_another_language() -> None:
-    """The call speaks one language: asked for another, the agent says it
-    can't switch and stays in it, on every call (members and customers)."""
-    for tools in (["end_call"], ["end_call", "hail_settings_help"]):
+def test_build_instructions_names_the_switch_only_with_its_tool() -> None:
+    for tools in (["end_call"], ["end_call", "switch_language"]):
         out = build_instructions("Welcome the user", language="de", tool_names=tools)
-        section = call_language_section("German")
-        assert section in out
-        assert "can't switch languages on this call" in section
+        can = "switch_language" in tools
+        assert call_language_section("German", can_switch=can) in out
+        assert ("switch_language" in out) is can
         assert out.endswith(PRIVACY_REMINDER)
     assert "Hail" not in call_language_section("German")
 
@@ -183,7 +180,7 @@ def test_build_instructions_names_the_languages_the_call_follows() -> None:
 def test_build_instructions_keeps_privacy_reminder_last_with_language() -> None:
     out = build_instructions("Welcome the user", language="fr", other_party="Bob")
     assert out.endswith(PRIVACY_REMINDER)
-    assert out.index("Bob") < out.index("Speak in French for this call.")
+    assert out.index("Bob") < out.index("Speak in French.")
 
 
 def test_build_instructions_prepends_preamble_to_caller_prompt() -> None:
@@ -2920,6 +2917,7 @@ async def test_build_tools_safely_passes_through_on_success(
         time_limit: object = None,
         search_knowledge: object = None,
         can_speak: object = None,
+        switch_language: object = None,
     ) -> tuple:
         return sentinel_tools, sentinel_api
 
@@ -4332,12 +4330,22 @@ def _hail_prompts(tool_names):
     the call prompts, the menu prompt, and the descriptions of the call's
     tools (as the voicebot fits them)."""
     contact = other_party_section("Sam Lee", can_email=True, tool_names=tool_names)
+    talk = {
+        "transport": "browser",
+        "browser_trial": True,
+        "setup_steps": ["text", "email"],
+    }
+    member = DirectoryEntry("Sam Lee", True, False, "member")
+    every = tool_names
+    if every is None:
+        every = [s.name for s in call_tools()]
     calls = [
         build_instructions(
             "Book a table.", direction, other_party=contact, tool_names=tool_names
         )
         for direction in ("inbound", "outbound")
     ]
+    calls.append(other_party_text(talk, member, every))
     descriptions = [
         fit_to_tools(s.description, tool_names)
         for s in (*call_tools(), transfer_call.CANCEL_SPEC)

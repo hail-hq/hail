@@ -89,7 +89,7 @@ func newCallSettingsSetCmd(opts *Options) *cobra.Command {
 			return printCallSettings(opts, resp.JSON200)
 		},
 	}
-	cmd.Flags().BoolVar(&follow, "follow-caller-language", false, "Calls without an agent answer in the caller's language when they switch to another one the call can hear and speak, see hail.so/docs/languages (off by default); --follow-caller-language=false turns it off")
+	cmd.Flags().BoolVar(&follow, "follow-caller-language", false, "Calls without an agent answer in the caller's language when they switch to another one the call can hear and speak, see hail.so/docs/languages (off by default: a call changes language when the person asks); --follow-caller-language=false turns it off")
 	cmd.Flags().BoolVar(&recording, "recording", false, "Record the workspace's calls with --recording, or not with --recording=false. Recording is included in the call price")
 	cmd.Flags().IntVar(&recordingDays, "recording-days", 30, "Days a recording is kept: 7, 30 or 365")
 	cmd.Flags().IntVar(&maxMinutes, "max-minutes", 0, "Soft cap per call, 1..60 minutes, for agents without their own limit (0 = the default)")

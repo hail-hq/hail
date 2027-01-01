@@ -47,6 +47,7 @@ from enum import StrEnum
 from typing import Any, Literal
 
 from hailhq.voicebot.classify import classify_speech
+from livekit.agents import APIError
 from livekit.agents.llm import LLM
 from livekit.agents.stt import SpeechEventType
 
@@ -554,6 +555,7 @@ async def drop_short_speech(
     on_waiting: Callable[[int], None] | None = None,
     on_passed: Callable[[str], None] | None = None,
     on_text: Callable[[], None] | None = None,
+    waiting: list[Any] | None = None,
 ) -> AsyncIterator[Any]:
     """Pass speech events through, without text that gets a "drop" verdict.
 
@@ -565,10 +567,14 @@ async def drop_short_speech(
     says "wait", or before the next text that passes. ``on_waiting`` is
     told how many wait each time that changes; ``on_passed``, with their
     text, before words that waited are passed on once the agent is free.
-    ``on_text`` is told before any other text is passed on.
+    ``on_text`` is told before any other text is passed on. ``waiting``
+    holds the words that wait, when they must outlive these ``events``: the
+    call gets another recognizer (``language_switch``), and the next filter
+    passes them on.
     """
     held: deque[tuple[float, Any]] = deque(maxlen=4)
-    waiting: list[Any] = []
+    keeps = waiting is not None
+    waiting = waiting if waiting is not None else []
 
     def report() -> None:
         if on_waiting is not None:
@@ -585,11 +591,23 @@ async def drop_short_speech(
 
     reader = asyncio.ensure_future(pump())
     stop = when_free(lambda: queue.put_nowait(_FREE)) if when_free else None
+    if waiting:
+        # Kept from the last recognizer: the agent may be free already.
+        queue.put_nowait(_FREE)
     try:
         while True:
             event = await queue.get()
             if event is _END:
-                reader.result()  # the source's own error, if any
+                try:
+                    reader.result()  # the source's own error, if any
+                except APIError:
+                    raise  # LiveKit starts another filter: it has the words
+                except Exception:
+                    # No filter follows: words that wait would keep the
+                    # call open for good.
+                    waiting.clear()
+                    report()
+                    raise
                 return
             if event is _FREE:
                 if waiting and verdict() != "wait":
@@ -632,7 +650,7 @@ async def drop_short_speech(
                 on_text()
             yield event
     finally:
-        if waiting:
+        if waiting and not keeps:
             waiting.clear()
             report()
         if stop is not None:

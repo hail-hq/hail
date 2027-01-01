@@ -119,9 +119,9 @@ SETTINGS_HELP_STUB = (
     "or change settings during this call: if the tool is missing or fails, "
     "say you cannot look that up right now. The AI introduction is on by "
     "default but can be turned off, and disclosure rules vary by place and "
-    "call type, so never promise it on every call. When asked to speak a "
-    "language this call is not set up for, after the one sentence that you "
-    "can't switch, you may offer the steps to set the language for future calls."
+    "call type, so never promise it on every call. When someone asks for "
+    "another language on this call, follow the call language section; only "
+    "when they want calls to start in it, offer the steps to set that."
 )
 
 # The same section when the person on the line is not a workspace member (the
@@ -140,15 +140,30 @@ SETTINGS_HELP_OUTSIDER = (
 CALL_LANGUAGE_HEADING = "# Call language"
 
 
+# Asked for another language (the switch_language tool): only the tool knows
+# which ones this call's speech recognition and voices handle.
+_SWITCH_ON_REQUEST = (
+    "When the person asks you to speak another language, or asks if you can, "
+    "use switch_language right away, whatever the language, and do what it "
+    "returns. Never say from memory that you can or cannot speak it."
+)
+
+
 def call_language_section(
-    language: str, also: Sequence[str] = (), start: str | None = None
+    language: str,
+    also: Sequence[str] = (),
+    start: str | None = None,
+    *,
+    can_switch: bool = True,
 ) -> str:
     """The call's languages, as names (e.g. "German"; English when the call
-    sets none). ``language`` is the one the call starts in.
+    sets none). ``language`` is the one the call speaks now.
 
     No ``also`` (``follow_caller_language`` off, the default, or speech
-    recognition that hears one language): the call's one language, so the
-    model must not offer to switch.
+    recognition that hears one language): one language at a time. The call
+    changes it only when the person asks, with the switch_language tool
+    (``can_switch``: the call has it), since speech recognition listens for
+    one language. Without the tool the call stays in its language.
 
     ``also`` are the other languages the call follows the person into:
     speech recognition and a voice of the call handle each. Any other
@@ -162,6 +177,13 @@ def call_language_section(
     if not also:
         return (
             f"{CALL_LANGUAGE_HEADING}\n\n"
+            f"Speak in {language}. Speech recognition and your voice are set up "
+            f"for {language} now. {_SWITCH_ON_REQUEST} Until it says you "
+            f"switched, speak only {language}. Do not offer to switch. Words "
+            "that sound like another language are often misheard: they are no "
+            "reason to switch."
+            if can_switch
+            else f"{CALL_LANGUAGE_HEADING}\n\n"
             f"Speak in {language} for this call. Speech recognition and your voice "
             f"are set up for {language} only. If asked to speak another language, "
             "say in one sentence that you can't switch languages on this call, "
@@ -181,9 +203,15 @@ def call_language_section(
         "speaks a whole turn in it, or asks for it; then answer in it from "
         "then on. A turn mostly in the language you are using, a few words of "
         "another language, or words that make no sense (likely misheard) "
-        "keep the language you are using. If asked to speak a "
-        "language not named here, say in one sentence that this call cannot, "
-        f"then continue in the language you were using. {never}"
+        "keep the language you are using. "
+        + (
+            _SWITCH_ON_REQUEST
+            if can_switch
+            else "If asked to speak a "
+            "language not named here, say in one sentence that this call cannot, "
+            "then continue in the language you were using."
+        )
+        + f" {never}"
     )
 
 
@@ -196,8 +224,9 @@ call. Do not guess its exact name or provider. You cannot inspect the user's \
 console or change settings during this call.
 - A call starts in the language set before it. When the language section of \
 your instructions names more than one language, the call follows the person \
-into any of them; when it names one, the call stays in it. Following is \
-off by default. An owner or admin turns on Follow the caller's language for \
+into any of them. On every call, a person who asks for another language gets \
+it for the rest of that call, when Hail supports it. Following without being \
+asked is off by default. An owner or admin turns on Follow the caller's language for \
 an agent (Agents, open the agent, then Language), or for calls without an \
 agent (Phone, then Settings, then Language and voice), or sets \
 follow_caller_language through a connected assistant or the API. \
@@ -862,22 +891,73 @@ _EMAIL_ME_HINT = (
 )
 
 
+# The same for a person signed in to a conversation from the browser: "me" is
+# their own confirmed address, whatever name they play.
+_EMAIL_SIGNED_IN_HINT = (
+    " When they want an email sent to themselves, call send_email with"
+    ' recipient_name "me": never ask for their address.'
+)
+
+
 def other_party_section(
-    name: str, *, can_email: bool, tool_names: Collection[str] | None = None
+    name: str,
+    *,
+    can_email: bool,
+    tool_names: Collection[str] | None = None,
+    signed_in: bool = False,
 ) -> str:
     """Who is on the line, when their number matched a contact. Without it
     the model asks "who should I email?" when the caller says "email me".
     ``can_email``: the contact has an email on file. ``tool_names`` as in
-    :func:`fit_to_tools`."""
+    :func:`fit_to_tools`. ``signed_in``: a member talks from the browser,
+    signed in, so their name is known for sure."""
     line = (
-        f'The person on this call is "{name}", one of your contacts. Someone'
+        f'The person on this call is "{name}". They are signed in, so you'
+        " know their name: never ask for it and never say you do not have it."
+        " If they give you another name, they are playing a caller: use that"
+        " one from then on, and their own again when they ask who they are."
+        if signed_in
+        else f'The person on this call is "{name}", one of your contacts. Someone'
         " else can use the same phone: if the person clearly tells you their"
         " name, use it. An unclear or garbled word is speech-to-text"
         " mishearing, not a name: never call them by it."
     )
     if can_email:
-        line += fit_to_tools(_EMAIL_ME_HINT, tool_names).replace("{name}", name)
+        hint = _EMAIL_SIGNED_IN_HINT if signed_in else _EMAIL_ME_HINT
+        line += fit_to_tools(hint, tool_names).replace("{name}", name)
     return f"{OTHER_PARTY_HEADING}\n\n{line}"
+
+
+SETUP_TALK_HEADING = "# The person setting you up"
+
+_WAY_WORDS = {"text": "by text", "email": "by email"}
+
+
+def setup_talk_section(ways: Sequence[str]) -> str:
+    """A conversation from the browser before the workspace's first payment:
+    the person on the line is setting this agent up. ``ways`` are how the
+    send_setup_steps tool can send them what is left to do; none: the call
+    has no such tool."""
+    role = (
+        "You talk, from the browser, with the person who is setting you up. "
+        "They want to hear how you answer: do your job from your instructions, "
+        "as with any other person. When they ask about the setup itself, "
+        "answer as their agent, then go on."
+    )
+    if ways:
+        how = " or ".join(_WAY_WORDS[w] for w in ways)
+        role += (
+            "\n\nOffer them their next setup steps once, before this "
+            "conversation ends: when they have nothing more to ask, want to "
+            "stop, ask how to go on, or the time is almost up. Ask in one "
+            f"short question whether you may send the steps {how}, before any "
+            "goodbye. They can also ask for them at any time. Use "
+            "send_setup_steps with their answer, then say in one sentence "
+            "where the steps went. Hail writes them: never say the steps from "
+            "memory and never write them in a message of your own. If one way "
+            "does not work, offer the other one you have."
+        )
+    return f"{SETUP_TALK_HEADING}\n\n{role}"
 
 
 CALL_DETAILS_HEADING = "# About this call"
@@ -1204,6 +1284,7 @@ TOOL_LINES: tuple[ToolLine, ...] = (
         '"{name}": do not use "me", say you can only email addresses on file.',
         frozenset({"send_email"}),
     ),
+    ToolLine(_EMAIL_SIGNED_IN_HINT, frozenset({"send_email"})),
     ToolLine(
         " If they only ask you to send something, ask once: by text or by email?",
         frozenset({"send_sms", "send_email"}),

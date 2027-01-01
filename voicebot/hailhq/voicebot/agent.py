@@ -41,13 +41,13 @@ from collections.abc import (
 from datetime import datetime, timezone
 from functools import partial
 from typing import Any
-from uuid import UUID
+from uuid import UUID, uuid5
 
 import json_repair
 from cryptography.fernet import InvalidToken
 from google.protobuf.duration_pb2 import Duration
 from hailhq.core import google_cloud, threads
-from hailhq.core.agent_tools import extend_call, transfer_call
+from hailhq.core.agent_tools import extend_call, send_setup_steps, transfer_call
 from hailhq.core.agent_tools.client import AgentApiClient
 from hailhq.core.agent_tools.send_dtmf import (
     DIGIT_DELAY_SECONDS,
@@ -55,7 +55,8 @@ from hailhq.core.agent_tools.send_dtmf import (
     KEYPAD_TOOLS,
     key_count,
 )
-from hailhq.core.agent_tools.spec import BridgeOutcome, BridgeRoute
+from hailhq.core.agent_tools.spec import BridgeOutcome, BridgeRoute, LanguageAnswer
+from hailhq.core.agent_tools.switch_language import NAME as SWITCH_LANGUAGE
 from hailhq.core.browser_calls import SETUP_SECONDS
 from hailhq.core.call_allowance import SAFETY_SECONDS
 from hailhq.core.call_end_reasons import CallEndReason
@@ -105,11 +106,13 @@ from hailhq.core.prompts import (
     greeting_fit_instructions,
     other_party_section,
     safe_clock_section,
+    setup_talk_section,
 )
 from hailhq.core.providers.voice import TwilioVoiceProvider
 from hailhq.core.schemas import (
     BROWSER,
     CALL_TRIAL_META,
+    SIGNED_IN_META,
     TERMINAL_CALL_STATUSES,
     blank_to_none,
     is_free_talk,
@@ -196,6 +199,7 @@ from hailhq.voicebot.knowledge import (
     fold_old_searches,
     recent_user_text,
 )
+from hailhq.voicebot.language_switch import LanguageSwitch
 from hailhq.voicebot.leg_tracker import LegTracker
 from hailhq.voicebot.opening_audio import OpeningAudio
 from hailhq.voicebot.pipeline import (
@@ -203,6 +207,7 @@ from hailhq.voicebot.pipeline import (
     build_llm,
     build_session,
     build_tts,
+    call_recognizer,
     call_voice_gender,
     decrypt_llm_metadata,
     org_tts_speaks,
@@ -404,6 +409,8 @@ class SpeechSanitizingAgent(Agent):
         # The turn the phone menu is classifying (see on_user_turn_completed).
         self.menu_turn: Any = None
         self.speech_length = SpeechLength()
+        # Words that wait for a reply, kept when the recognizer changes.
+        self._waiting_words: list[Any] = []
         # The model that checks whether a reply already answered words said
         # before it played (``answered_by_reply``); set once the call's
         # models are built.
@@ -698,6 +705,7 @@ class SpeechSanitizingAgent(Agent):
             on_waiting=self.speech_length.set_words_waiting,
             on_passed=self._words_passed,
             on_text=self.speech_length.text_passed,
+            waiting=self._waiting_words,
         ):
             yield event
 
@@ -848,11 +856,81 @@ def build_instructions(
         ),
         [SUPPORTED_LANGUAGES[c].name for c in also if c in SUPPORTED_LANGUAGES],
         SUPPORTED_LANGUAGES[start].name if start in SUPPORTED_LANGUAGES else None,
+        can_switch=tool_names is None or SWITCH_LANGUAGE in tool_names,
     )
     tail = "\n\n".join(part for part in (other_party, clock, spoken) if part) or None
     return build_voice_instructions(
         system_prompt, direction, other_party=tail, tool_names=tool_names
     )
+
+
+def other_party_text(
+    metadata: dict[str, Any],
+    known: DirectoryEntry | None,
+    tool_names: Collection[str],
+) -> str | None:
+    """Who is on the line: their name when it is known, and whether they are
+    setting this agent up (a free conversation from the browser)."""
+    transport = metadata.get("transport") or "phone"
+    parts = []
+    if known is not None:
+        parts.append(
+            other_party_section(
+                known.name,
+                can_email=known.has_email,
+                tool_names=tool_names,
+                signed_in=transport == BROWSER,
+            )
+        )
+    if is_free_talk(transport, metadata):
+        ways = send_setup_steps.setup_ways(metadata)
+        parts.append(
+            setup_talk_section(ways if send_setup_steps.NAME in tool_names else ())
+        )
+    return "\n\n".join(parts) or None
+
+
+# The longest the job waits for the setup steps email after a conversation.
+SETUP_STEPS_SECONDS = 8.0
+
+
+async def send_steps_after(
+    api: AgentApiClient | None,
+    metadata: dict[str, Any],
+    call_id: UUID,
+    session: Any,
+) -> None:
+    """Email the person their next setup steps after a conversation that could
+    offer them, when they talked and did not turn the steps down. The API
+    sends nothing when they got the steps already. Best effort."""
+    if api is None or "email" not in send_setup_steps.setup_ways(metadata):
+        return
+    try:
+        items = list(session.history.items)
+        if not any(
+            getattr(item, "role", None) == "user"
+            and (getattr(item, "text_content", None) or "").strip()
+            for item in items
+        ) or send_setup_steps.declined(items):
+            return
+        await asyncio.wait_for(
+            api.post(
+                send_setup_steps.PATH,
+                {
+                    "call_id": str(call_id),
+                    "tool_invocation_id": str(uuid5(call_id, send_setup_steps.NAME)),
+                    "way": "email",
+                    "after_call": True,
+                },
+            ),
+            SETUP_STEPS_SECONDS,
+        )
+    except Exception as exc:
+        logger.warning(
+            "call_id=%s setup steps not emailed (%s)", call_id, type(exc).__name__
+        )
+    finally:
+        await api.aclose()
 
 
 def _call_clock(metadata: dict[str, Any], inbound: bool) -> str | None:
@@ -912,12 +990,27 @@ def instructions_direction(metadata: dict[str, Any]) -> str | None:
 async def party_on_line(
     call_id: UUID, metadata: dict[str, Any]
 ) -> tuple[DirectoryEntry | None, bool]:
-    """:func:`line_party`, except on a sample of a new user's setup: the
-    workspace's own member is on the line, playing a caller or hearing one,
-    so the call treats them as a stranger (no name, no setup help). The same
-    on a call from the browser: a member tests what a caller gets."""
-    if sample_step(metadata) is not None or metadata.get("transport") == BROWSER:
+    """:func:`line_party`, except where no number tells who it is.
+
+    A sample of a new user's setup: the workspace's own member is on the
+    line, playing a caller or hearing one, so the call treats them as a
+    stranger (no name, no setup help). A call from the browser: the person
+    signed in to it, whose name its dispatch carries. Before the first
+    payment they are setting the agent up and get setup help; after it they
+    test what a caller gets."""
+    if sample_step(metadata) is not None:
         return None, False
+    if metadata.get("transport") == BROWSER:
+        who = metadata.get(SIGNED_IN_META)
+        who = who if isinstance(who, dict) else {}
+        name = str(who.get("name") or "").strip()
+        known = DirectoryEntry(
+            name=name,
+            has_email=who.get("email") is True,
+            has_phone=False,
+            source="member",
+        )
+        return known if name else None, is_free_talk(BROWSER, metadata)
     return await line_party(call_id)
 
 
@@ -1702,6 +1795,7 @@ async def build_tools_safely(
     time_limit: CallLimit | None = None,
     search_knowledge: Callable[[list[str]], Awaitable[str]] | None = None,
     can_speak: Callable[[], bool] | None = None,
+    switch_language: Callable[[str], Awaitable[LanguageAnswer]] | None = None,
 ) -> tuple[list, AgentApiClient | None]:
     """Build this call's agent tools, degrading to the tools every call
     keeps on any failure.
@@ -1725,6 +1819,7 @@ async def build_tools_safely(
             time_limit=time_limit,
             search_knowledge=search_knowledge,
             can_speak=can_speak,
+            switch_language=switch_language,
         )
     except Exception:
         logger.exception(
@@ -1742,6 +1837,7 @@ async def build_tools_safely(
                 hold=hold,
                 search_knowledge=search_knowledge,
                 can_speak=can_speak,
+                switch_language=switch_language,
             )
         except Exception:
             logger.exception("call_id=%s every-call tools fallback failed", call_id)
@@ -5124,6 +5220,12 @@ async def _run_call(
                     ),
                 ),
             )
+            language_switch = LanguageSwitch(
+                session,
+                call_voices,
+                recognizer=partial(call_recognizer, org_cfgs.get("stt")),
+                speaks=partial(org_tts_speaks, org_cfgs.get("tts")),
+            )
         except ProviderKeyError:
             raise
         except (
@@ -5254,8 +5356,8 @@ async def _run_call(
                 await say_fixed_line(
                     ctx,
                     call_id,
-                    spoken_lines(language).llm_failure,
-                    language,
+                    spoken_lines(call_voices.current).llm_failure,
+                    call_voices.current,
                     SESSION_CLOSED_LINE_SECONDS,
                 )
         except Exception:
@@ -5439,6 +5541,7 @@ async def _run_call(
                 and not agent._opening_pending
                 and (agent.phone_menu is None or not agent.phone_menu.active)
             ),
+            switch_language=language_switch,
         )
         search_tool = next((t for t in agent_tools if t.info.name == SEARCH_TOOL), None)
         agent_tools = [t for t in agent_tools if t.info.name != SEARCH_TOOL]
@@ -5456,20 +5559,16 @@ async def _run_call(
         # The STT then spells the known name right. Keyterm detection stays
         # off: a wrong detected term degrades recognition for the whole call.
         session.update_options(keyterms=[known.name])
+    if known is not None:
+        language_switch.keyterms = [known.name]
 
-    def instructions_for(also: Sequence[str]) -> str:
+    def instructions_for(also: Sequence[str], spoken: str | None = language) -> str:
         return build_instructions(
             metadata.get("system_prompt"),
             instructions_direction(metadata),
-            language=language,
+            language=spoken,
             # send_email reaches members and contacts that have an email.
-            other_party=(
-                other_party_section(
-                    known.name, can_email=known.has_email, tool_names=tool_names
-                )
-                if known is not None
-                else None
-            ),
+            other_party=other_party_text(metadata, known, tool_names),
             clock=_call_clock(metadata, inbound),
             tool_names=tool_names,
             also=also,
@@ -5505,6 +5604,13 @@ async def _run_call(
     )
     agent.hold = hold
     agent.call_voices = call_voices
+
+    async def name_language(code: str) -> None:
+        await agent.update_instructions(instructions_for((), code))
+
+    language_switch.agent = agent
+    language_switch.on_switched = name_language
+    language_switch.follows = bool(also)
     if also:
 
         async def name_again(left: Sequence[str]) -> None:
@@ -5686,8 +5792,10 @@ async def _run_call(
             if amd_models is not None:
                 await amd_models.aclose()
             await close_models(hold_classifier.owned)
-            # The voices made for the other languages the call followed.
+            # The voices and recognizers made for the other languages of the
+            # call.
             await call_voices.aclose()
+            await language_switch.aclose()
             if soft_end_task is not None and not soft_end_task.done():
                 soft_end_task.cancel()
                 await asyncio.gather(soft_end_task, return_exceptions=True)
@@ -5734,6 +5842,7 @@ async def _run_call(
                 ended_at=bridge_state.get("ended_at"),
                 talked=talked,
             )
+            await send_steps_after(agent_api, metadata, call_id, session)
         finally:
             # Also when a step above raised: the carrier still billed the legs.
             if not legs_recorded:

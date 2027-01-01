@@ -1,5 +1,8 @@
 """Calls that follow the caller into other languages.
 
+A language the person asks for is another matter: every call moves into it
+(``hailhq.voicebot.language_switch``).
+
 A call has one configured language, and speech recognition starts in it.
 Only with ``follow_caller_language`` on (the call's own value, else its
 agent's setting, else the workspace's; off by default) does the call follow
@@ -59,7 +62,7 @@ MULTI_MODELS = frozenset({"nova-3", "nova-3-general"})
 VOICE_READY_SECONDS = 2.0
 
 
-def _leaves(model: Any, attribute: str) -> list[Any]:
+def provider_leaves(model: Any, attribute: str) -> list[Any]:
     """The providers behind a FallbackAdapter (``attribute`` holds them in
     livekit-agents 1.8) and Hail's spell-tag wrapper."""
     out: list[Any] = []
@@ -76,7 +79,7 @@ def stt_follows_language(stt: agents_stt.STT | None) -> bool:
     models hear one language per stream."""
     if stt is None:
         return False
-    leaves = _leaves(stt, "_stt_instances")
+    leaves = provider_leaves(stt, "_stt_instances")
     return bool(leaves) and all(
         isinstance(s, deepgram_plugin.STT) and s._opts.model in MULTI_MODELS
         for s in leaves
@@ -90,7 +93,7 @@ def stt_hear_many(stt: agents_stt.STT) -> None:
     in ``multi``, and leaves them as words in the others, so an order
     number or a product code comes through as written.
     https://developers.deepgram.com/docs/numerals"""
-    for s in _leaves(stt, "_stt_instances"):
+    for s in provider_leaves(stt, "_stt_instances"):
         if str(s._opts.language) != MULTI:
             s.update_options(language=MULTI, numerals=True)
 
@@ -142,6 +145,9 @@ class CallVoices:
         # The language the opening's text opens in, the greeting's
         # (None: the configured one). Only the opening uses it.
         self.opening: str | None = None
+        # Languages the person asked for (``asked_for``): their voice may be
+        # made although the call does not speak them yet.
+        self._asked: set[str] = set()
         # Set once the opening's language is chosen (``OpeningLanguage``).
         self.opening_fixed = False
         # Languages whose voice could not be made or set: never allowed
@@ -219,7 +225,7 @@ class CallVoices:
             self._closed
             or code in self._voices
             or code in self._making
-            or code not in self.allowed
+            or (code not in self.allowed and code not in self._asked)
         ):
             return
         try:
@@ -286,6 +292,25 @@ class CallVoices:
         if code != self.current:
             await self.ready(code)
         return self.use(agent, code)
+
+    async def asked_for(
+        self, code: str, timeout: float = VOICE_READY_SECONDS
+    ) -> agents_tts.TTS | None:
+        """The voice for a language the person asked for, also one the call
+        did not speak so far. It changes nothing yet: ``move`` does."""
+        self._asked.add(code)
+        return await self.ready(code, timeout)
+
+    def move(self, agent: Any, code: str, *, only: bool) -> bool:
+        """Speak ``code``, asked for on the call, from now on. Its voice is
+        made (``asked_for``). ``only``: the call hears nothing else from now
+        on, so no reply gets another voice. False keeps everything as it
+        was."""
+        if not self.use(agent, code):
+            return False
+        if only:
+            self.allowed = (code,)
+        return True
 
     def for_language(self, code: str) -> agents_tts.TTS | None:
         """The voice made for ``code``; None when none is made yet or none

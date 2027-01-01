@@ -11,6 +11,7 @@ from hailhq.voicebot.short_speech import (
     SpeechLength,
     drop_short_speech,
 )
+from livekit.agents import APIConnectionError
 from livekit.agents.stt import SpeechEventType
 
 
@@ -647,3 +648,55 @@ def test_text_that_arrives_once_the_reply_plays_is_checked_too():
     speech.on_agent_state("speaking", "listening", 3.0)
     passed(speech)
     assert speech.take_words_after_reply() is True
+
+
+async def test_words_that_wait_outlive_a_change_of_recognizer():
+    """Words said while the call moves to another recognizer
+    (``language_switch``) reach the session through the new one."""
+    speech, kept, verdict = SpeechLength(), [], ["wait"]
+
+    def filtered(events):
+        return drop_short_speech(
+            events,
+            lambda: verdict[0],
+            when_free=speech.when_free,
+            on_waiting=speech.set_words_waiting,
+            waiting=kept,
+        )
+
+    async def old():
+        yield final("In French please")
+
+    async def new():
+        await asyncio.sleep(0.05)
+        yield final("Bonjour")
+
+    assert [e async for e in filtered(old())] == []
+    assert speech.words_waiting == 1
+    verdict[0] = "pass"
+    texts = [e.text async for e in filtered(new())]
+    assert texts == ["In French please", "Bonjour"] and kept == []
+    assert speech.words_waiting == 0
+
+
+@pytest.mark.parametrize(
+    "error, kept", [(APIConnectionError("gone"), 1), (ValueError("broken"), 0)]
+)
+async def test_words_wait_on_only_when_another_recognizer_follows(error, kept):
+    """LiveKit opens a new stream after a connection error, never after any
+    other: words left waiting then would keep end_call from hanging up."""
+    speech, words = SpeechLength(), []
+
+    async def broken():
+        yield final("In French please")
+        raise error
+
+    with pytest.raises(type(error)):
+        async for _ in drop_short_speech(
+            broken(),
+            lambda: "wait",
+            on_waiting=speech.set_words_waiting,
+            waiting=words,
+        ):
+            pass
+    assert speech.words_waiting == len(words) == kept

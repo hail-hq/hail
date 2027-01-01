@@ -35,7 +35,8 @@ all again with `hail agents update <id> --all-tools`. Some tools stay on
 every call, whatever the list says: `end_call` (hang up), `extend_call`
 (add time to the call), `send_dtmf` (keypad presses),
 `wait_for_other_party` (stay quiet while the other person checks
-something), plus `opt_out_of_calls` on calls Hail places (save that the
+something), `switch_language` (speak another language when
+[asked for it](languages.md#when-the-person-asks-for-another-language)), plus `opt_out_of_calls` on calls Hail places (save that the
 person does not want calls again; see [do-not-call requests](call-controls.md#do-not-call-requests)). `search_knowledge` (search your documents again) is on
 whenever the agent answers from the knowledge base. Hail's settings guide is added when a workspace member is on
 the line (their profile phone number matches); other callers get a short
@@ -252,7 +253,9 @@ To ring your phone on calls to a number, with or without your AI agent first, us
 Your agent speaks each call in its `voice_config.language`. Turn on
 `follow_caller_language` for an agent whose callers switch languages: when
 the caller speaks a whole turn in another language the call can hear and
-speak, your agent answers in that language, spoken by a voice for it.
+speak, your agent answers in that language, spoken by a voice for it. A
+caller who asks for another language gets it
+[without this setting](languages.md#when-the-person-asks-for-another-language).
 
 ```bash
 hail agents update <agent_id> --follow-caller-language

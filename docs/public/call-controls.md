@@ -43,7 +43,8 @@ Every field on `POST /v1/calls` applies to that call only.
   `send_sms` or `transfer_call`. Omitted, the agent's list applies, or every
   tool your workspace supports. A tool left out of the list is off for the
   call. `[]` keeps only the tools every call has: `end_call`,
-  `extend_call`, `send_dtmf` and `wait_for_other_party`, plus
+  `extend_call`, `send_dtmf`, `switch_language` and
+  `wait_for_other_party`, plus
   `opt_out_of_calls` on calls Hail places. These stay on whatever the list
   says. Hail's settings guide is added when a workspace
   member is on the line, and `search_knowledge` when the agent answers from

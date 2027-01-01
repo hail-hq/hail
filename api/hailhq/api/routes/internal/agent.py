@@ -85,6 +85,7 @@ from hailhq.core.db import get_session, key_lock
 from hailhq.core.directory import (
     entry_email,
     find_by_phone,
+    member_name,
     resolve_contact_emails,
     resolve_member_emails,
     resolve_member_phones,
@@ -173,6 +174,15 @@ from hailhq.core.schemas import (
     is_free_talk,
 )
 from hailhq.core.secret_cipher import SecretKeyMissing
+from hailhq.core.setup_steps import (
+    SETUP_STEPS_META,
+    Way,
+    email_body,
+    email_subject,
+    steps_left,
+    text_body,
+    ways_used,
+)
 from hailhq.core.sms_reach import destination_label, number_can_text
 from hailhq.core.sms_registration_gate import us_registration_block
 from hailhq.core.sms_trial import (
@@ -2459,6 +2469,120 @@ async def agent_send_email(
         sent_spoken=sent_spoken,
         billable=not await _sends_free(db, call),
     )
+
+
+class AgentSetupStepsRequest(AgentSendBase):
+    way: Way
+    # Hail's own email after a conversation that sent none.
+    after_call: bool = False
+
+
+# How long after the end Hail's own email may still be asked for.
+_SETUP_STEPS_GRACE = timedelta(minutes=10)
+_SPOKEN_STEPS_SENT = {
+    "text": "The setup steps were sent by text to their confirmed phone.",
+    "email": "The setup steps were sent by email to the address they signed up with.",
+}
+_SPOKEN_STEPS_IN = {
+    "text": "Nothing was sent now: they already have these steps in a text from Hail.",
+    "email": "Nothing was sent now: they already have these steps in an email from Hail.",
+}
+_SPOKEN_STEPS_NOT_SENT = {
+    "text": "The text was not sent. Offer the steps by email if you can send them so.",
+    "email": "The email was not sent. Offer the steps by text if you can send them so.",
+}
+
+
+@router.post("/setup-steps", response_model=AgentSendResponse)
+async def agent_setup_steps(
+    body: AgentSetupStepsRequest,
+    db: Annotated[AsyncSession, Depends(get_session)],
+    email_provider: Annotated[EmailProvider, Depends(get_email_provider)],
+) -> AgentSendResponse:
+    """Send what is left to set up (``hailhq.core.setup_steps``) to the person
+    on a free conversation from the browser, at their own confirmed phone or
+    address. Once per way and workspace. Same gates, budgets and senders as
+    the agent's other messages of that conversation."""
+    way = body.way
+    call = await _load_call_for_update(db, body.call_id)
+    await _tag_call(db, call)
+    if call is None:
+        return AgentSendResponse(ok=False, spoken=_SPOKEN_CALL_UNAVAILABLE)
+    org = call.organization_id
+    not_sent = AgentSendResponse(ok=False, spoken=_SPOKEN_STEPS_NOT_SENT[way])
+    prior = await _prior_send(
+        db, Sms if way == "text" else Email, org, body.tool_invocation_id
+    )
+    if prior is not None:
+        failed = prior.status in ("failed", "undelivered", "bounced")
+        return (
+            not_sent
+            if failed
+            else AgentSendResponse(ok=True, spoken=_SPOKEN_STEPS_SENT[way])
+        )
+    now = datetime.now(timezone.utc)
+    over = call.status != "in_progress"
+    if over and not (
+        body.after_call
+        and call.answered_at is not None
+        and call.ended_at is not None
+        and call.ended_at > now - _SETUP_STEPS_GRACE
+    ):
+        return AgentSendResponse(ok=False, spoken=_SPOKEN_CALL_UNAVAILABLE)
+    if not await _sends_free(db, call):
+        # Paid, also during the conversation: these steps are done.
+        return AgentSendResponse(ok=False, spoken=_SPOKEN_CALL_UNAVAILABLE)
+    await key_lock(db, f"setup-steps:{org}")
+    used = await ways_used(db, org)
+    arrived = await ways_used(db, org, failed=False)
+    if way in used or (body.after_call and (arrived or way != "email")):
+        if way not in arrived:
+            return not_sent
+        return AgentSendResponse(ok=False, spoken=_SPOKEN_STEPS_IN[way])
+    to = _browser_contacts(call).get("sms" if way == "text" else "email")
+    if not to:
+        return not_sent
+    agent = await db.get(Agent, call.agent_id) if call.agent_id else None
+    steps = await steps_left(db, org, agent)
+    meta: dict[str, Any] = {**_meta(body), SETUP_STEPS_META: True}
+    if way == "text":
+        # No plan and no credits: only a trial text, to the trial phone.
+        if not await _trial_may_send(db, org, to):
+            return not_sent
+        text = text_body(steps)
+        sent = await _send_sms_to(
+            db,
+            org,
+            recipient=to,
+            body=text,
+            meta=meta,
+            agent_id=call.agent_id,
+            dialed=None,
+            consent_source="voice_call",
+            route_source="setup steps",
+            route_ref={"call_id": str(call.id)},
+            sent=_SPOKEN_STEPS_SENT[way],
+            # Hail's own fixed words, so no check of what an agent wrote.
+            screened=_ScreenedText(text, to, GateResult(allowed=True)),
+            unfunded=True,
+        )
+    else:
+        if await _shared_denial(db, call, "email") is not None:
+            return not_sent
+        sent = await _send_email_to(
+            db,
+            email_provider,
+            org,
+            recipient=to,
+            subject=email_subject(steps),
+            body_text=email_body(steps, await member_name(db, org, to)),
+            meta=meta,
+            agent_id=None,
+            consent_source="account_setup" if body.after_call else "voice_call",
+            sent_spoken=_SPOKEN_STEPS_SENT[way],
+            billable=False,
+        )
+    return sent if sent.ok else not_sent
 
 
 _SPOKEN_HANDOVER_UNAVAILABLE = "I can't connect you to that person right now."
