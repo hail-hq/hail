@@ -41,6 +41,8 @@ SETUP_STEPS_META = "setup_steps"
 SETUP_WAYS_META = "setup_steps"
 # Where setup goes on, signed in, from the step the person left.
 SETUP_URL = "https://hail.so/welcome"
+# Carrier segments the steps take as a trial text, however many are left.
+TEXT_SEGMENTS = 2
 
 
 async def steps_left(db: AsyncSession, org_id: UUID, agent: Agent | None) -> list[str]:
@@ -132,6 +134,7 @@ __all__ = [
     "SETUP_STEPS_META",
     "SETUP_URL",
     "SETUP_WAYS_META",
+    "TEXT_SEGMENTS",
     "WAYS",
     "Way",
     "email_body",

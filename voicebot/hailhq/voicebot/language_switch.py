@@ -44,7 +44,8 @@ SWITCH_SECONDS = 4.0
 # The longest the change waits for the person to finish what they are saying:
 # words still being recognized stay with the old recognizer.
 QUIET_SECONDS = 2.0
-# Then how long the old recognizer gets to send their last words.
+# How long after they last spoke the old recognizer gets to send their last
+# words, also when they fell silent while the new parts were made.
 LAST_WORDS_SECONDS = 0.5
 _RATE = 16000
 
@@ -114,6 +115,8 @@ class LanguageSwitch:
         self._recognizers: dict[str, Recognizer] = {}
         self._made: list[agents_stt.STT] = []
         self._one_at_a_time = asyncio.Lock()
+        # When the person was last heard speaking during a change (loop time).
+        self._spoke_at = float("-inf")
 
     async def __call__(self, code: str) -> LanguageAnswer:
         async with self._one_at_a_time:
@@ -144,9 +147,13 @@ class LanguageSwitch:
             # The workspace's own provider does not hear it, with no fallback.
             logger.info("no recognizer for language %s: %s", code, exc)
             return "unsupported"
-        voice, heard = await asyncio.gather(
-            voices.asked_for(code, SWITCH_SECONDS), opens(new.stt)
-        )
+        listening = asyncio.create_task(self._note_speech())
+        try:
+            voice, heard = await asyncio.gather(
+                voices.asked_for(code, SWITCH_SECONDS), opens(new.stt)
+            )
+        finally:
+            listening.cancel()
         if voice is None or not heard:
             if fresh:
                 await self._forget(code)
@@ -198,15 +205,28 @@ class LanguageSwitch:
         if self.keyterms and stt_takes_keyterms(recognizer.stt):
             self._session.update_options(keyterms=self.keyterms)
 
+    def _speaking(self) -> bool:
+        speaking = self._session.user_state == "speaking"
+        if speaking:
+            self._spoke_at = asyncio.get_running_loop().time()
+        return speaking
+
+    async def _note_speech(self) -> None:
+        """Keep ``_spoke_at`` while the new voice and recognizer are made."""
+        while True:
+            self._speaking()
+            await asyncio.sleep(0.05)
+
     async def _until_quiet(self) -> None:
         loop = asyncio.get_running_loop()
         end = loop.time() + QUIET_SECONDS
-        spoke = False
-        while self._session.user_state == "speaking" and loop.time() < end:
-            spoke = True
+        while True:
+            if self._speaking():
+                if loop.time() >= end:
+                    return
+            elif loop.time() - self._spoke_at >= LAST_WORDS_SECONDS:
+                return
             await asyncio.sleep(0.05)
-        if spoke and self._session.user_state != "speaking":
-            await asyncio.sleep(LAST_WORDS_SECONDS)
 
     async def aclose(self) -> None:
         """Close the recognizers made here."""

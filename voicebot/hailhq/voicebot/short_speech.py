@@ -47,6 +47,7 @@ from enum import StrEnum
 from typing import Any, Literal
 
 from hailhq.voicebot.classify import classify_speech
+from livekit.agents import APIError
 from livekit.agents.llm import LLM
 from livekit.agents.stt import SpeechEventType
 
@@ -597,7 +598,16 @@ async def drop_short_speech(
         while True:
             event = await queue.get()
             if event is _END:
-                reader.result()  # the source's own error, if any
+                try:
+                    reader.result()  # the source's own error, if any
+                except APIError:
+                    raise  # LiveKit starts another filter: it has the words
+                except Exception:
+                    # No filter follows: words that wait would keep the
+                    # call open for good.
+                    waiting.clear()
+                    report()
+                    raise
                 return
             if event is _FREE:
                 if waiting and verdict() != "wait":

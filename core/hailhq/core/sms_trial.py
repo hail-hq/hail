@@ -968,14 +968,16 @@ async def trial_texts_sendable(
     return left if today is None else min(left, today)
 
 
-async def trial_hint_applies(db: AsyncSession, organization_id: UUID, to: str) -> bool:
+async def trial_hint_applies(
+    db: AsyncSession, organization_id: UUID, to: str, *, segments: int = 1
+) -> bool:
     """True when the trial can still send to ``to`` for this workspace: Hail
-    has a sender for that country and trial texts are left. Refusals add
-    ``TRIAL_HINT`` only then."""
+    has a sender for that country and trial texts are left, enough for one
+    text of ``segments``. Refusals add ``TRIAL_HINT`` only then."""
     sender = await trial_sender_for(db, to)
     if sender is None:
         return False
-    return await trial_texts_sendable(db, organization_id, to, sender) > 0
+    return await trial_texts_sendable(db, organization_id, to, sender) >= segments
 
 
 async def trial_wait_applies(db: AsyncSession, organization_id: UUID, to: str) -> bool:

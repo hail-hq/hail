@@ -264,6 +264,17 @@ async def test_email_is_not_offered_once_the_free_ones_are_used(
     assert "setup_steps" not in _dispatched(livekit_mock)
 
 
+@pytest.mark.parametrize("left, ways", [(1, ["email"]), (2, ["text", "email"])])
+async def test_a_text_is_offered_only_when_the_steps_fit_what_is_left(
+    client, async_session, livekit_mock, monkeypatch, left, ways
+):
+    monkeypatch.setattr("hailhq.core.sms_trial.SMS_TRIAL_LIMIT", left)
+    body = await seed(async_session)
+    await _trial_phone(async_session, uuid.UUID(body["organization_id"]))
+    assert (await post(client, START, body)).status_code == 200
+    assert _dispatched(livekit_mock)["setup_steps"] == ways
+
+
 async def test_an_address_not_confirmed_still_tells_the_name(
     client, async_session, livekit_mock
 ):
@@ -344,4 +355,4 @@ async def test_every_workspace_gets_3_to_6_steps(
     assert ("Pick a phone number for your agent" in steps) is not number
     assert ("Call your number" in steps[-1]) is voice
     text = f"{TRIAL_PREFIX}{setup_steps.text_body(steps)}{TRIAL_FOOTER}"
-    assert text_segments(text) <= 2
+    assert text_segments(text) <= setup_steps.TEXT_SEGMENTS

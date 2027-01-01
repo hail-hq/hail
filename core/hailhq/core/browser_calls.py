@@ -66,7 +66,7 @@ from hailhq.core.schemas import (
     SIGNED_IN_META,
     TERMINAL_CALL_STATUSES,
 )
-from hailhq.core.setup_steps import SETUP_WAYS_META, Way, ways_used
+from hailhq.core.setup_steps import SETUP_WAYS_META, TEXT_SEGMENTS, Way, ways_used
 from hailhq.core.sms_trial import is_verified_trial_phone, trial_hint_applies
 from hailhq.core.webhook_fanout import call_event_data, fanout_call_event
 from sqlalchemy import func, select, update
@@ -188,7 +188,7 @@ async def _setup_ways(
     if (
         phone
         and await is_verified_trial_phone(db, org_id, phone)
-        and await trial_hint_applies(db, org_id, phone)
+        and await trial_hint_applies(db, org_id, phone, segments=TEXT_SEGMENTS)
     ):
         reach.append("text")
     if contacts.get("email") and await free_emails_sent(db, org_id) < FREE_EMAIL_LIMIT:

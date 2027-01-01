@@ -213,6 +213,27 @@ async def test_it_waits_while_the_person_speaks(monkeypatch):
     assert await call.switch("fr") == "switched"
 
 
+async def test_last_words_said_while_the_parts_are_made_are_kept(monkeypatch):
+    """They fell silent just before the wait, then spoke again in it."""
+    call = _Call()
+    call.session.user_state = "speaking"
+
+    async def opens(_stt: Any) -> bool:
+        await asyncio.sleep(0.2)
+        call.session.user_state = "listening"
+        return True
+
+    monkeypatch.setattr(mod, "opens", opens)
+    task = asyncio.create_task(call.switch("pl"))
+    await asyncio.sleep(0.4)
+    assert call.stt.code == "en"
+    call.session.user_state = "speaking"
+    await asyncio.sleep(0.5)
+    assert call.stt.code == "en"
+    call.session.user_state = "listening"
+    assert await task == "switched"
+
+
 async def test_one_working_recognizer_of_two_is_enough(monkeypatch):
     pair = object.__new__(agents_stt.FallbackAdapter)
     pair._stt_instances = [_Stt("fr", fails=True), _Stt("fr")]
