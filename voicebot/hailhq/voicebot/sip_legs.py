@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+from datetime import datetime, timezone
 from typing import Any
 from uuid import UUID
 
@@ -133,10 +134,15 @@ def _leg_identities(ctx: Any, call_id: UUID) -> list[str]:
 def start_room_teardown(
     ctx: Any, bridge_state: dict[str, Any], call_id: UUID
 ) -> asyncio.Task[bool]:
-    """Publish the task before yielding or requesting job shutdown."""
+    """Publish the task before yielding or requesting job shutdown. Every
+    hang-up comes through here, so this is also when the call ended
+    (``ended_at``): the job can run on for 15 seconds or more while its
+    set-up finishes, and nobody pays for those."""
     task = bridge_state.get("room_delete_task")
     if task is None:
         bridge_state["ending"] = True
+        # A retry at shutdown keeps the time of the first hang-up.
+        bridge_state.setdefault("ended_at", datetime.now(timezone.utc))
         task = asyncio.create_task(
             drop_room(ctx, call_id, bridge_state.get("teardown_deadline"))
         )

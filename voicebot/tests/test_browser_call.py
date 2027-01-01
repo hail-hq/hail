@@ -565,6 +565,25 @@ async def test_a_stop_after_the_answer_leaves_a_billed_call(async_session, run):
     assert len(await _usage(async_session)) == 1
 
 
+async def test_the_call_ends_when_the_person_leaves_not_when_the_job_does(
+    async_session, run
+):
+    """LiveKit runs the shutdown only after the entrypoint returned, up to 15
+    seconds after the hang-up: that wait is not part of the call."""
+    call = await _call(async_session)
+    ctx, _ = run(call)
+    person = ctx.room.join(browser_identity(call.id))
+    await agent_mod.entrypoint(ctx)
+    ctx.room.leave(person, rtc.DisconnectReason.CLIENT_INITIATED)
+    left = datetime.now(timezone.utc)
+    await asyncio.sleep(0.5)
+    await _finish(ctx)
+    await async_session.refresh(call)
+    assert call.answered_at <= call.ended_at <= left
+    (usage,) = await _usage(async_session)
+    assert usage.units <= (left - call.answered_at).total_seconds() * 1000
+
+
 @pytest.mark.parametrize(
     "reason",
     [
