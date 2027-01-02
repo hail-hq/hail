@@ -5063,7 +5063,12 @@ async def _run_call(
         await stop_menu_prompts(session, call_id)
 
     async def say_notice(text: str) -> None:
-        await session.say(text, allow_interruptions=False)
+        handle = await session.say(text, allow_interruptions=False)
+        # Waiting for a line that was cut (the other side hung up, the
+        # session closed) does not raise: a notice that did not play in full
+        # is not on the recording (voicemail.py then counts no message).
+        if getattr(handle, "interrupted", False):
+            raise RuntimeError("the voicemail notice was cut")
 
     async def speak_voicemail_message(instructions: str) -> None:
         # A turn with no tools: the model cannot end the call before the
@@ -5129,6 +5134,23 @@ async def _run_call(
             check_turn=voicemail_turn_check,
         )
     )
+
+    async def press_menu_key(digit: str) -> None:
+        # The phone menu's own keypad tool (amd.menu_keypad_tool) is not one
+        # of the call's tools, so tools._voicemail_took_over never sees it.
+        # Once the box is reported, in this reply or before it, the key for
+        # leaving a message is reached_voicemail's to press: a second press
+        # would land in the mailbox's own menu.
+        reply = _SpeechHandleContextVar.get(None)
+        if voicemail is not None and (
+            voicemail.decided or (reply is not None and reply in voicemail.reported_in)
+        ):
+            logger.info(
+                "call_id=%s menu key ignored: the call reached voicemail", call_id
+            )
+            return
+        await send_key(digit)
+
     try:
         agent_tools, agent_api = await build_tools_safely(
             metadata,
@@ -5650,7 +5672,7 @@ async def _run_call(
                 models=models,
                 on_ready=signal_ready,
                 room=ctx.room,
-                send_key=send_key,
+                send_key=press_menu_key,
             )
         except BaseException:
             await opening.aclose()

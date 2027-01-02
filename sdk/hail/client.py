@@ -1371,11 +1371,14 @@ class _AgentsResource:
             "voice_enabled": voice_enabled,
             "sms_enabled": sms_enabled,
             "email_enabled": email_enabled,
-            "leave_voicemail": leave_voicemail,
             "status": status,
         }
         if knowledge is not None:
             body["knowledge"] = knowledge
+        if not leave_voicemail:
+            # Sent only when off, as for follow_caller_language: an API
+            # that does not know the field yet refuses a body that holds it.
+            body["leave_voicemail"] = False
         if not follow_caller_language:
             body["follow_caller_language"] = False
         if first_message is not None:
