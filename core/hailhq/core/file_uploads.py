@@ -60,6 +60,7 @@ from zipfile import ZIP_DEFLATED, ZIP_STORED, BadZipFile, ZipFile, ZipInfo
 
 from hailhq.core.config import settings
 from hailhq.core.email_attachment_limits import MAX_EMAIL_ATTACHMENT_BYTES
+from hailhq.core.knowledge.text import KNOWLEDGE_FILE_EXTENSIONS
 from hailhq.core.s3_mail import S3MailClient
 from hailhq.core.sms_evidence import MAX_EVIDENCE_BYTES, SMS_EVIDENCE_PREFIX
 from sqlalchemy import delete, func, select
@@ -605,6 +606,7 @@ __all__ = [
     "EVIDENCE_PURPOSE",
     "KEPT_PURPOSE",
     "KNOWLEDGE_DOCUMENTS_PREFIX",
+    "KNOWLEDGE_FILE_EXTENSIONS",
     "KNOWLEDGE_FILE_TYPES",
     "KNOWLEDGE_LINK_MAX_BYTES",
     "KNOWLEDGE_MAX_FILE_BYTES",

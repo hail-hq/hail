@@ -154,6 +154,7 @@ from hailhq.core.knowledge.embed import (
 from hailhq.core.knowledge.rows import text_bytes
 from hailhq.core.knowledge.search import vector_literal
 from hailhq.core.knowledge.tag_parts import TooManyValues
+from hailhq.core.knowledge.text import name_terms
 from hailhq.core.models import (
     FileUpload,
     KnowledgeDocument,
@@ -164,8 +165,11 @@ from hailhq.core.models import (
 from hailhq.core.retention import closed_org_ids
 from hailhq.core.s3_mail import S3MailClient
 from sqlalchemy import (
+    ARRAY,
     Select,
+    Text,
     case,
+    cast,
     delete,
     func,
     literal,
@@ -326,6 +330,8 @@ class KnowledgeIngestWorker:
         # Automatic tag tasks of files made ready, ``TAG_TASKS`` at once.
         self._tag_tasks: set[asyncio.Task] = set()
         self._tag_slots = asyncio.Semaphore(TAG_TASKS)
+        # Set once ``_fill_name_terms`` has run since this worker started.
+        self._names_filled = False
 
     def _get_s3(self) -> S3MailClient:
         if self._s3 is None:
@@ -373,6 +379,7 @@ class KnowledgeIngestWorker:
             await asyncio.to_thread(sweep_folders)
         except Exception as exc:  # Only a cleanup: the rest does not wait for it.
             logger.warning("knowledge: old folders not deleted (%s)", exc)
+        await self._fill_name_terms()
         await self._forget_closed_orgs()
         await self._forget_ended_plans()
         await self._expire_held()
@@ -547,6 +554,47 @@ class KnowledgeIngestWorker:
             wait,
             self._embed_batch,
         )
+
+    async def _fill_name_terms(self) -> None:
+        """Documents without their name's search words get them, once per
+        worker start: every document stored before the column was added,
+        and any the earlier version's worker made ready during a deploy. A
+        document's name never changes, so one pass after the new worker
+        starts is enough."""
+        if self._names_filled:
+            return
+        async with self._session_factory() as db:
+            rows = (
+                await db.execute(
+                    select(KnowledgeDocument.id, KnowledgeDocument.name).where(
+                        KnowledgeDocument.name_terms.is_(None)
+                    )
+                )
+            ).all()
+            for row in rows:
+                # One document's failure never stops the others or the tick.
+                try:
+                    async with db.begin_nested():
+                        await db.execute(
+                            update(KnowledgeDocument)
+                            .where(
+                                KnowledgeDocument.id == row.id,
+                                KnowledgeDocument.name_terms.is_(None),
+                            )
+                            .values(
+                                name_terms=func.array_to_tsvector(
+                                    cast(name_terms(row.name) or ["_"], ARRAY(Text))
+                                )
+                            )
+                        )
+                except Exception as exc:
+                    log_failure(
+                        logger, f"knowledge: name words of document {row.id}", exc
+                    )
+            await db.commit()
+        if rows:
+            logger.info("knowledge: name words set for %d documents", len(rows))
+        self._names_filled = True
 
     async def _forget_closed_orgs(self) -> None:
         # Uploads too: a closed workspace may hold files never made into a
@@ -1135,6 +1183,11 @@ class KnowledgeIngestWorker:
             while rows := await asyncio.to_thread(next, batches, None):
                 await db.execute(_INSERT_PIECES, rows)
             doc.status = "ready"
+            # The file name's words, searched once per document
+            # (``name_terms``).
+            doc.name_terms = func.array_to_tsvector(
+                cast(name_terms(doc.name) or ["_"], ARRAY(Text))
+            )
             doc.piece_count = cut.count
             doc.error = None
             doc.claimed_at = None

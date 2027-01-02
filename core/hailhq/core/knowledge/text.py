@@ -41,6 +41,7 @@ from dataclasses import dataclass
 import regex
 
 __all__ = [
+    "KNOWLEDGE_FILE_EXTENSIONS",
     "MAX_PIECE_TOKENS",
     "OVERLAP_TOKENS",
     "PIECE_ROW_BYTES",
@@ -185,6 +186,39 @@ def terms(text: str) -> list[str]:
                 out.append(word)
     out.extend(_id_terms(text))
     return out
+
+
+# The file name extensions of each knowledge type, without the dot: a
+# name's search words leave these out (``name_terms``). Kept here, not in
+# ``file_uploads``: ``cut`` imports this module in a credential-free child
+# process, which must not load the settings, boto3 or SQLAlchemy.
+KNOWLEDGE_FILE_EXTENSIONS: dict[str, tuple[str, ...]] = {
+    "application/pdf": ("pdf",),
+    "application/vnd.openxmlformats-officedocument.wordprocessingml.document": (
+        "docx",
+    ),
+    "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet": ("xlsx",),
+    "text/plain": ("txt",),
+    "text/markdown": ("md", "markdown"),
+    "text/csv": ("csv",),
+}
+_EXTENSIONS = frozenset(e for ext in KNOWLEDGE_FILE_EXTENSIONS.values() for e in ext)
+
+
+def name_terms(document_name: str) -> list[str]:
+    """The distinct search words of a file's name, without its extension.
+    A file name often says what every piece of the file is about (a model,
+    a series, "warranty") when a piece's own text does not: a warranty's
+    second page never names its series again. Searches count them once per
+    document (``MemoryIndex``, ``search_pieces``), not in every piece: a
+    10,000-row list would otherwise make its name's words common. Only the
+    extension of a file type the knowledge base reads is dropped
+    (``KNOWLEDGE_FILE_EXTENSIONS``), the same on every host: a typed name
+    ("Inverter QRV-X 1.5kW", "Inverter QRV.C") keeps every word."""
+    stem, dot, extension = document_name.rpartition(".")
+    is_extension = bool(dot and stem) and extension.casefold() in _EXTENSIONS
+    name = stem if is_extension else document_name
+    return list(dict.fromkeys(terms(name)))
 
 
 def query_terms(text: str) -> list[str]:
