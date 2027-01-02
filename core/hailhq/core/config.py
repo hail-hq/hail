@@ -216,6 +216,12 @@ class Settings(BaseSettings):
     # attachments there, and the API reads both back. Set in .env /
     # .env.example.
     hail_mail_name_prefix: str = ""
+    # Optional CloudFront in front of knowledge files (hailhq.core.files_cdn).
+    # All three set: the API signs CloudFront links. Else presigned S3 links.
+    # The private key is an RSA 2048 PEM file in base64, on one line.
+    hail_files_cdn_domain: str = ""
+    hail_files_cdn_key_pair_id: str = ""
+    hail_files_cdn_private_key: str = ""
     hail_inbound_hmac_secret: str = ""
     # Forwarding controls, see docs spec §6.2.
     hail_forward_max_hops: int = 3

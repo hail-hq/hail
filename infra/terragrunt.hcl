@@ -18,6 +18,10 @@ locals {
   ses_tracking_domain   = run_cmd("--terragrunt-quiet", "bash", "-c", "source ${local.env_file} && echo -n \"$HAIL_SES_TRACKING_DOMAIN\"")
   ses_tracking_enabled  = run_cmd("--terragrunt-quiet", "bash", "-c", "source ${local.env_file} && echo -n \"$HAIL_SES_TRACKING_ENABLED\"")
   asset_origins         = run_cmd("--terragrunt-quiet", "bash", "-c", "source ${local.env_file} && echo -n \"$HAIL_ASSET_ALLOWED_ORIGINS\"")
+
+  # Only the public half goes to Terraform. Empty without the key; a key that
+  # openssl does not read stops the run.
+  files_cdn_public_key = run_cmd("--terragrunt-quiet", "bash", "-c", "set -eo pipefail; source ${local.env_file}; if [ -n \"$HAIL_FILES_CDN_PRIVATE_KEY\" ]; then echo \"$HAIL_FILES_CDN_PRIVATE_KEY\" | openssl base64 -d -A | openssl pkey -pubout; fi")
 }
 
 terraform {
@@ -51,5 +55,6 @@ inputs = {
   asset_allowed_origins       = local.asset_origins == "" ? ["https://hail.so"] : [for o in split(",", local.asset_origins) : trimspace(o)]
   aws_profile                 = local.aws_profile
   iam_user_name               = local.iam_user_name
+  files_cdn_public_key        = local.files_cdn_public_key
   lambda_source_dir           = "${get_repo_root()}/infra/ses-ingest-lambda"
 }

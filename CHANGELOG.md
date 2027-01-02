@@ -4,6 +4,10 @@ All notable changes to Hail are documented here. The format is based on [Keep a 
 
 ## [Unreleased]
 
+### Added
+
+- Self-hosting: knowledge files can be served from CloudFront, so they open faster far from the storage region (`HAIL_FILES_CDN_*`).
+
 ## [0.82.0] (2027-01-02)
 
 The phone number you pick stays yours for a few minutes while you decide.

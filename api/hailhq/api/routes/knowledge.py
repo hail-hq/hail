@@ -49,6 +49,7 @@ from hailhq.core.file_uploads import (
     KNOWLEDGE_FILE_TYPES,
     delete_upload_objects,
 )
+from hailhq.core.files_cdn import sign_file_url
 from hailhq.core.isolated_process import LARGE_FILE_BYTES, large_file_slot
 from hailhq.core.knowledge.access import (
     STORAGE_FULL,
@@ -163,6 +164,8 @@ _MAX_LIMIT = 100
 # Rows per INSERT: far under Postgres' 32,767 query parameters at a few
 # columns per row.
 _INSERT_ROWS = 1000
+# How long a link to an original file works.
+_FILE_URL_TTL_SECONDS = 300
 
 
 async def knowledge_on(db: AsyncSession, org: UUID) -> OrganizationKnowledge:
@@ -558,23 +561,35 @@ async def get_knowledge_document_file(
     basename = "".join(c for c in basename if c.isprintable()).strip()
     filename = basename if basename not in {"", ".", ".."} else "document"
     disposition = "inline" if content_type == "application/pdf" else "attachment"
+    disposition = f"{disposition}; filename*=UTF-8''{quote(filename, safe='')}"
     url = None
     try:
-        s3 = await run_in_threadpool(get_s3_mail_optional)
-        if s3 is not None:
-            url = await s3.presign_get(
-                key,
-                ttl_seconds=300,
-                response_content_type=content_type,
-                response_content_disposition=(
-                    f"{disposition}; filename*=UTF-8''{quote(filename, safe='')}"
-                ),
-                response_cache_control="no-store",
-            )
+        url = sign_file_url(
+            key,
+            ttl_seconds=_FILE_URL_TTL_SECONDS,
+            response_content_type=content_type,
+            response_content_disposition=disposition,
+        )
     except Exception as exc:
         logger.warning(
-            "knowledge: could not sign original file (%s)", type(exc).__name__
+            "knowledge: could not sign a CloudFront link, using S3 (%s)",
+            type(exc).__name__,
         )
+    if url is None:
+        try:
+            s3 = await run_in_threadpool(get_s3_mail_optional)
+            if s3 is not None:
+                url = await s3.presign_get(
+                    key,
+                    ttl_seconds=_FILE_URL_TTL_SECONDS,
+                    response_content_type=content_type,
+                    response_content_disposition=disposition,
+                    response_cache_control="no-store",
+                )
+        except Exception as exc:
+            logger.warning(
+                "knowledge: could not sign original file (%s)", type(exc).__name__
+            )
     if url is None:
         raise HTTPException(
             status_code=http_status.HTTP_503_SERVICE_UNAVAILABLE,
