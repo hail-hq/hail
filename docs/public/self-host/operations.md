@@ -879,6 +879,51 @@ psql "$DATABASE_URL" -c \
   The abuse monitor also emails `HAIL_SUPPORT_EMAIL` once a day while the
   whole database is over 3 GB (needs `HAIL_MAIL_BASE_DOMAIN`).
 
+### Knowledge files from CloudFront
+
+Optional. By default a file opens from the mail bucket, in its one region. With
+CloudFront it comes from a location near the reader. This needs the Terraform
+module in `infra/`, and an AWS profile that may manage CloudFront.
+
+1. Make the key that signs the links, and put it in `.env`:
+
+   ```bash
+   echo "HAIL_FILES_CDN_PRIVATE_KEY=$(openssl genrsa 2048 | openssl base64 -A)"
+   ```
+
+2. Run `cd infra && terragrunt apply`. It creates the distribution and lets it
+   read `knowledge-documents/` in the mail bucket. Terraform gets only the
+   public half of the key.
+3. Put the two outputs in `.env`:
+
+   ```bash
+   terragrunt output -raw files_cdn_domain       # HAIL_FILES_CDN_DOMAIN
+   terragrunt output -raw files_cdn_key_pair_id  # HAIL_FILES_CDN_KEY_PAIR_ID
+   ```
+
+4. Restart the API: `docker compose up -d api`.
+
+To check it, open a PDF in the knowledge base. The file's requests go to the
+`files_cdn_domain` host and answer 206 or 200. The same address without its
+query string answers 403.
+
+How files stay private:
+
+- `GET /v1/knowledge/documents/{id}/file` checks the workspace on each request,
+  then signs a link to that one file for 5 minutes.
+- CloudFront checks the signature and the time on each request, before it looks
+  in its cache. A file in the cache does not open without a valid link.
+- A deleted document gets no new link, so its file stops opening within 5
+  minutes, when the last link ends. A download already running can finish.
+  CloudFront keeps its copy for up to 1 hour after it was fetched.
+- Origins for browsers come from the bucket's CORS rule
+  (`HAIL_ASSET_ALLOWED_ORIGINS`). S3 answers them, CloudFront passes them on.
+
+To change the key, empty `HAIL_FILES_CDN_DOMAIN` and restart the API, so files
+come from S3 meanwhile. Wait 5 minutes for the last links to end, then repeat
+the steps. To go back to S3, empty all three keys, restart the API, wait 5
+minutes, then run `terragrunt apply`, which removes the distribution.
+
 ## Carry-forwards / open work
 
 (Refer to `CHANGELOG.md` "Deferred to v1.x" for the canonical list.)

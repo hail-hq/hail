@@ -5,7 +5,7 @@ from __future__ import annotations
 import asyncio
 from datetime import datetime, timezone
 from pathlib import Path
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, Mock
 from urllib.parse import urlsplit
 from uuid import UUID, uuid4
 
@@ -173,6 +173,42 @@ async def test_file_redirect_signs_the_stored_key_and_original_filename(
         ),
         response_cache_control="no-store",
     )
+
+
+@pytest.mark.parametrize("cdn_signs", [True, False], ids=["signed", "sign-error"])
+async def test_file_redirects_to_the_cdn_and_to_storage_when_signing_fails(
+    client, async_session, org_and_key, monkeypatch, s3, cdn_signs
+) -> None:
+    org, _, plain = org_and_key
+    await _turn_on(async_session, org)
+    upload = await _stored_upload(async_session, org)
+    key = upload.s3_key
+    doc = await _add_document(client, plain, upload)
+    path = f"/v1/knowledge/documents/{doc['id']}/file"
+    s3.presign_get.return_value = "https://storage.example.test/signed"
+    sign = Mock(
+        return_value="https://files.example.test/signed",
+        side_effect=None if cdn_signs else ValueError("bad key"),
+    )
+    monkeypatch.setattr(knowledge_routes, "sign_file_url", sign)
+
+    other_org, _, other_plain = await insert_org_and_key(
+        async_session, org_name="Other", org_slug="other"
+    )
+    await _turn_on(async_session, other_org)
+    assert (await client.get(path, headers=_auth(other_plain))).status_code == 404
+    sign.assert_not_called()
+
+    response = await client.get(path, headers=_auth(plain), follow_redirects=False)
+    assert response.status_code == 302
+    assert response.headers["cache-control"] == "no-store"
+    assert sign.call_args.args == (key,)
+    assert sign.call_args.kwargs["ttl_seconds"] == 300
+    if cdn_signs:
+        assert response.headers["location"] == "https://files.example.test/signed"
+        s3.presign_get.assert_not_awaited()
+    else:
+        assert response.headers["location"] == "https://storage.example.test/signed"
 
 
 async def test_file_reports_when_storage_initialization_fails(

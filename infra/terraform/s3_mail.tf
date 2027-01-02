@@ -86,7 +86,9 @@ resource "aws_s3_bucket_lifecycle_configuration" "inbound" {
 
 # The console sends knowledge files straight to the bucket with URLs the API
 # presigns (routes/knowledge_uploads.py, Uppy's @uppy/aws-s3). It reads the
-# original for previews with a presigned GET. Same origins as the assets bucket.
+# original for previews with a presigned GET, or through CloudFront, which
+# passes these answers on (cloudfront_files.tf). Same origins as the assets
+# bucket.
 resource "aws_s3_bucket_cors_configuration" "inbound" {
   bucket = aws_s3_bucket.inbound.id
   cors_rule {
@@ -114,6 +116,26 @@ data "aws_iam_policy_document" "ses_write" {
       test     = "StringEquals"
       variable = "aws:SourceAccount"
       values   = [data.aws_caller_identity.current.account_id]
+    }
+  }
+
+  # The optional CDN (cloudfront_files.tf) reads knowledge files, nothing else.
+  dynamic "statement" {
+    for_each = aws_cloudfront_distribution.files[*].arn
+    content {
+      sid       = "AllowFilesCdnRead"
+      effect    = "Allow"
+      actions   = ["s3:GetObject"]
+      resources = ["${aws_s3_bucket.inbound.arn}/knowledge-documents/*"]
+      principals {
+        type        = "Service"
+        identifiers = ["cloudfront.amazonaws.com"]
+      }
+      condition {
+        test     = "StringEquals"
+        variable = "aws:SourceArn"
+        values   = [statement.value]
+      }
     }
   }
 }
