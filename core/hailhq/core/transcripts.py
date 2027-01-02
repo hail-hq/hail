@@ -258,12 +258,20 @@ async def event_payload_to_store(
 
 async def erase_call_content(db: AsyncSession, call: Call) -> None:
     """Clear what was said on ``call`` and its summary, and mark the call.
-    Safe to run again. Does not commit."""
+    Safe to run again. Does not commit.
+
+    A call that has not ended (the per-person erase can meet one) is cleared
+    of what it holds so far and is not marked: its worker still writes
+    events, and the mark says that nothing of the call is stored any more.
+    It gets 0 days instead, so the sweep clears the rest and marks it once
+    it ended, as for a workspace that keeps no transcripts."""
     # The call first, as the delivery worker does before it writes an
-    # answer: the two then wait for each other in one order.
-    await db.execute(
-        select(Call.id).where(Call.id == call.id).with_for_update(key_share=True)
+    # answer: the two then wait for each other in one order. Its status is
+    # read under that lock, so the call cannot end in between.
+    status = await db.scalar(
+        select(Call.status).where(Call.id == call.id).with_for_update(key_share=True)
     )
+    ended = status in TERMINAL_CALL_STATUSES
     await db.execute(
         update(CallEvent)
         .where(
@@ -354,7 +362,11 @@ async def erase_call_content(db: AsyncSession, call: Call) -> None:
             transcript=None,
             metadata_=Call.metadata_.op("||")(
                 cast(
-                    {TRANSCRIPT_ERASED_META: datetime.now(timezone.utc).isoformat()},
+                    (
+                        {TRANSCRIPT_ERASED_META: datetime.now(timezone.utc).isoformat()}
+                        if ended
+                        else {TRANSCRIPT_RETENTION_META: 0}
+                    ),
                     JSONB,
                 )
             ),

@@ -10,7 +10,9 @@ from __future__ import annotations
 import json
 import uuid
 from datetime import datetime, timezone
+from unittest.mock import Mock
 
+import pytest
 from hailhq.core.dsar import (
     delete_recipient_data,
     export_recipient_data,
@@ -747,3 +749,46 @@ async def test_the_persons_calls_get_the_same_clear_as_the_transcript_setting(
     assert theirs.payload["data"]["summary"] == "Sam Lee moved the appointment."
     assert theirs.response_body
     assert TRANSCRIPT_ERASED_META not in (other.metadata_ or {})
+
+
+@pytest.mark.parametrize(
+    "key",
+    ["recordings/30d/org/call/audio.ogg", "recordings-kept/org/call/audio.ogg"],
+)
+async def test_the_persons_recording_is_deleted_whatever_its_folder(
+    async_session, monkeypatch, key
+):
+    """A recording kept while the account is open has no storage rule that
+    expires it: the erase deletes the object by the key on the call."""
+    storage = Mock()
+    monkeypatch.setattr("hailhq.core.recordings.recording_storage", lambda: storage)
+    call = await _make_call(async_session, uuid.uuid4(), to_e164=PHONE)
+    call.recording_s3_key = key
+    call.metadata_ = {"recording_enabled": True, "recording_status": "ready"}
+    await async_session.commit()
+
+    await delete_recipient_data(async_session, PHONE)
+    await async_session.commit()
+    await async_session.refresh(call)
+    storage.delete_object.assert_called_once()
+    assert storage.delete_object.call_args.kwargs["Key"] == key
+    assert call.recording_s3_key is None
+    assert call.metadata_["recording_status"] == "erased"
+    assert TRANSCRIPT_ERASED_META in call.metadata_
+
+
+async def test_a_live_call_of_the_person_is_cleared_and_left_to_the_sweep(
+    async_session,
+):
+    call = await _make_call(async_session, uuid.uuid4(), to_e164=PHONE)
+    call.status, call.end_reason = "in_progress", None
+    async_session.add(
+        CallEvent(call_id=call.id, kind="user_turn", payload={"text": "I am Sam."})
+    )
+    await async_session.commit()
+    await delete_recipient_data(async_session, PHONE)
+    await async_session.commit()
+    await async_session.refresh(call)
+    assert call.transcript is None
+    assert TRANSCRIPT_ERASED_META not in call.metadata_
+    assert call.metadata_["transcript_retention_days"] == 0

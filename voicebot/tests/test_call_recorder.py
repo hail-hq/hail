@@ -976,19 +976,26 @@ async def test_a_notice_that_did_not_play_is_said_once_more(played, tries, told)
 
 
 @pytest.mark.parametrize(
-    ("days", "folder"), [(7, "7d"), (30, "30d"), (365, "365d"), (None, "keep")]
+    ("days", "folder"),
+    [
+        (7, "recordings/7d"),
+        (30, "recordings/30d"),
+        (365, "recordings/365d"),
+        (None, "recordings-kept"),
+    ],
 )
 async def test_the_file_goes_to_the_folder_of_its_period(
     async_session, storage, days, folder
 ):
-    """Object storage expires each period's folder by its own rule; ``keep``
-    has none, for a recording kept while the account is open."""
+    """Object storage expires each period's folder by its own rule. A
+    recording kept while the account is open goes outside ``recordings/``,
+    where no expiry rule reaches it."""
     call_id = await _requested_call(async_session, days)
     rec = await CallRecorder.start(call_id, FakeRoom(), role_of=_role)
     assert rec is not None
     call = await _call(async_session, call_id)
     assert call.metadata_["recording_object_key"] == (
-        f"recordings/{folder}/{ORG_ID}/{call_id}/audio.ogg"
+        f"{folder}/{ORG_ID}/{call_id}/audio.ogg"
     )
     rec.stop_capture()
     await rec.finish(told=True)

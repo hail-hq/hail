@@ -333,7 +333,7 @@ async def test_purge_expired_data_never_touches_audit_log(async_session):
         "recordings/unexpected.wav",
         # Kept while the account was open: no storage rule expires it, so
         # this is what deletes it.
-        "recordings/keep/org/call/audio.ogg",
+        "recordings-kept/org/call/audio.ogg",
     ],
 )
 async def test_purge_expired_data_deletes_optional_recording(

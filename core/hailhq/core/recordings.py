@@ -71,12 +71,14 @@ def recording_retention_days(call: Call) -> int | None:
 
 def recording_object_key(call: Call) -> str:
     """Where the call's audio is stored. The folder decides when object
-    storage expires it: one per period, and ``keep`` with no expiry rule
-    (``infra/terraform/s3_assets.tf``). Closing the account or erasing the
-    call deletes the object by its key, whatever the folder."""
+    storage expires it (``infra/terraform/s3_assets.tf``): one per period
+    under ``recordings/``, and ``recordings-kept/``, which no expiry rule
+    reaches, for a recording kept while the account is open. Playback,
+    erasing the call or the person's data, and closing the account all use
+    the key stored on the call, whatever its folder."""
     days = recording_retention_days(call)
-    folder = "keep" if days is None else f"{days}d"
-    return f"recordings/{folder}/{call.organization_id}/{call.id}/audio.ogg"
+    folder = "recordings-kept" if days is None else f"recordings/{days}d"
+    return f"{folder}/{call.organization_id}/{call.id}/audio.ogg"
 
 
 _storage = None

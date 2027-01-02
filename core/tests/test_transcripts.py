@@ -931,3 +931,54 @@ async def test_the_saved_period_counts_again_once_turned_back_on(
     await async_session.commit()
     await async_session.refresh(row)
     assert transcript_call_metadata(row) == {"transcript_retention_days": 30}
+
+
+async def test_a_call_cleared_while_it_runs_is_finished_by_the_sweep(
+    async_session,
+) -> None:
+    """A per-person erase can meet a call that has not ended. What it holds
+    is cleared and it is not marked, so the turns written after are stored;
+    it carries 0 days, so the sweep clears those once the call ended."""
+    call = await _seed_call(async_session, subscribe=False)
+    call_id = call.id
+    await async_session.execute(
+        update(Call)
+        .where(Call.id == call_id)
+        .values(status="in_progress", end_reason=None, ended_at=None)
+    )
+    await async_session.commit()
+
+    await erase_call_content(async_session, call)
+    await async_session.commit()
+    assert await _turn_payloads(async_session, call_id) == [{}, {}]
+    row = await async_session.get(Call, call_id, populate_existing=True)
+    assert TRANSCRIPT_ERASED_META not in row.metadata_
+    assert transcript_retention_days(row) == 0
+    # Nothing is cleared again while the call runs.
+    assert await _sweep(async_session) == []
+
+    said = {"role": "user", "text": "My name is Sam Lee"}
+    stored = await event_payload_to_store(async_session, call_id, "user_turn", said)
+    assert stored == said
+    async_session.add(CallEvent(call_id=call_id, kind="user_turn", payload=stored))
+    await async_session.execute(
+        update(Call)
+        .where(Call.id == call_id)
+        .values(
+            status="completed",
+            end_reason="normal_hangup",
+            ended_at=func.now() - timedelta(minutes=2),
+        )
+    )
+    await async_session.commit()
+    assert len(await call_transcript(async_session, call_id)) == 1
+
+    assert await _sweep(async_session) == [call_id]
+    assert await call_transcript(async_session, call_id) == []
+    assert await _turn_payloads(async_session, call_id) == [{}, {}, {}]
+    row = await async_session.get(Call, call_id, populate_existing=True)
+    assert row.metadata_[TRANSCRIPT_ERASED_META]
+    # An event that arrives now is stored without its content.
+    late = await event_payload_to_store(async_session, call_id, "user_turn", said)
+    await async_session.rollback()
+    assert late == {}

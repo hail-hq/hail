@@ -9,9 +9,11 @@ starts, so later changes apply to future calls only. In the API the setting
 is `recording_retention_days` (7, 30 or 365, or `null` for while the account
 is open), next to `recording_enabled` in
 [the workspace call settings](call-controls.md#workspace-call-settings).
-A recording kept while the account is open is deleted with the account's
-other call data after the account is closed, and when the call or the
-person's data is erased.
+A change of period applies to new recordings: a recording already made
+keeps the period of its call, also when you change to or from "while your
+account is open". A recording kept while the account is open is deleted
+with the account's other call data after the account is closed, and when
+the call or the person's data is erased.
 
 Agents and individual calls can set `recording_enabled`. `true` records the
 call and `false` does not, whatever the workspace setting. Omit it to follow
@@ -46,8 +48,9 @@ Set `HAIL_RECORDING_ENABLED=true` and `HAIL_RECORDING_RETENTION_DAYS` (7, 30 or
 `S3_ENDPOINT` for an S3-compatible store. `infra/terraform/s3_assets.tf` creates
 the bucket with matching lifecycle rules and a recordings-only IAM user.
 Each period has its own folder with its own expiry rule (`recordings/7d/`,
-`recordings/30d/`, `recordings/365d/`); `recordings/keep/` has none, so a
-bucket you set up yourself must not expire the whole `recordings/` folder.
+`recordings/30d/`, `recordings/365d/`). Recordings kept while the account is
+open go to `recordings-kept/`, which has no expiry rule: a bucket you set up
+yourself must let the recordings user write there and must not expire it.
 The voicebot records each call itself and uploads the file when the call ends,
 only when the notice has played. Until then the audio is an open file with no
 name on the voicebot's disk: the system deletes it if the process stops.
