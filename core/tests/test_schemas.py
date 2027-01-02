@@ -5,6 +5,7 @@ from uuid import UUID, uuid4
 import pytest
 from hailhq.core.schemas import (
     CallCreate,
+    CallSettingsUpdate,
     EmailCreate,
     EmailResponse,
     EmailSummary,
@@ -388,3 +389,14 @@ def test_call_create_keeps_a_callers_own_transcript_keys(key):
         metadata={key: "t-1"},
     )
     assert call.metadata == {key: "t-1"}
+
+
+@pytest.mark.parametrize("switch", [False, True])
+def test_call_settings_refuse_a_switch_value_for_transcript_days(switch):
+    """``false`` equals 0 in Python, and 0 days clears a call's transcript
+    when it ends: it is refused, never read as a number of days."""
+    with pytest.raises(ValidationError, match="transcript_retention_days"):
+        CallSettingsUpdate(transcript_retention_days=switch)
+    assert (
+        CallSettingsUpdate(transcript_retention_days=0).transcript_retention_days == 0
+    )

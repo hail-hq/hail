@@ -112,3 +112,39 @@ async def test_update_passes_the_api_refusal_on(client) -> None:
     )
     got = await tools.update_call_settings(client=client, follow_caller_language=True)
     assert "owners and admins" in got["error"]
+
+
+@pytest.mark.parametrize("switch", [False, True])
+@respx.mock
+async def test_a_true_or_false_is_never_read_as_transcript_days(
+    monkeypatch, switch
+) -> None:
+    """``false`` equals 0, and 0 clears a call's transcript when it ends: the
+    server refuses it and sends nothing."""
+    from tests.test_update_agent_handover import _BASE_URL as base
+    from tests.test_update_agent_handover import _real_server
+
+    srv = await _real_server(monkeypatch)
+    route = respx.patch(f"{base}/call-settings").mock(
+        return_value=httpx.Response(200, json=_SETTINGS)
+    )
+    with pytest.raises(Exception, match="transcript_retention_days"):
+        await srv.mcp_app.call_tool(
+            "update_call_settings", {"transcript_retention_days": switch}
+        )
+    assert not route.called
+
+
+@respx.mock
+async def test_zero_transcript_days_still_goes_through_the_server(monkeypatch) -> None:
+    from tests.test_update_agent_handover import _BASE_URL as base
+    from tests.test_update_agent_handover import _real_server
+
+    srv = await _real_server(monkeypatch)
+    route = respx.patch(f"{base}/call-settings").mock(
+        return_value=httpx.Response(200, json=_SETTINGS)
+    )
+    await srv.mcp_app.call_tool(
+        "update_call_settings", {"transcript_retention_days": 0}
+    )
+    assert json.loads(route.calls[0].request.read()) == {"transcript_retention_days": 0}

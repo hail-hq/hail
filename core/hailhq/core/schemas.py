@@ -6415,6 +6415,18 @@ class CallSettingsUpdate(BaseModel):
 
     _clean_ai_line = field_validator("ai_disclosure_line", mode="before")(clean_ai_line)
 
+    @field_validator("transcript_retention_days", mode="before")
+    @classmethod
+    def _transcript_days_is_no_switch(cls, v: Any) -> Any:
+        # ``false`` equals 0 in Python, and 0 clears every new call's
+        # transcript when it ends. A true or false is refused, never read
+        # as a number of days.
+        if isinstance(v, bool):
+            raise ValueError(
+                "Input should be 0, 7, 30 or 365"
+            )  # noqa: TRY004 (the validator reports ValueError only)
+        return v
+
     @model_validator(mode="after")
     def _no_null_switches(self) -> "CallSettingsUpdate":
         # A switch has no default to return to: null would be a silent no-op.

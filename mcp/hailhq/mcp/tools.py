@@ -1896,6 +1896,16 @@ def _unique_list(value: Any) -> Any:
     return list(dict.fromkeys(value)) if isinstance(value, list) else value
 
 
+def _no_switch_value(value: Any) -> Any:
+    """Refuse true or false where a number is asked for: ``false`` equals 0
+    in Python and would be read as that number."""
+    if isinstance(value, bool):
+        raise ValueError(
+            "Input should be a number, not true or false"
+        )  # noqa: TRY004 (the validator reports ValueError only)
+    return value
+
+
 def _d(text: str) -> Any:
     return Field(description=text)
 
@@ -5152,6 +5162,7 @@ def register_tools(
         ] = None,
         transcript_retention_days: Annotated[
             Literal[0, 7, 30, 365] | None,
+            BeforeValidator(_no_switch_value),
             _d(
                 "Days a call's transcript and summary are kept after it "
                 "ends. 0 clears them when the call ends, after the summary "

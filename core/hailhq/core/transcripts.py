@@ -74,6 +74,7 @@ from sqlalchemy import (
     exists,
     func,
     literal_column,
+    or_,
     select,
     text,
     update,
@@ -169,6 +170,17 @@ def _run_reads_browser_talk(call) -> object:
             WelcomeCall.created_at >= call.created_at,
             WelcomeCall.summary_sent_at.is_(None),
         ),
+    )
+
+
+def _held(call) -> object:
+    """SQL test: something still reads the call's transcript or summary, so
+    the call is not cleared yet."""
+    return or_(
+        summary_steps_pending(call),
+        _delivery_in_flight(call.id),
+        _run_summary_pending(call),
+        _run_reads_browser_talk(call),
     )
 
 
@@ -362,10 +374,7 @@ def _due_calls(choice: int, limit: int) -> Select:
             # The last turn rows are written just after the end.
             Call.ended_at <= func.now() - SETTLE_DELAY,
             Call.ended_at <= func.now() - timedelta(days=choice),
-            ~summary_steps_pending(Call),
-            ~_delivery_in_flight(Call.id),
-            ~_run_summary_pending(Call),
-            ~_run_reads_browser_talk(Call),
+            ~_held(Call),
         )
         .order_by(Call.ended_at, Call.id)
         .limit(limit)
@@ -379,8 +388,9 @@ async def sweep_expired_transcripts(db: AsyncSession) -> list[UUID]:
     A call is due once it ended, its days have passed, its summary steps
     are done, no delivery of its summary is still being tried and, for a
     call of a signup run or the conversation from the browser it goes on
-    from, the run's summary is sent. Rows
-    another transaction holds are skipped and read on the next pass.
+    from, the run's summary is sent (:func:`_held`). Each call is asked
+    that again once its row is locked. Rows another transaction holds are
+    skipped and read on the next pass.
     """
     cleared: list[UUID] = []
     # One read per choice: the index holds the stored value, then the end
@@ -395,6 +405,13 @@ async def sweep_expired_transcripts(db: AsyncSession) -> list[UUID]:
             # for the next pass and never undoes or holds back the others.
             try:
                 async with db.begin_nested():
+                    # Asked again in a new statement, now that the call is
+                    # locked: the read above saw the database as it was
+                    # before it took the lock, so a delivery asked for again
+                    # (its route commits under a lock on the call) or a
+                    # summary step that began in between is seen only here.
+                    if await db.scalar(select(_held(Call)).where(Call.id == call_id)):
+                        continue
                     await erase_call_content(db, call)
             except Exception:
                 logger.warning(

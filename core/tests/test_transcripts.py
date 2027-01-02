@@ -37,7 +37,7 @@ from hailhq.core.transcripts import (
 )
 from hailhq.core.webhook_worker import WebhookWorker
 from hailhq.core.welcome_calls import WELCOME_CALL_META
-from sqlalchemy import func, select, text, update
+from sqlalchemy import func, literal, select, text, update
 from sqlalchemy.ext.compiler import compiles
 from sqlalchemy.sql.expression import ClauseElement, Executable
 
@@ -782,3 +782,73 @@ async def test_an_event_written_after_the_clear_is_stored_without_content(
     got = await event_payload_to_store(async_session, call_id, kind, payload)
     await async_session.rollback()
     assert got == (payload if stored is None else stored)
+
+
+async def test_a_call_whose_summary_steps_are_done_does_not_wait_for_its_claim(
+    async_session,
+) -> None:
+    """The worker's claim row stays after the summary went out. It holds the
+    call only while a step is still to do, never for the rest of its lease."""
+    call = await _seed_call(async_session)
+    call_id = call.id
+    await _keep_for(async_session, call, 0)
+    claimed = await claim_call_to_analyze(async_session)
+    assert claimed is not None and claimed.id == call_id
+    # The worker reads the transcript now: nothing is cleared.
+    assert await _sweep(async_session) == []
+
+    turns = await call_transcript(async_session, call_id)
+    assert await send_call_summarized(async_session, call_id, turns, SUMMARY)
+    await async_session.execute(
+        update(WebhookDelivery)
+        .where(WebhookDelivery.event_id == call_id)
+        .values(status="succeeded", response_status=200)
+    )
+    await async_session.commit()
+    assert await _sweep(async_session) == [call_id]
+
+
+async def test_a_claim_holds_the_call_while_its_email_is_still_to_send(
+    async_session,
+) -> None:
+    call = await _seed_call(async_session, subscribe=False)
+    call_id = call.id
+    await _keep_for(async_session, call, 0)
+    await _email_summaries(async_session, call, saved_ago=timedelta(minutes=5))
+    claimed = await claim_call_to_analyze(async_session)
+    assert claimed is not None and claimed.id == call_id
+    turns = await call_transcript(async_session, call_id)
+    await send_call_summarized(async_session, call_id, turns, SUMMARY)
+    # Marked summarized, the email not sent yet.
+    assert await _sweep(async_session) == []
+    await mark_summary_emailed(async_session, call_id)
+    assert await _sweep(async_session) == [call_id]
+
+
+async def test_a_call_held_since_the_pass_read_it_is_not_cleared(
+    async_session, monkeypatch
+) -> None:
+    """The pass reads its calls in one statement and takes each lock after.
+    A delivery asked for again in between is committed before the lock: the
+    call is checked once more under the lock and left alone."""
+    call = await _seed_call(async_session)
+    call_id = call.id
+    await _keep_for(async_session, call, 0)
+    turns = await call_transcript(async_session, call_id)
+    assert await send_call_summarized(async_session, call_id, turns, SUMMARY)
+    await async_session.commit()
+
+    def read_before_the_hold(choice: int, limit: int):
+        # What the pass's statement saw: the call, and no delivery waiting.
+        return (
+            select(Call)
+            .where(Call.id == call_id, literal(choice) == 0)
+            .with_for_update(of=Call, skip_locked=True, key_share=True)
+        )
+
+    monkeypatch.setattr(transcripts, "_due_calls", read_before_the_hold)
+    assert await _sweep(async_session) == []
+    [delivery] = await _deliveries(async_session, call_id)
+    assert delivery.status == "pending"
+    assert delivery.payload["data"]["summary"] == SUMMARY
+    assert len(await call_transcript(async_session, call_id)) == 2

@@ -96,6 +96,9 @@ async def test_patch_changes_only_the_fields_sent(
         {"recording_retention_days": 14},
         {"transcript_retention_days": 14},
         {"transcript_retention_days": -1},
+        # Never read as 0 days, which clears a call when it ends.
+        {"transcript_retention_days": False},
+        {"transcript_retention_days": True},
         {"max_duration_seconds": 30},
         {"max_duration_seconds": 3601},
         {"follow_caller_language": "sometimes"},

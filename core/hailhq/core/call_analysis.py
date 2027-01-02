@@ -230,7 +230,10 @@ def summary_steps_pending(call: Any) -> Any:
     (:func:`claim_call_to_analyze` no longer picks it). What clears a
     transcript waits for this (``hailhq.core.transcripts``)."""
     return or_(
-        _claimed(call.id),
+        # A claim holds the call only while one of its steps is left. Its
+        # row is never removed, so on its own it would hold a finished call
+        # for the rest of ``CLAIM_LEASE``.
+        and_(_claimed(call.id), or_(~_summarized(call.id), _email_due(call))),
         and_(
             call.ended_at >= func.now() - ANALYSIS_WINDOW,
             exists().where(
