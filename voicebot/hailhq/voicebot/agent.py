@@ -2487,9 +2487,12 @@ async def voicemail_notice(
     """The AI line a voicemail message starts with (None when opted out), in
     the language the call's opening is said in: the greeting's, when the
     call follows it (``OpeningLanguage``), with that language's voice, so
-    the box records what a person who answered would have heard."""
+    the box records what a person who answered would have heard. After the
+    opening, in the language the call speaks by then (the person may have
+    asked for another one before a box took the call): the message that
+    follows is in it too, in the same voice."""
     await opening.ready()
-    return _opening_lines(metadata, opening.now())[0]
+    return _opening_lines(metadata, opening.spoken())[0]
 
 
 def _recording_notice(metadata: dict[str, Any], language: str | None) -> str | None:

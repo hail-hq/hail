@@ -420,6 +420,17 @@ async def test_a_voicemail_says_the_ai_line_in_the_openings_language(
     assert voices.current == spoken
     # The same choice the live opening makes: never a second one.
     assert opening.now() == spoken
+    # The call changed language after its opening (the person asked for
+    # it): the line follows, and the voice is not set back to the opening's.
+    later = "es" if spoken == "en" else "en"
+    await voices.ready(later)
+    assert voices.use(agent, later)
+    switched = await agent_mod.voicemail_notice(metadata, opening)
+    assert switched == agent_mod.disclosure_line(
+        "Northgate Dental", "outbound", None, later
+    )
+    assert voices.current == later
+    voices.use(agent, spoken)
     # Opted out of the AI line: nothing to say.
     no_line = {**metadata, "ai_disclosure": False}
     assert await agent_mod.voicemail_notice(no_line, opening) is None
