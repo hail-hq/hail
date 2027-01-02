@@ -46,6 +46,7 @@ from hailhq.core.prompts import (
     number_with_one_zone,
     safe_clock_section,
 )
+from hailhq.core.provider_config import answers_on_own_model
 from hailhq.core.providers.email.ses import SES_NOT_ACCEPTED_FAILURES
 from hailhq.core.text_agent import (
     CHAT_LIMIT,
@@ -520,6 +521,7 @@ async def run_refusal(
     *,
     check_cap: bool = True,
     count_own_sends: bool = False,
+    before_model: bool = False,
 ) -> str | None:
     """Why this row must not be answered now, or None. Scope, cap, and funds
     can change between ingest and a claim, and the model costs money.
@@ -528,6 +530,10 @@ async def run_refusal(
     The run's own tool sends do not stop its one reply, so they count only with
     ``count_own_sends``: the tool routes use it, and a tool send cannot take the
     last slot twice.
+
+    ``before_model`` also asks for funds for the model work. Once the model has
+    worked, a reply needs only its email's funds: a call that used the last
+    plan minute meanwhile must not throw away a written answer.
     """
     sender = normalize_address(email.from_address)
     refusal = await sender_refusal(
@@ -548,7 +554,14 @@ async def run_refusal(
         )
         if count >= MAX_REPLIES_PER_THREAD:
             return "thread_cap"
-    if not await has_funds(db, email.organization_id, "email"):
+    org = email.organization_id
+    if not await has_funds(db, org, "email"):
+        return "insufficient_funds"
+    if (
+        before_model
+        and not await answers_on_own_model(db, org)
+        and not await has_funds(db, org, "email_reply")
+    ):
         return "insufficient_funds"
     return None
 

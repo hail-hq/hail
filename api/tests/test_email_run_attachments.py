@@ -11,13 +11,16 @@ import pytest
 from botocore.exceptions import ConnectTimeoutError
 from hailhq.api import deps
 from hailhq.api.routes import emails
-from hailhq.core.models import Email, EmailAttachment
+from hailhq.core.models import Email, EmailAttachment, OrgProviderConfig
 from sqlalchemy import select, update
 
 from tests.test_internal_agent_reply_email import (
+    _answered,
     _internal_secret,  # noqa: F401 - provider fixture
     _reply,
+    _reply_by,
     _seed,
+    _ses_error,
     _signed,
 )
 
@@ -447,3 +450,124 @@ async def test_provider_timeout_after_acceptance_is_never_resent(
         await async_session.execute(select(Email).where(Email.direction == "outbound"))
     ).scalar_one()
     assert outbound.status == "failed" and outbound.end_reason == "TimeoutError"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("hail_model", [True, False])
+async def test_a_reply_the_tool_sent_with_files_counts_once(
+    client, async_session, monkeypatch, email_mock, hail_model
+):
+    """Counted at the send: the worker may never post after it."""
+    org, _, _, inbound = await _seed(async_session)
+    if not hail_model:
+        async_session.add(
+            OrgProviderConfig(
+                organization_id=org,
+                layer="llm",
+                provider="anthropic",
+                encrypted_api_key="x",
+                params={"model": "m"},
+                is_active=True,
+                fallback_enabled=False,
+            )
+        )
+        await async_session.commit()
+    att = await file(async_session, inbound)
+    s3 = AsyncMock()
+    s3.fetch_raw.return_value = b"pngdata"
+    monkeypatch.setattr(emails, "get_s3_mail", lambda: s3)
+    sent = await post(
+        client,
+        "/internal/agent/email-run/send-email",
+        {
+            "inbound_email_id": str(inbound.id),
+            "tool_invocation_id": str(uuid.uuid4()),
+            "recipient_name": "sender",
+            "subject": "Your file",
+            "body_text": "Here is the original file.",
+            "reply_to_email_id": str(inbound.id),
+            "attachment_ids": [str(att.id)],
+        },
+    )
+    assert sent.json()["ok"], sent.text
+    assert len(await _answered(async_session, org)) == int(hail_model)
+    for _ in range(2):
+        data = await _reply_by(client, inbound.id, hail_model=hail_model)
+        assert data["state"] == "done"
+    want = [f"email-reply:{data['reply_id']}"] if hail_model else []
+    assert await _answered(async_session, org) == want
+    email_mock.send_email.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_a_file_reply_after_the_fallback_took_over_counts_at_the_send(
+    client, async_session, monkeypatch, email_mock
+):
+    org, _, _, inbound = await _seed(async_session)
+    async_session.add(
+        OrgProviderConfig(
+            organization_id=org,
+            layer="llm",
+            provider="anthropic",
+            encrypted_api_key="x",
+            params={"model": "m"},
+            is_active=True,
+            fallback_enabled=True,
+        )
+    )
+    await async_session.commit()
+    att = await file(async_session, inbound)
+    s3 = AsyncMock()
+    s3.fetch_raw.return_value = b"pngdata"
+    monkeypatch.setattr(emails, "get_s3_mail", lambda: s3)
+    sent = await post(
+        client,
+        "/internal/agent/email-run/send-email",
+        {
+            "inbound_email_id": str(inbound.id),
+            "tool_invocation_id": str(uuid.uuid4()),
+            "recipient_name": "sender",
+            "subject": "Your file",
+            "body_text": "Here is the original file.",
+            "reply_to_email_id": str(inbound.id),
+            "attachment_ids": [str(att.id)],
+            "hail_model": True,
+        },
+    )
+    assert sent.json()["ok"], sent.text
+    # The worker's own post finds it counted.
+    assert len(await _answered(async_session, org)) == 1
+    await _reply_by(client, inbound.id, hail_model=True)
+    assert len(await _answered(async_session, org)) == 1
+
+
+@pytest.mark.asyncio
+async def test_a_reply_with_files_that_the_worker_resends_counts(
+    client, async_session, monkeypatch, email_mock
+):
+    org, _, _, inbound = await _seed(async_session)
+    att = await file(async_session, inbound)
+    s3 = AsyncMock()
+    s3.fetch_raw.return_value = b"pngdata"
+    monkeypatch.setattr(emails, "get_s3_mail", lambda: s3)
+    send = email_mock.send_email.side_effect
+    email_mock.send_email.side_effect = _ses_error("TooManyRequestsException")
+    sent = await post(
+        client,
+        "/internal/agent/email-run/send-email",
+        {
+            "inbound_email_id": str(inbound.id),
+            "tool_invocation_id": str(uuid.uuid4()),
+            "recipient_name": "sender",
+            "subject": "Your file",
+            "body_text": "Here is the original file.",
+            "reply_to_email_id": str(inbound.id),
+            "attachment_ids": [str(att.id)],
+        },
+    )
+    assert not sent.json()["ok"], sent.text
+    email_mock.send_email.side_effect = send
+    data = await _reply_by(client, inbound.id, hail_model=True)
+    assert data["state"] == "done"
+    want = [f"email-reply:{data['reply_id']}"]
+    assert await _answered(async_session, org) == want

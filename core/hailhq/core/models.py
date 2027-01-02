@@ -257,6 +257,11 @@ class AccountCredit(Base):
     )
 
 
+# Starts the ref of the extra usage row for an email the agent answered. That
+# row is no email of its own: the reply has its own ``email:{uuid}`` row.
+EMAIL_REPLY_REF = "email-reply:"
+
+
 class UsageEvent(Base):
     """Raw, channel-typed unit counts written by voicebot / SMS / email senders.
 
@@ -279,7 +284,10 @@ class UsageEvent(Base):
                (rows written before the tiered rates shipped are bare
                ``sms:{uuid}``; the rater must treat those as ``us``).
                Phone check code texts and calls are free: they write no row.
-      * email: ``email:{uuid}``; forwards use ``email-forward:{id}``
+      * email: ``email:{uuid}``; forwards use ``email-forward:{id}``;
+               an email the agent answered with a model Hail pays for adds
+               one row ``email-reply:{uuid}`` (the reply), 1 unit, beside
+               the reply's own ``email:{uuid}``
     """
 
     __tablename__ = "usage_events"

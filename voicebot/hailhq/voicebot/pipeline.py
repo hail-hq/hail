@@ -43,7 +43,7 @@ present on ``cartesia.TTS``, ``elevenlabs.TTS``, ``deepgram.STT``,
 ``livekit.agents.llm.FallbackAdapter`` stores its wrapped instances on the
 private ``_llm_instances`` attribute (no public accessor), so the BYO+fallback
 branch below constructs the three house LLMs inline rather than reaching into
-a private attribute of ``_house_llm()``.
+a private attribute of the house chain.
 
 Speechmatics 1.8.8 uses Agent STT's Linden-1 model. Legacy operating-point
 inputs normalize to that model; the previous service's enhanced/standard
@@ -120,6 +120,7 @@ from livekit.agents.llm.fallback_adapter import (
     DEFAULT_FALLBACK_API_CONNECT_OPTIONS,
     FallbackLLMStream,
 )
+from livekit.agents.metrics import LLMMetrics
 from livekit.agents.tts.fallback_adapter import (
     AvailabilityChangedEvent,
     FallbackChunkedStream,
@@ -607,14 +608,6 @@ def _fallback_chain(
     )
 
 
-def _house_llm(*, retry_on_chunk_sent: bool) -> agents_llm.LLM:
-    # Only calls hand a failed reply over mid-way, so the flag marks a call.
-    llms = _house_llms(call=retry_on_chunk_sent)
-    if not llms:
-        raise ProviderKeyError("no house LLM has a model and a key")
-    return _fallback_chain(llms, retry_on_chunk_sent=retry_on_chunk_sent)
-
-
 def org_llm(org: ResolvedLayer, *, call: bool = False) -> agents_llm.LLM:
     """The workspace's own model. ``call``: it answers on a live call, where
     each turn reads the prompt again, so a Claude model caches it. A text or
@@ -669,8 +662,14 @@ def build_llm(
     org: ResolvedLayer | None = None,
     *,
     retry_on_chunk_sent: bool = False,
+    on_house_metrics: Callable[[LLMMetrics], None] | None = None,
 ) -> agents_llm.LLM:
     """Precedence: per-call llm (mode B) > org BYO (mode C) > house chain (mode A).
+
+    ``on_house_metrics`` gets the metrics of each request that ran on Hail's
+    key: a house model, or the org's model with no key of its own. It listens
+    to the models themselves, so an org model named like a house one is never
+    mistaken for it.
 
     ``retry_on_chunk_sent`` is True for calls: a model that fails mid-reply
     hands over to the next one. Texts keep it False, so a failed reply is
@@ -681,15 +680,28 @@ def build_llm(
             api_key=llm_cfg["api_key"],
             model=llm_cfg["model"],
         )
+
+    def watched(llms: list[agents_llm.LLM]) -> list[agents_llm.LLM]:
+        if on_house_metrics is not None:
+            for llm in llms:
+                llm.on("metrics_collected", on_house_metrics)
+        return llms
+
     if org is not None:
         byo = org_llm(org, call=retry_on_chunk_sent)
+        if org.api_key is None:
+            watched([byo])
         if org.fallback_enabled:
             return _fallback_chain(
-                [byo, *_house_llms(call=retry_on_chunk_sent)],
+                [byo, *watched(_house_llms(call=retry_on_chunk_sent))],
                 retry_on_chunk_sent=retry_on_chunk_sent,
             )
         return byo
-    return _house_llm(retry_on_chunk_sent=retry_on_chunk_sent)
+    # Only calls hand a failed reply over mid-way, so the flag marks a call.
+    llms = watched(_house_llms(call=retry_on_chunk_sent))
+    if not llms:
+        raise ProviderKeyError("no house LLM has a model and a key")
+    return _fallback_chain(llms, retry_on_chunk_sent=retry_on_chunk_sent)
 
 
 class _OneWayChunkedStream(FallbackChunkedStream):

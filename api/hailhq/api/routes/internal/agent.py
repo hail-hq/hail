@@ -50,6 +50,7 @@ from hailhq.api.routes.emails import (
 )
 from hailhq.api.routes.internal.auth import verify_internal_request
 from hailhq.api.routes.sms import deliver_sms
+from hailhq.api.usage import write_usage_event
 from hailhq.core.agent_caps import check_agent_send_allowed
 from hailhq.core.agent_tools.send_email import (
     MAX_ADDRESS_CHARS,
@@ -150,6 +151,7 @@ from hailhq.core.integrations.store import conversation_person, usable_connectio
 from hailhq.core.internal_webhook import quotes_enabled
 from hailhq.core.jsonb import merge_object
 from hailhq.core.models import (
+    EMAIL_REPLY_REF,
     Agent,
     AgentHandoverContact,
     Call,
@@ -1404,6 +1406,7 @@ async def _send_email_to(
             actor_kind="system",
         )
         return AgentSendResponse(ok=False, spoken=_SPOKEN_EMAIL_FAILED)
+    await _count_answer(email)
     return AgentSendResponse(ok=True, spoken=sent_spoken)
 
 
@@ -1791,6 +1794,10 @@ async def agent_reply_sms(
     return AgentReplySmsResponse(ok=True, state="done", reply_id=reply.id)
 
 
+# On a reply's metadata: a model Hail pays for wrote it.
+HAIL_MODEL_KEY = "hail_model"
+
+
 class AgentReplyEmailRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
@@ -1799,6 +1806,9 @@ class AgentReplyEmailRequest(BaseModel):
     body: str | None = Field(
         default=None, min_length=1, max_length=EMAIL_MAX_REPLY_CHARS
     )
+    # True when a model Hail pays for wrote it. Kept on the reply, so a later
+    # attempt that only sends it still counts it.
+    hail_model: bool = False
 
 
 class AgentReplyEmailResponse(BaseModel):
@@ -1829,6 +1839,23 @@ def _in_flight(reply: Email, wait: timedelta) -> AgentReplyEmailResponse:
         reply_id=reply.id,
         retry_after_seconds=ceil(wait.total_seconds()),
     )
+
+
+async def _count_answer(reply: Email) -> None:
+    """Count a reply SES just took once as an email the agent answered, when a
+    model Hail pays for wrote it."""
+    if (reply.metadata_ or {}).get(HAIL_MODEL_KEY) is True:
+        await write_usage_event(
+            organization_id=reply.organization_id,
+            channel="email",
+            units=1,
+            ref=f"{EMAIL_REPLY_REF}{reply.id}",
+        )
+
+
+async def _reply_sent(reply: Email) -> AgentReplyEmailResponse:
+    await _count_answer(reply)
+    return AgentReplyEmailResponse(ok=True, state="done", reply_id=reply.id)
 
 
 def _finished_reply(row: Email) -> AgentReplyEmailResponse | None:
@@ -1901,6 +1928,14 @@ async def agent_reply_email(
     # Idempotent per inbound row: the worker retries with the same email_id.
     prior = await prior_email_reply(db, inbound)
     if prior is not None and (finished := _finished_reply(prior)) is not None:
+        meta = prior.metadata_ or {}
+        if finished.state == "done" and body.hail_model and HAIL_MODEL_KEY not in meta:
+            # The run's send_email tool sent the reply, with original files, on
+            # the workspace's own key; then one of Hail's models took over. The
+            # key is saved under the thread lock, so it counts once.
+            prior.metadata_ = {**meta, HAIL_MODEL_KEY: True}
+            await db.commit()
+            return await _reply_sent(prior)
         return finished
     if prior is not None and prior.status == "queued":
         age = datetime.now(timezone.utc) - prior.requested_at
@@ -1964,6 +1999,10 @@ async def agent_reply_email(
         # The row exists, so the audit row does too: only the send is missing.
         # requested_at restarts the grace above, so a retry during a slow resend
         # waits. The guard means one claim wins even without the thread lock.
+        if body.hail_model:
+            # The run's send_email tool may have written this row without the key.
+            prior.metadata_ = {**(prior.metadata_ or {}), HAIL_MODEL_KEY: True}
+            await db.flush()
         claimed_at = datetime.now(timezone.utc)
         claim = await db.execute(
             update(Email)
@@ -2012,15 +2051,20 @@ async def agent_reply_email(
         )
         if err is not None:
             return _send_failure(err, prior)
-        return AgentReplyEmailResponse(ok=True, state="done", reply_id=prior.id)
+        return await _reply_sent(prior)
 
     if body.body is None:
         # Only the worker's retry omits the body, and it saw a reply row.
         return AgentReplyEmailResponse(ok=False, state="failed", reason="no_body")
 
     in_reply_to, references = reply_references(inbound)
-    reply_meta = {"reply_to_email_id": str(inbound.id), "agent_id": str(agent.id)}
+    reply_meta: dict[str, Any] = {
+        "reply_to_email_id": str(inbound.id),
+        "agent_id": str(agent.id),
+    }
     reply_meta.update(await _follow_up_meta(db, inbound))
+    if body.hail_model:
+        reply_meta[HAIL_MODEL_KEY] = True
     reply = Email(
         organization_id=org,
         email_domain_id=route.domain.id,
@@ -2062,7 +2106,7 @@ async def agent_reply_email(
     )
     if err is not None:
         return _send_failure(err, reply)
-    return AgentReplyEmailResponse(ok=True, state="done", reply_id=reply.id)
+    return await _reply_sent(reply)
 
 
 class AgentEmailRunBase(BaseModel):
@@ -2078,6 +2122,9 @@ class AgentEmailRunEmailRequest(AgentEmailRunBase):
     attachment_ids: list[UUID] = Field(default_factory=list, max_length=10)
     subject: str = Field(min_length=1, max_length=MAX_SUBJECT_CHARS)
     body_text: str = Field(min_length=1, max_length=EMAIL_MAX_BODY_CHARS)
+    # True when a model Hail pays for worked on the run before this send, also
+    # as the fallback of the workspace's own one.
+    hail_model: bool = False
 
 
 class AgentEmailRunSmsRequest(AgentEmailRunBase):
@@ -2226,6 +2273,11 @@ async def agent_email_run_send_email(
             "attachment_reply_to_email_id": str(source.id),
             "source_attachment_ids": [str(row.id) for row in files],
         }
+        # Marked here, not by the worker's later request: after this send the
+        # model may write nothing more, or the run may fail, and none comes.
+        llm = (await load_org_provider_configs(db, org)).get("llm")
+        if body.hail_model or llm is None or llm.encrypted_api_key is None:
+            meta[HAIL_MODEL_KEY] = True
     to_sender = parent is not None or normalize_address(recipient) == normalize_address(
         inbound.from_address
     )

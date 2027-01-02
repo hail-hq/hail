@@ -810,8 +810,9 @@ What happens on inbound mail:
    `suppressed_reasons: ["insufficient_funds"]`.
 
 Inbound rows carry `agent_reply_state` (`pending`, `processing`, `done`, `skipped`, `failed`).
-A skipped row names why in `metadata.agent_skip_reason`. Replies bill as outbound email and
-carry `agent_id`.
+A skipped row names why in `metadata.agent_skip_reason`. Replies carry `agent_id`.
+Each email the agent answers has its own price, on top of the emails sent and received:
+see [pricing](https://hail.so/pricing). When your own model writes the answer, you pay only for the emails.
 
 An agent answering email can use `list_contacts`, `send_email`, and `send_sms`, unless its
 `tools` list leaves them out. Each text names a team member, each email names a team member or

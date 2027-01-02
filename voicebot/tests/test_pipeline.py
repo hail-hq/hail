@@ -250,6 +250,25 @@ def test_org_chain_with_fallback_gives_each_model_one_try(monkeypatch) -> None:
     assert adapter._attempt_timeout == 10.0
 
 
+@pytest.mark.parametrize("api_key", ["org-key", None])
+def test_house_metrics_come_from_the_models_on_hails_key(monkeypatch, api_key) -> None:
+    """By the model that served, never by name: the org's has a house name."""
+    from hailhq.core.config import settings
+
+    monkeypatch.setattr(settings, "anthropic_model", "claude-sonnet-5-5")
+    monkeypatch.setattr(settings, "anthropic_api_key", "house-key")
+    org = ResolvedLayer(
+        "anthropic", api_key, {"model": "claude-sonnet-5-5"}, fallback_enabled=True
+    )
+    seen: list[str] = []
+    adapter = build_llm(None, org, on_house_metrics=seen.append)
+    own, house, *_ = adapter._llm_instances
+    assert own.model == house.model
+    own.emit("metrics_collected", "own")
+    house.emit("metrics_collected", "house")
+    assert seen == (["house"] if api_key else ["own", "house"])
+
+
 @pytest.mark.parametrize(
     ("google_model", "google_cloud_project"),
     [("", "test-project"), ("gemini-3.5-flash-lite", "")],

@@ -13,7 +13,7 @@ from unittest.mock import AsyncMock
 
 import pytest
 from hailhq.core.agent_tools import calendar as cal_tools
-from hailhq.core.agent_tools import send_email, send_sms
+from hailhq.core.agent_tools import read_email, send_email, send_sms
 from hailhq.core.agent_tools.email_run import email_run_tools
 from hailhq.core.agent_tools.spec import NO_CALL, ToolContext
 from hailhq.core.config import settings
@@ -34,8 +34,11 @@ from hailhq.core.models import (
 from hailhq.core.prompts import EMAIL_SENDS_TRIED_LINE
 from hailhq.core.secret_cipher import SecretCipher, generate_key
 from hailhq.voicebot import emailbot
-from hailhq.voicebot.chat_loop import run_chat
-from hailhq.voicebot.pipeline import ProviderKeyError
+from hailhq.voicebot.chat_loop import NO_WORK_LEFT, run_chat
+from hailhq.voicebot.pipeline import ProviderKeyError, ResolvedLayer
+from hailhq.voicebot.tools import wrap_tool
+from livekit.agents import llm as agents_llm
+from livekit.agents.llm import FunctionToolCall
 from opentelemetry import metrics
 from opentelemetry.sdk.metrics import MeterProvider
 from opentelemetry.sdk.metrics.export import InMemoryMetricReader
@@ -154,7 +157,7 @@ def _use(monkeypatch: pytest.MonkeyPatch, llm) -> None:
         return {}
 
     monkeypatch.setattr(emailbot, "resolve_org_configs", fake_resolve)
-    monkeypatch.setattr(emailbot, "build_llm", lambda cfg, org=None: llm)
+    monkeypatch.setattr(emailbot, "build_llm", lambda *a, **k: llm)
 
 
 async def _state(session, email_id) -> str | None:
@@ -171,7 +174,7 @@ async def test_reply_once_posts_the_model_text(async_session, monkeypatch) -> No
 
     api.post.assert_awaited_once_with(
         "/internal/agent/reply-email",
-        {"email_id": str(email_id), "body": "Happy to help."},
+        {"email_id": str(email_id), "body": "Happy to help.", "hail_model": True},
     )
     assert await _state(async_session, email_id) == "done"
     assert await emailbot.reply_once(api) is False
@@ -415,7 +418,8 @@ async def test_a_retry_after_a_tool_send_has_no_tools(
     assert "Earlier private note" in text
     assert "Search older mail with read_email" not in text
     api.post.assert_awaited_once_with(
-        "/internal/agent/reply-email", {"email_id": str(email_id), "body": "Done."}
+        "/internal/agent/reply-email",
+        {"email_id": str(email_id), "body": "Done.", "hail_model": True},
     )
 
 
@@ -1051,7 +1055,9 @@ async def test_reply_reports_actual_outcome_with_bounded_metrics(
     )
     prepared = "sender_unverified" if case == "refused" else ([], [])
     monkeypatch.setattr(emailbot, "_prepare", AsyncMock(return_value=prepared))
-    generation = AsyncMock(return_value="" if case == "empty" else "private reply")
+    generation = AsyncMock(
+        return_value=("" if case == "empty" else "private reply", True)
+    )
     if case == "model_error":
         generation.side_effect = RuntimeError("private message")
     if case == "bad_key":
@@ -1246,7 +1252,7 @@ async def test_expanded_tool_workflow_can_finish_after_old_three_round_budget(
 
     async def generation(*args):
         await asyncio.sleep(0.2)
-        return "The searched file is attached."
+        return "The searched file is attached.", True
 
     monkeypatch.setattr(emailbot, "generate_reply", generation)
     claimed = SimpleNamespace(
@@ -1257,5 +1263,190 @@ async def test_expanded_tool_workflow_can_finish_after_old_three_round_budget(
     await emailbot._reply_claimed(api, claimed)
     api.post.assert_awaited_once_with(
         "/internal/agent/reply-email",
-        {"email_id": str(claimed.email.id), "body": "The searched file is attached."},
+        {
+            "email_id": str(claimed.email.id),
+            "body": "The searched file is attached.",
+            "hail_model": True,
+        },
     )
+
+
+def _metrics(*, prompt=0, cached=0, written=0, out=0):
+    return SimpleNamespace(
+        prompt_tokens=prompt,
+        prompt_cached_tokens=cached,
+        cache_creation_tokens=written,
+        completion_tokens=out,
+    )
+
+
+def _own(*, api_key="key"):
+    return ResolvedLayer("anthropic", api_key, {"model": "own-model"}, False)
+
+
+def _call(name="search_knowledge", **args):
+    return FunctionToolCall(name=name, arguments=json.dumps(args), call_id="c")
+
+
+def test_reply_work_weighs_tokens_and_leaves_room_for_the_answer() -> None:
+    work = emailbot.ReplyWork(None)
+    work.add(_metrics(prompt=10_000, cached=2_000, written=4_000, out=1_000))
+    assert work.used == 4_000 + 100 + 5_000 + 5_000
+    read = _call("read_email", email_id="e", attachment_id="a")
+    room = emailbot.EMAIL_REPLY_WORK - emailbot.ANSWER_WORK
+    work.used = room
+    assert work.has_room([_call()])
+    assert work.has_room([_call("read_email", query="receipt")])
+    assert not work.has_room([read])
+    work.used = room - emailbot.FILE_WORK
+    assert work.has_room([read]) and not work.has_room([read, read])
+
+
+def test_reply_work_on_the_workspaces_own_model() -> None:
+    """Its own model has no limit; one of Hail's models taking over counts."""
+    work = emailbot.ReplyWork(_own())
+    assert not work.hail_model and work.has_room([_call()])
+    work.add(_metrics(prompt=emailbot.EMAIL_REPLY_WORK))
+    assert work.hail_model and not work.has_room([_call()])
+    # The workspace picked a model but runs it on Hail's key.
+    assert emailbot.ReplyWork(_own(api_key=None)).hail_model
+
+
+class _CutOffStream(agents_llm.LLMStream):
+    async def _run(self) -> None:
+        delta = agents_llm.ChoiceDelta(role="assistant", content="So far")
+        self._event_ch.send_nowait(agents_llm.ChatChunk(id="r", delta=delta))
+        await asyncio.sleep(60)  # the usage would come at the end
+
+
+class _CutOffLLM(agents_llm.LLM):
+    def chat(self, *, chat_ctx, tools=None, conn_options, **_kwargs):
+        return _CutOffStream(
+            self, chat_ctx=chat_ctx, tools=tools or [], conn_options=conn_options
+        )
+
+
+async def test_a_file_read_stopped_part_way_counts_as_work() -> None:
+    """The library reports such a request with no tokens."""
+    work = emailbot.ReplyWork(None)
+    model = _CutOffLLM()
+    model.on("metrics_collected", work.add)
+    chain = agents_llm.FallbackAdapter([model])
+    with pytest.raises(TimeoutError):
+        async with asyncio.timeout(0.2):
+            async with chain.chat(chat_ctx=agents_llm.ChatContext.empty()) as stream:
+                async for _ in stream:
+                    pass
+    assert work.used == emailbot.FILE_WORK
+
+
+@pytest.mark.parametrize("acts", [False, True])
+async def test_a_full_reply_reads_no_more_but_still_sends(acts) -> None:
+    llm = ScriptedLLM(
+        [
+            ("tool", "read_email", "{}"),
+            ("tool", "read_email", "{}"),
+            ("text", "What I found."),
+        ]
+    )
+    ran = AsyncMock(return_value=("a page", False))
+    tool = wrap_tool(read_email.SPEC, SimpleNamespace(call_id=None))
+    rooms = iter([True, False])
+    text = await run_chat(
+        llm,
+        [{"role": "user", "content": "Hi"}],
+        [tool],
+        ran,
+        max_rounds=6,
+        log_label="t",
+        has_room=lambda _calls: next(rooms),
+        runs_when_full=lambda _call: acts,
+    )
+    assert text == "What I found."
+    assert ran.await_count == 1 + acts
+    assert [c["tool_choice"] for c in llm.calls] == ["auto", "auto", "none"]
+    outputs = [i for i in llm.calls[-1]["items"] if i.type == "function_call_output"]
+    assert [o.output for o in outputs] == [
+        "a page",
+        "a page" if acts else NO_WORK_LEFT,
+    ]
+
+
+async def test_files_asked_for_at_once_are_read_while_they_fit() -> None:
+    asked = [
+        FunctionToolCall(
+            name="read_email",
+            arguments=json.dumps({"email_id": "e", "attachment_id": str(n)}),
+            call_id=str(n),
+        )
+        for n in range(3)
+    ]
+    seen: list[list[str]] = []
+
+    class ThreeReads:
+        def chat(self, *, chat_ctx, **_kwargs):
+            seen.append(
+                [i.output for i in chat_ctx.items if i.type == "function_call_output"]
+            )
+            delta = SimpleNamespace(
+                content=None if len(seen) == 1 else "Two of three.",
+                tool_calls=asked if len(seen) == 1 else [],
+            )
+
+            @asynccontextmanager
+            async def stream():
+                async def chunks():
+                    yield SimpleNamespace(delta=delta)
+
+                yield chunks()
+
+            return stream()
+
+        async def aclose(self):
+            pass
+
+    ran = AsyncMock(return_value=("a page", False))
+    text = await run_chat(
+        ThreeReads(),
+        [{"role": "user", "content": "Hi"}],
+        [],
+        ran,
+        max_rounds=6,
+        log_label="t",
+        has_room=emailbot.ReplyWork(None).has_room,
+    )
+    assert text == "Two of three."
+    assert [c.args[0].call_id for c in ran.await_args_list] == ["0", "1"]
+    assert seen[-1] == ["a page", "a page", NO_WORK_LEFT]
+
+
+@pytest.mark.parametrize("took_over", [False, True])
+async def test_a_tool_send_says_whose_model_worked(took_over) -> None:
+    claimed = SimpleNamespace(
+        email=SimpleNamespace(id=uuid.uuid4()),
+        agent=SimpleNamespace(organization_id=uuid.uuid4()),
+    )
+    api = SimpleNamespace(post=AsyncMock(return_value={"ok": True, "spoken": "Sent."}))
+    work = emailbot.ReplyWork(_own())
+    tctx = emailbot._tool_context(claimed, api, work)
+    if took_over:
+        work.add(_metrics(prompt=100))
+    args = {"recipient_name": "sender", "subject": "Hi", "body_text": "Your file."}
+    await send_email.SPEC.execute(tctx, args)
+    assert api.post.await_args.args[1].get("hail_model", False) is took_over
+
+
+@pytest.mark.parametrize("own,want", [(None, True), (_own(), False)])
+async def test_the_reply_says_whose_model_wrote_it(
+    async_session, monkeypatch, own, want
+) -> None:
+    await _seed(async_session)
+    _use(monkeypatch, ScriptedLLM([("text", "Yes.")]))
+
+    async def configs(_org):
+        return {"llm": own} if own else {}
+
+    monkeypatch.setattr(emailbot, "resolve_org_configs", configs)
+    api = SimpleNamespace(post=AsyncMock(return_value={"state": "done"}))
+    assert await emailbot.reply_once(api)
+    assert api.post.await_args.args[1]["hail_model"] is want

@@ -1690,6 +1690,25 @@ async def test_a_reply_to_a_call_follow_up_is_answered_under_members(
 
 
 @pytest.mark.asyncio
+async def test_a_written_answer_needs_only_its_emails_funds(async_session, monkeypatch):
+    """Funds for the model are asked before it works, never after."""
+
+    async def has_funds(_db, _org, use):
+        return use == "email"
+
+    monkeypatch.setattr(email_agent, "has_funds", has_funds)
+    org, _agent, domain = await _seed(async_session)
+    sent = await _sent_on_call(async_session, org, domain)
+    row = await _ingest(async_session, _reply_to(sent), envelope_from=CALLER)
+    route = await email_agent.email_route(async_session, domain, None)
+    refusal = await email_agent.run_refusal(
+        async_session, route, row, before_model=True
+    )
+    assert refusal == "insufficient_funds"
+    assert await email_agent.run_refusal(async_session, route, row) is None
+
+
+@pytest.mark.asyncio
 async def test_a_call_follow_up_does_not_open_an_email_inbox_agent(
     async_session, monkeypatch
 ):

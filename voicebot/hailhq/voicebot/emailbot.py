@@ -68,9 +68,15 @@ from hailhq.voicebot.knowledge import (
     with_knowledge,
     worth_searching,
 )
-from hailhq.voicebot.pipeline import ProviderKeyError, build_llm, resolve_org_configs
+from hailhq.voicebot.pipeline import (
+    ProviderKeyError,
+    ResolvedLayer,
+    build_llm,
+    resolve_org_configs,
+)
 from hailhq.voicebot.tools import wrap_tool
 from livekit.agents.llm import FunctionToolCall
+from livekit.agents.metrics import LLMMetrics
 from opentelemetry.trace import StatusCode
 from sqlalchemy import select
 
@@ -79,11 +85,60 @@ logger = logging.getLogger("hailhq.voicebot.emailbot")
 TOOL_FAILED = "That did not work."
 # Search, open a result, inspect a file, then send it without inflating context.
 EMAIL_TOOL_ROUNDS = 6
+# The most model work one reply may use, in plain input tokens (ReplyWork).
+# The last answer may pass it a little: its length is not known before.
+EMAIL_REPLY_WORK = 95_000
+# What must still fit before more tools run: the next answer, and each file read.
+ANSWER_WORK = 14_000
+FILE_WORK = 36_000
 
-__all__ = ["TOOL_FAILED", "generate_reply", "reply_once"]
+__all__ = ["TOOL_FAILED", "ReplyWork", "generate_reply", "reply_once"]
 
 
-def _tool_context(claimed: ClaimedEmailReply, api: AgentApiClient) -> ToolContext:
+class ReplyWork:
+    """The model work of one reply, file reads included, and whose model did it.
+
+    Work is counted in plain input tokens, weighted like the providers' list
+    prices: a cached token is a twentieth, a token written to the cache one and
+    a quarter, an output token five. A reply on the workspace's own model has
+    no limit, unless one of Hail's models takes over for it."""
+
+    def __init__(self, own: ResolvedLayer | None) -> None:
+        self.used = 0.0
+        # True when a model Hail pays for did any of the work. Without a key
+        # of its own, the workspace's model runs on Hail's.
+        self.hail_model = own is None or own.api_key is None
+
+    def add(self, metrics: LLMMetrics) -> None:
+        """One request Hail paid for (``build_llm``'s ``on_house_metrics``)."""
+        self.hail_model = True
+        if not metrics.prompt_tokens:
+            # A request stopped part way (a file read's time or size limit)
+            # reports no tokens, but was paid for: count a whole file read.
+            self.used += FILE_WORK
+            return
+        cached, written = metrics.prompt_cached_tokens, metrics.cache_creation_tokens
+        self.used += (
+            metrics.prompt_tokens
+            - cached
+            - written
+            + cached / 20
+            + written * 1.25
+            + metrics.completion_tokens * 5
+        )
+
+    def has_room(self, calls: list[FunctionToolCall]) -> bool:
+        files = sum(
+            call.name == "read_email" and bool(tool_args(call).get("attachment_id"))
+            for call in calls
+        )
+        needed = self.used + files * FILE_WORK + ANSWER_WORK
+        return not self.hail_model or needed <= EMAIL_REPLY_WORK
+
+
+def _tool_context(
+    claimed: ClaimedEmailReply, api: AgentApiClient, work: ReplyWork
+) -> ToolContext:
     """The run's tools are bound to the row, never to the model's arguments."""
     return ToolContext(
         call_id=None,
@@ -92,6 +147,7 @@ def _tool_context(claimed: ClaimedEmailReply, api: AgentApiClient) -> ToolContex
         hangup=None,
         send_dtmf=None,
         inbound_email_id=claimed.email.id,
+        hail_model=lambda: work.hail_model,
     )
 
 
@@ -131,13 +187,24 @@ async def generate_reply(
     messages: list[dict[str, Any]],
     specs: list[ToolSpec],
     api: AgentApiClient,
-) -> str:
-    """The model's reply over the chat, trimmed to the reply cap."""
+) -> tuple[str, bool]:
+    """The model's reply over the chat, trimmed to the reply cap, and whether
+    a model Hail pays for worked on it."""
     org_cfgs = await resolve_org_configs(claimed.agent.organization_id)
-    llm = build_llm(None, org_cfgs.get("llm"))
-    tctx = _tool_context(claimed, api)
+    own = org_cfgs.get("llm")
+    work = ReplyWork(own)
+    llm = build_llm(None, own, on_house_metrics=work.add)
+    tctx = _tool_context(claimed, api, work)
     by_name = {s.name: s for s in specs}
     tool_time = HttpToolTime()
+
+    def acts(call: FunctionToolCall) -> bool:
+        """A send or a booking adds little for the model to read, and the
+        person may have asked for just that."""
+        spec = by_name.get(call.name)
+        return (
+            spec is not None and spec.risk_tier != "read_only" and not spec.reads_only
+        )
 
     async def run_tool(call: FunctionToolCall) -> tuple[str, bool]:
         return await tool_time.run(
@@ -152,8 +219,10 @@ async def generate_reply(
         run_tool,
         max_rounds=EMAIL_TOOL_ROUNDS if specs else 1,
         log_label=f"email_id={claimed.email.id}",
+        has_room=work.has_room,
+        runs_when_full=acts,
     )
-    return text[:MAX_REPLY_CHARS]
+    return text[:MAX_REPLY_CHARS], work.hail_model
 
 
 async def _prepare(
@@ -168,7 +237,7 @@ async def _prepare(
         # The route reads the rules for a reply that exists, and owns its row.
         if await prior_reply(db, email) is not None:
             return None
-        refusal = await run_refusal(db, claimed.route, email)
+        refusal = await run_refusal(db, claimed.route, email, before_model=True)
         if refusal is not None:
             return refusal
         # Asked every time: under "members" a caller answering a call's
@@ -357,10 +426,10 @@ async def _reply_claimed(
                 logger.info("email_id=%s not answered: %s", email.id, prepared)
                 await settle(claimed, "skipped", reason=prepared)
                 return True
-            payload: dict[str, str] = {"email_id": str(email.id)}
+            payload: dict[str, Any] = {"email_id": str(email.id)}
             if prepared is not None:
                 messages, specs = prepared
-                text = await asyncio.wait_for(
+                text, hail_model = await asyncio.wait_for(
                     generate_reply(claimed, messages, specs, api),
                     timeout=LLM_TIMEOUT_SECONDS * EMAIL_TOOL_ROUNDS
                     + HTTP_TOOL_BUDGET_SECONDS,
@@ -370,6 +439,7 @@ async def _reply_claimed(
                     await settle(claimed, "skipped", reason="empty_reply")
                     return True
                 payload["body"] = text
+                payload["hail_model"] = hail_model
         except ProviderKeyError as exc:
             report.error(exc)
             # A missing or bad key does not fix itself: no retry.

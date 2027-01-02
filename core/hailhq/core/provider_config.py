@@ -30,6 +30,7 @@ __all__ = [
     "LLMParams",
     "STTParams",
     "TTSParams",
+    "answers_on_own_model",
     "last4",
     "load_org_provider_configs",
     "provider_cipher",
@@ -188,6 +189,17 @@ async def load_org_provider_configs(
         .all()
     )
     return {row.layer: row for row in rows}
+
+
+async def answers_on_own_model(session: AsyncSession, organization_id: UUID) -> bool:
+    """True when the workspace's texts and emails only ever run on its own model
+    and key: with the fallback on, one of Hail's models can answer instead."""
+    row = (await load_org_provider_configs(session, organization_id)).get("llm")
+    return (
+        row is not None
+        and row.encrypted_api_key is not None
+        and not row.fallback_enabled
+    )
 
 
 async def own_tts_key_provider(

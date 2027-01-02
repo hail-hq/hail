@@ -76,7 +76,7 @@ __all__ = [
 ]
 
 Feature = Literal["porting", "connected_phone_systems", "integrations"]
-PlanUse = Literal["call", "text", "email"]
+PlanUse = Literal["call", "text", "email", "email_reply"]
 
 # The tiers that include each paid feature. A new feature is one entry here.
 FEATURE_TIERS: Final[dict[str, frozenset[str]]] = {
@@ -193,7 +193,8 @@ async def current_allowance(
 
 
 def _covers(row: PlanAllowance, use: PlanUse, country: str | None) -> bool:
-    if use == "call":
+    # An email the agent answers uses plan minutes, like a call.
+    if use in ("call", "email_reply"):
         return Decimal(row.used_minutes) < Decimal(row.included_minutes)
     if use == "text":
         return (
@@ -213,8 +214,8 @@ async def plan_covers(
     now: datetime | None = None,
 ) -> bool:
     """True when the plan is on and this month still includes ``use``: call
-    minutes, texts to ``country`` (only the month's ``text_countries``), or
-    emails. The raters raise the used amounts on a schedule, so this reads
+    minutes (also for an email the agent answers), texts to ``country`` (only
+    the month's ``text_countries``), or emails. The raters raise the used amounts on a schedule, so this reads
     them a few minutes late; a small overrun is paid from credits."""
     row = await current_allowance(db, organization_id, now=now)
     return row is not None and _covers(row, use, country)

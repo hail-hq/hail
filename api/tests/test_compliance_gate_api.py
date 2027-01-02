@@ -9,7 +9,7 @@ from email.message import EmailMessage
 
 import httpx
 import pytest
-from hailhq.core.compliance_gate import add_suppression
+from hailhq.core.compliance_gate import add_suppression, check_email_allowed
 from hailhq.core.config import settings
 from hailhq.core.email_mime import parse_mime
 from hailhq.core.models import ApiKey, AuditLog, Call, Email, Suppression, UsageEvent
@@ -428,6 +428,25 @@ async def test_post_calls_blocks_after_hourly_velocity_cap(
 
     rows = (await async_session.execute(select(Call))).scalars().all()
     assert rows == []
+
+
+async def test_an_answered_emails_extra_row_is_no_email_for_the_velocity_cap(
+    async_session: AsyncSession, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(settings, "hail_velocity_email_per_hour", 2)
+    org_id = uuid.uuid4()
+
+    async def allowed_after(ref: str) -> bool:
+        async_session.add(
+            UsageEvent(organization_id=org_id, channel="email", units=1, ref=ref)
+        )
+        await async_session.commit()
+        gate = await check_email_allowed(async_session, org_id, ["bob@example.com"])
+        return gate.allowed
+
+    assert await allowed_after(f"email:{uuid.uuid4()}")
+    assert await allowed_after(f"email-reply:{uuid.uuid4()}")
+    assert not await allowed_after(f"email:{uuid.uuid4()}")
 
 
 async def test_post_emails_blocks_after_hourly_velocity_cap(
