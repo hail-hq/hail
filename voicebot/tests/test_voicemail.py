@@ -911,3 +911,83 @@ async def test_no_person_check_once_proven_or_without_a_checker() -> None:
     unchecked.check_person("Hello?")
     assert proven._person_check is None and unchecked._person_check is None
     assert seen == []
+
+
+class _Said:
+    def __init__(self, interrupted: bool) -> None:
+        self.interrupted = interrupted
+
+
+class _OneLineSession:
+    """A session whose speech ends whole or cut. Like LiveKit's, waiting for
+    a cut speech raises nothing: it returns the handle."""
+
+    def __init__(self, *, cut: bool) -> None:
+        self.cut = cut
+        self.said: list[str] = []
+
+    async def say(self, text: str, *, allow_interruptions: bool) -> _Said:
+        assert allow_interruptions is False
+        self.said.append(text)
+        return _Said(self.cut)
+
+
+async def test_a_notice_cut_by_a_hang_up_is_not_a_message_left(monkeypatch) -> None:
+    """The box hangs up during the AI notice: nothing is on the recording,
+    so the call does not end as a voicemail left."""
+    monkeypatch.setattr(voicemail_mod, "wait_for_tone", _no_wait)
+    line = _Line()
+    session = _OneLineSession(cut=True)
+
+    async def say(text: str) -> None:
+        await voicemail_mod.say_whole(session, text)
+
+    line.say = say  # type: ignore[method-assign]
+    await _handle(line)(None)
+    assert session.said
+    assert "marked" not in line.events
+    assert line.events[-1] == "hang up"
+
+
+async def test_a_notice_that_plays_whole_raises_nothing() -> None:
+    await voicemail_mod.say_whole(_OneLineSession(cut=False), "An AI is calling.")
+
+
+async def test_the_menu_tool_presses_no_key_once_the_box_is_reported() -> None:
+    """A phone menu reply that reports the box and also presses the key for
+    leaving a message: reached_voicemail presses it, the menu's own keypad
+    tool does not, in that reply or any later one."""
+    pressed: list[str] = []
+
+    async def send_key(digit: str) -> None:
+        pressed.append(digit)
+
+    handle = _handle(_Line())
+    replies = {"now": _Said(False)}
+    press = voicemail_mod.menu_key_sender(
+        handle, send_key, lambda: replies["now"], handle.call_id
+    )
+    await press("1")
+    assert pressed == ["1"]
+    # The report streams in this reply: its key press is the voicemail's.
+    handle.reported_in.add(replies["now"])
+    await press("2")
+    assert pressed == ["1"]
+    # Another reply, no report in it, the box not decided: pressed.
+    replies["now"] = _Said(False)
+    await press("3")
+    assert pressed == ["1", "3"]
+    handle.decided = True
+    await press("4")
+    assert pressed == ["1", "3"]
+
+
+async def test_the_menu_tool_presses_keys_on_a_call_without_voicemail() -> None:
+    pressed: list[str] = []
+
+    async def send_key(digit: str) -> None:
+        pressed.append(digit)
+
+    press = voicemail_mod.menu_key_sender(None, send_key, lambda: None, "call")
+    await press("5")
+    assert pressed == ["5"]

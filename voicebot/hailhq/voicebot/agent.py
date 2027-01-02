@@ -272,7 +272,12 @@ from hailhq.voicebot.tools import (
 from hailhq.voicebot.tools import (
     keep_turn as keep_agent_turn,
 )
-from hailhq.voicebot.voicemail import Voicemail, track_frames
+from hailhq.voicebot.voicemail import (
+    Voicemail,
+    menu_key_sender,
+    say_whole,
+    track_frames,
+)
 from livekit import rtc
 from livekit.agents import Agent, JobContext, JobProcess, StopResponse, room_io
 from livekit.agents.llm import LLM, LLMError, Tool
@@ -5617,12 +5622,7 @@ async def _run_call(
         await stop_menu_prompts(session, call_id)
 
     async def say_notice(text: str) -> None:
-        handle = await session.say(text, allow_interruptions=False)
-        # Waiting for a line that was cut (the other side hung up, the
-        # session closed) does not raise: a notice that did not play in full
-        # is not on the recording (voicemail.py then counts no message).
-        if getattr(handle, "interrupted", False):
-            raise RuntimeError("the voicemail notice was cut")
+        await say_whole(session, text)
 
     async def speak_voicemail_message(instructions: str) -> None:
         # A turn with no tools: the model cannot end the call before the
@@ -5689,21 +5689,11 @@ async def _run_call(
         )
     )
 
-    async def press_menu_key(digit: str) -> None:
-        # The phone menu's own keypad tool (amd.menu_keypad_tool) is not one
-        # of the call's tools, so tools._voicemail_took_over never sees it.
-        # Once the box is reported, in this reply or before it, the key for
-        # leaving a message is reached_voicemail's to press: a second press
-        # would land in the mailbox's own menu.
-        reply = _SpeechHandleContextVar.get(None)
-        if voicemail is not None and (
-            voicemail.decided or (reply is not None and reply in voicemail.reported_in)
-        ):
-            logger.info(
-                "call_id=%s menu key ignored: the call reached voicemail", call_id
-            )
-            return
-        await send_key(digit)
+    # The phone menu's own keypad tool presses nothing once the box is
+    # reported (voicemail.menu_key_sender).
+    press_menu_key = menu_key_sender(
+        voicemail, send_key, lambda: _SpeechHandleContextVar.get(None), call_id
+    )
 
     try:
         agent_tools, agent_api = await build_tools_safely(

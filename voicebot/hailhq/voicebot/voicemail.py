@@ -460,6 +460,12 @@ class Voicemail:
         self._mark_left()
         await self._end_call()
 
+    def took_over(self, reply: Any) -> bool:
+        """True once the model reported the box, or when ``reply`` (a speech
+        handle) holds the report: Hail then leaves the message (or hangs up)
+        and ends the call itself, so nothing else of that reply runs."""
+        return self.decided or (reply is not None and reply in self.reported_in)
+
     async def _finish(self, answered: bool) -> None:
         """End a call that left no message. One a person answered before
         the box ends as a call that reached voicemail; one only a machine
@@ -530,3 +536,37 @@ class _NoMailbox(Exception):
 
 
 __all__ = ["Voicemail", "tone_bin", "track_frames", "wait_for_tone"]
+
+
+async def say_whole(session: Any, text: str) -> None:
+    """Say ``text`` into the recording, and raise when it was cut. Waiting
+    for a line that was cut (the other side hung up, the session closed) does
+    not raise by itself, and a notice that did not play in full is not on the
+    recording: ``Voicemail`` then counts no message left."""
+    handle = await session.say(text, allow_interruptions=False)
+    if handle.interrupted:
+        raise RuntimeError("the voicemail notice was cut")
+
+
+def menu_key_sender(
+    voicemail: Voicemail | None,
+    send_key: Callable[[str], Awaitable[None]],
+    reply_of: Callable[[], Any],
+    call_id: Any,
+) -> Callable[[str], Awaitable[None]]:
+    """The key sender of the phone menu's own keypad tool. That tool is not
+    one of the call's tools, so the guard that ignores every other tool once
+    the box is reported never sees it. Once the box is reported, in this
+    reply (``reply_of()``) or before it, the key for leaving a message is
+    reached_voicemail's to press: a second press would land in the mailbox's
+    own menu."""
+
+    async def press(digit: str) -> None:
+        if voicemail is not None and voicemail.took_over(reply_of()):
+            logger.info(
+                "call_id=%s menu key ignored: the call reached voicemail", call_id
+            )
+            return
+        await send_key(digit)
+
+    return press

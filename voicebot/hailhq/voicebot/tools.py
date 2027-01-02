@@ -607,7 +607,7 @@ def _voicemail_took_over(spec: ToolSpec, tctx: ToolContext, context: Any) -> boo
     if spec.name == reached_voicemail.NAME or not isinstance(handle, Voicemail):
         return False
     reply = getattr(context, "speech_handle", None)
-    return handle.decided or (reply is not None and reply in handle.reported_in)
+    return handle.took_over(reply)
 
 
 def _unmark_report(spec: ToolSpec, tctx: ToolContext, context: Any) -> None:
