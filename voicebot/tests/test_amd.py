@@ -664,8 +664,9 @@ class _FakeAmdSession:
     def say(self, text: str, *, allow_interruptions: bool = True) -> Any:
         self.say_calls.append(text)
 
-        async def _resolve() -> None:
-            return None
+        async def _resolve() -> Any:
+            # Like LiveKit: waiting for a speech returns its handle.
+            return SimpleNamespace(interrupted=False)
 
         return _resolve()
 
