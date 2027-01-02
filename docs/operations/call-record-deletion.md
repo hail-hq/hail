@@ -104,7 +104,8 @@ aws s3 ls "s3://<recordings bucket>/<recording_key>"
 
 The second command prints nothing when the object is gone. Keys under
 `recordings/7d/` and `recordings/30d/` also expire on their own after 7 or
-30 days, and `recordings/365d/` after a year
+30 days, and `recordings/365d/` after a year; `recordings-kept/` never
+expires by itself
 ([`s3_assets.tf`](../../infra/terraform/s3_assets.tf) lifecycle rules).
 Delete it now anyway.
 

@@ -10,7 +10,9 @@ from __future__ import annotations
 import json
 import uuid
 from datetime import datetime, timezone
+from unittest.mock import Mock
 
+import pytest
 from hailhq.core.dsar import (
     delete_recipient_data,
     export_recipient_data,
@@ -27,8 +29,11 @@ from hailhq.core.models import (
     PhoneNumber,
     Sms,
     Suppression,
+    WebhookDelivery,
+    WebhookSubscription,
     WelcomeCall,
 )
+from hailhq.core.schemas import TRANSCRIPT_ERASED_META
 from hailhq.core.testing.numbers import unique_e164
 from sqlalchemy import select
 
@@ -657,3 +662,133 @@ async def test_spoken_turns_are_exported_and_cleared(async_session):
         await async_session.refresh(row)
     assert rows[0].payload == {}
     assert rows[1].payload == {"text": "My name is Sam."}
+
+
+async def test_the_persons_calls_get_the_same_clear_as_the_transcript_setting(
+    async_session,
+):
+    """One function says what cleared means: the words of each turn, what
+    the agent passed to its tools, the pickup words, the stored summary
+    event and the mark. Another person's call is left alone."""
+    org_id = uuid.uuid4()
+    call = await _make_call(async_session, org_id, to_e164=PHONE)
+    other = await _make_call(async_session, org_id, to_e164=unique_e164())
+    tool = {
+        "calls": [
+            {
+                "name": "book",
+                "ok": True,
+                "arguments": {"name": "Sam Lee"},
+                "result": "Booked for Sam Lee.",
+            }
+        ]
+    }
+    rows = []
+    for c in (call, other):
+        rows += [
+            CallEvent(call_id=c.id, kind="agent_turn", payload={"text": "Hello."}),
+            CallEvent(call_id=c.id, kind="tool_call", payload=tool),
+            CallEvent(
+                call_id=c.id,
+                kind="amd_result",
+                payload={"result": "human", "transcript": "Sam speaking."},
+            ),
+        ]
+    async_session.add_all(rows)
+    subscription = WebhookSubscription(
+        organization_id=org_id,
+        target_url="https://example.com/hook",
+        secret_encrypted="s",
+        event_types=["call.summarized"],
+    )
+    async_session.add(subscription)
+    await async_session.flush()
+    deliveries = [
+        WebhookDelivery(
+            subscription_id=subscription.id,
+            event_type="call.summarized",
+            event_id=c.id,
+            status="succeeded",
+            response_status=200,
+            response_body="Sam Lee moved the appointment.",
+            payload={
+                "type": "call.summarized",
+                "data": {
+                    "id": str(c.id),
+                    "transcript": [{"role": "user", "text": "I am Sam Lee."}],
+                    "summary": "Sam Lee moved the appointment.",
+                },
+            },
+        )
+        for c in (call, other)
+    ]
+    async_session.add_all(deliveries)
+    await async_session.commit()
+
+    summary = await delete_recipient_data(async_session, PHONE)
+    assert summary.calls_scrubbed == 1
+    for row in (*rows, *deliveries, call, other):
+        await async_session.refresh(row)
+    turn, tools, pickup = rows[:3]
+    assert turn.payload == {}
+    assert tools.payload == {"calls": [{"name": "book", "ok": True}]}
+    assert pickup.payload == {"result": "human"}
+    mine, theirs = deliveries
+    assert mine.payload["data"] == {
+        "id": str(call.id),
+        "transcript": [],
+        "summary": None,
+    }
+    assert mine.response_body is None
+    assert call.transcript is None
+    assert TRANSCRIPT_ERASED_META in call.metadata_
+
+    assert rows[3].payload == {"text": "Hello."}
+    assert rows[4].payload == tool
+    assert rows[5].payload["transcript"] == "Sam speaking."
+    assert theirs.payload["data"]["summary"] == "Sam Lee moved the appointment."
+    assert theirs.response_body
+    assert TRANSCRIPT_ERASED_META not in (other.metadata_ or {})
+
+
+@pytest.mark.parametrize(
+    "key",
+    ["recordings/30d/org/call/audio.ogg", "recordings-kept/org/call/audio.ogg"],
+)
+async def test_the_persons_recording_is_deleted_whatever_its_folder(
+    async_session, monkeypatch, key
+):
+    """A recording kept while the account is open has no storage rule that
+    expires it: the erase deletes the object by the key on the call."""
+    storage = Mock()
+    monkeypatch.setattr("hailhq.core.recordings.recording_storage", lambda: storage)
+    call = await _make_call(async_session, uuid.uuid4(), to_e164=PHONE)
+    call.recording_s3_key = key
+    call.metadata_ = {"recording_enabled": True, "recording_status": "ready"}
+    await async_session.commit()
+
+    await delete_recipient_data(async_session, PHONE)
+    await async_session.commit()
+    await async_session.refresh(call)
+    storage.delete_object.assert_called_once()
+    assert storage.delete_object.call_args.kwargs["Key"] == key
+    assert call.recording_s3_key is None
+    assert call.metadata_["recording_status"] == "erased"
+    assert TRANSCRIPT_ERASED_META in call.metadata_
+
+
+async def test_a_live_call_of_the_person_is_cleared_and_left_to_the_sweep(
+    async_session,
+):
+    call = await _make_call(async_session, uuid.uuid4(), to_e164=PHONE)
+    call.status, call.end_reason = "in_progress", None
+    async_session.add(
+        CallEvent(call_id=call.id, kind="user_turn", payload={"text": "I am Sam."})
+    )
+    await async_session.commit()
+    await delete_recipient_data(async_session, PHONE)
+    await async_session.commit()
+    await async_session.refresh(call)
+    assert call.transcript is None
+    assert TRANSCRIPT_ERASED_META not in call.metadata_
+    assert call.metadata_["transcript_retention_days"] == 0

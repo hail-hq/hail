@@ -59,7 +59,21 @@ class OrganizationCallSettings(Base):
     # NULL = the service default (HAIL_VOICE_MAX_DURATION_SECONDS).
     max_duration_seconds: Mapped[int | None] = mapped_column(Integer, nullable=True)
     recording_enabled: Mapped[bool | None] = mapped_column(Boolean, nullable=True)
-    recording_retention_days: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    # Days a recording is kept. NULL = while the account is open. A row
+    # saved without it gets 30 days.
+    recording_retention_days: Mapped[int | None] = mapped_column(
+        Integer, server_default=text("30"), nullable=True
+    )
+    # Whether a call's transcript and summary are kept after it ends
+    # (hailhq.core.transcripts). Off = cleared when the call ends.
+    transcript_enabled: Mapped[bool] = mapped_column(
+        Boolean, server_default=text("TRUE"), nullable=False
+    )
+    # Days they are kept, while kept at all. NULL = while the account is
+    # open.
+    transcript_retention_days: Mapped[int | None] = mapped_column(
+        Integer, nullable=True
+    )
     # When an owner saved the recording choice. NULL = still the default the
     # row was created with, so onboarding asks once.
     recording_confirmed_at: Mapped[datetime | None] = mapped_column(
@@ -87,6 +101,11 @@ class OrganizationCallSettings(Base):
         CheckConstraint(
             "recording_retention_days IS NULL OR recording_retention_days IN (7, 30, 365)",
             name="organization_recording_retention_days_check",
+        ),
+        CheckConstraint(
+            "transcript_retention_days IS NULL "
+            "OR transcript_retention_days IN (7, 30, 365)",
+            name="organization_transcript_retention_days_check",
         ),
     )
 
@@ -1640,6 +1659,19 @@ class Call(Base):
             "to_e164",
             postgresql_where=text("metadata ? 'call_trial'"),
         ),
+        # The calls whose transcript is still to be cleared
+        # (hailhq.core.transcripts), by the days each carries, then by its
+        # end: the sweep reads one choice at a time and stops at the calls
+        # whose days have passed. Mirrors migration 0132.
+        Index(
+            "calls_transcript_due_idx",
+            text("(metadata -> 'transcript_retention_days')"),
+            "ended_at",
+            postgresql_where=text(
+                "metadata ? 'transcript_retention_days' "
+                "AND NOT (metadata ? 'transcript_erased_at')"
+            ),
+        ),
     )
 
     @property
@@ -3095,6 +3127,14 @@ class WebhookDelivery(Base):
         CheckConstraint(
             "status IN ('pending','succeeded','failed','dead')",
             name="webhook_deliveries_status_check",
+        ),
+        # A call's ``call.summarized`` deliveries, read by the call when its
+        # transcript is cleared (hailhq.core.transcripts); mirrors migration
+        # 0133.
+        Index(
+            "webhook_deliveries_call_summarized_idx",
+            "event_id",
+            postgresql_where=text("event_type = 'call.summarized'"),
         ),
     )
 

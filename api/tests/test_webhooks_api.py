@@ -5,7 +5,7 @@ from __future__ import annotations
 import asyncio
 import json
 import socket
-from datetime import timedelta
+from datetime import datetime, timedelta, timezone
 from uuid import UUID, uuid4
 
 import httpx
@@ -13,7 +13,7 @@ import pytest
 from hailhq.api.main import _request_span_arguments
 from hailhq.api.routes import webhooks as webhooks_routes
 from hailhq.core.config import settings
-from hailhq.core.models import WebhookDelivery, WebhookSubscription
+from hailhq.core.models import Call, PhoneNumber, WebhookDelivery, WebhookSubscription
 from hailhq.core.secret_cipher import SecretCipher, generate_key
 from hailhq.core.webhooks import sign_payload
 from sqlalchemy import func, select, update
@@ -992,3 +992,95 @@ async def test_test_send_has_its_own_per_minute_limit(client, auth_headers, rece
         webhooks_routes._TEST_LIMIT_PER_MINUTE
     )
     assert limited.headers["RateLimit-Remaining"] == "0"
+
+
+@pytest.mark.parametrize("status", ["succeeded", "dead"])
+async def test_redeliver_refuses_a_summary_of_a_cleared_call(
+    client: httpx.AsyncClient,
+    auth_headers: dict[str, str],
+    async_session: AsyncSession,
+    status: str,
+):
+    """The stored payload no longer holds the transcript or summary: the
+    event is not sent again, and the delivery keeps the state it had."""
+    create = await client.post(
+        "/webhooks",
+        json={
+            "target_url": "https://example.com/h",
+            "event_types": ["call.summarized"],
+        },
+        headers=auth_headers,
+    )
+    assert create.status_code == 201, create.text
+    sub_id, org_id = create.json()["id"], create.json()["organization_id"]
+    number = PhoneNumber(
+        organization_id=UUID(org_id),
+        e164="+14155550134",
+        country_code="US",
+        number_type="local",
+        provider_resource_id="PN_cleared",
+        provisioning_state="active",
+    )
+    async_session.add(number)
+    await async_session.flush()
+
+    async def _call(metadata: dict) -> UUID:
+        call = Call(
+            organization_id=UUID(org_id),
+            from_number_id=number.id,
+            from_e164=number.e164,
+            to_e164="+14155550135",
+            voice_config={},
+            status="completed",
+            end_reason="normal_hangup",
+            ended_at=datetime.now(timezone.utc),
+            metadata_=metadata,
+        )
+        async_session.add(call)
+        await async_session.flush()
+        return call.id
+
+    async def _delivery(call_id: UUID) -> UUID:
+        row = WebhookDelivery(
+            subscription_id=UUID(sub_id),
+            event_type="call.summarized",
+            event_id=call_id,
+            payload={
+                "organization_id": org_id,
+                "data": {"id": str(call_id), "transcript": [], "summary": None},
+            },
+            status=status,
+            attempt=3,
+            response_status=200 if status == "succeeded" else 500,
+        )
+        async_session.add(row)
+        await async_session.flush()
+        return row.id
+
+    cleared = await _delivery(
+        await _call({"transcript_erased_at": "2030-01-01T00:00:00+00:00"})
+    )
+    kept = await _delivery(await _call({"transcript_retention_days": 30}))
+    await async_session.commit()
+
+    resp = await client.post(
+        f"/webhooks/{sub_id}/deliveries/{cleared}/redeliver", headers=auth_headers
+    )
+    assert resp.status_code == 409, resp.text
+    assert resp.json()["detail"] == (
+        "This call's transcript and summary were cleared, so this event "
+        "can't be sent again."
+    )
+    state = select(
+        WebhookDelivery.status, WebhookDelivery.attempt, WebhookDelivery.response_status
+    )
+    assert (
+        await async_session.execute(state.where(WebhookDelivery.id == cleared))
+    ).one() == (status, 3, 200 if status == "succeeded" else 500)
+
+    # A call that keeps its transcript is sent again as before.
+    resp = await client.post(
+        f"/webhooks/{sub_id}/deliveries/{kept}/redeliver", headers=auth_headers
+    )
+    assert resp.status_code == 200, resp.text
+    assert resp.json()["status"] == "pending" and resp.json()["attempt"] == 0

@@ -549,7 +549,12 @@ async def get_call_settings(*, client: HailClient) -> dict[str, Any]:
 
 # Workspace call settings update_call_settings can return to their default
 # (sent to the API as null).
-ClearableCallSetting = Literal["max_duration_seconds", "ai_disclosure_line"]
+ClearableCallSetting = Literal[
+    "max_duration_seconds",
+    "ai_disclosure_line",
+    "recording_retention_days",
+    "transcript_retention_days",
+]
 _CLEARABLE_CALL_SETTINGS = get_args(ClearableCallSetting)
 
 
@@ -2219,7 +2224,9 @@ def register_tools(
                 "Extra data stored on the call record. Keys starting "
                 "with ``recording_``, ``pbx_check_`` or ``phone_check_`` and "
                 "the keys ``failure_code``, ``caller_hidden_reason``, "
-                "``help_desk_email`` and ``call_trial`` are reserved."
+                "``help_desk_email``, ``call_trial``, "
+                "``transcript_retention_days`` and ``transcript_erased_at`` "
+                "are reserved."
             ),
         ] = None,
         idempotency_key: Annotated[str | None, _IDEMPOTENCY_KEY] = None,
@@ -5104,8 +5111,12 @@ def register_tools(
 
         Returns ``follow_caller_language`` (calls without an agent answer in
         the caller's language when they switch), ``recording_enabled``,
-        ``recording_available``, ``recording_retention_days``,
-        ``max_duration_seconds`` (null: ``default_max_duration_seconds``)
+        ``recording_available``, ``recording_retention_days`` (days a
+        recording is kept; null: kept while the account is open),
+        ``transcript_enabled`` (false: a call's transcript and summary are
+        cleared when it ends), ``transcript_retention_days`` (days they are
+        kept; null: kept while the account is open), ``max_duration_seconds`` (null:
+        ``default_max_duration_seconds``)
         and ``ai_disclosure_line`` (null: the built-in line). An agent's own
         setting and a call's own value win over each of them."""
         try:
@@ -5141,7 +5152,31 @@ def register_tools(
             bool | None, _d("Whether the workspace's calls are recorded.")
         ] = None,
         recording_retention_days: Annotated[
-            Literal[7, 30, 365] | None, _d("Days a recording is kept.")
+            Literal[7, 30, 365] | None,
+            _d(
+                "Days a recording is kept after the call ends. To keep it "
+                "while the account is open, name this setting in "
+                "clear_fields."
+            ),
+        ] = None,
+        transcript_enabled: Annotated[
+            bool | None,
+            _d(
+                "Whether the transcript and summary of the workspace's calls "
+                "are kept. False clears them when each call ends, after the "
+                "summary was sent. Cleared: what was said, what the agent "
+                "passed to its tools, and the summary. Kept: the call's "
+                "times, length, status and charges, the texts and emails "
+                "the agent sent, and the recording (its own setting)."
+            ),
+        ] = None,
+        transcript_retention_days: Annotated[
+            Literal[7, 30, 365] | None,
+            _d(
+                "Days a transcript and summary are kept after the call "
+                "ends. To keep them while the account is open, name this "
+                "setting in clear_fields."
+            ),
         ] = None,
         max_duration_seconds: Annotated[
             int | None,
@@ -5161,7 +5196,12 @@ def register_tools(
         ] = None,
         clear_fields: Annotated[
             list[ClearableCallSetting] | None,
-            _d("Settings returned to their default. Omitted: nothing is reset."),
+            _d(
+                "Settings returned to their default; a cleared "
+                "recording_retention_days or transcript_retention_days "
+                "means kept while the account is open. Omitted: nothing is "
+                "reset."
+            ),
         ] = None,
     ) -> dict[str, Any]:
         """Change the workspace's call settings. Omitted fields keep their values.
@@ -5179,6 +5219,8 @@ def register_tools(
                     follow_caller_language=follow_caller_language,
                     recording_enabled=recording_enabled,
                     recording_retention_days=recording_retention_days,
+                    transcript_enabled=transcript_enabled,
+                    transcript_retention_days=transcript_retention_days,
                     max_duration_seconds=max_duration_seconds,
                     ai_disclosure_line=ai_disclosure_line,
                 )

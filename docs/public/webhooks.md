@@ -383,6 +383,10 @@ curl -X POST "$HAIL_API_URL/v1/webhooks/<subscription-id>/deliveries/<delivery-i
   -H "Authorization: Bearer $HAIL_API_KEY"
 ```
 
+A `call.summarized` delivery of a call whose transcript and summary were
+cleared ([Transcripts and summaries](call-controls.md#transcripts-and-summaries))
+is refused with `409` and stays as it is.
+
 ## Subscribe
 
 Create a subscription. The response returns the signing secret **once**, at create:

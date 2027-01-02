@@ -27,7 +27,11 @@ from datetime import datetime, timedelta, timezone
 from typing import Any
 
 from hailhq.core.models import Agent, Call, CallEvent, WebhookSubscription
-from hailhq.core.schemas import TERMINAL_CALL_STATUSES, CallTranscriptTurn
+from hailhq.core.schemas import (
+    TERMINAL_CALL_STATUSES,
+    TRANSCRIPT_ERASED_META,
+    CallTranscriptTurn,
+)
 from hailhq.core.threads import spoken_text
 from hailhq.core.webhook_events import WebhookEventType
 from hailhq.core.webhook_fanout import call_event_data, fanout_call_event
@@ -42,6 +46,7 @@ __all__ = [
     "JOB_KINDS",
     "SETTLE_DELAY",
     "SUMMARIZED_KIND",
+    "TURN_KINDS",
     "call_duration_seconds",
     "call_summarized_data",
     "call_transcript",
@@ -49,6 +54,7 @@ __all__ = [
     "mark_summary_emailed",
     "send_call_summarized",
     "summary_email_wanted",
+    "summary_steps_pending",
     "transcript_text",
 ]
 
@@ -201,6 +207,43 @@ def _email_due(call: Any) -> Any:
     )
 
 
+def _listening(call: Any) -> Any:
+    """The call's org has an active ``call.summarized`` subscription that
+    was last created or changed before the call ended, so a new, edited or
+    re-enabled subscription never gets events for older calls."""
+    return exists().where(
+        WebhookSubscription.organization_id == call.organization_id,
+        WebhookSubscription.status == "active",
+        # Set on create and by every PATCH (event types, status, URL) or
+        # secret rotation, never by the delivery worker: adding the event
+        # or re-enabling a subscription does not replay past calls.
+        WebhookSubscription.updated_at <= call.ended_at,
+        literal(WebhookEventType.CALL_SUMMARIZED.value)
+        == any_(WebhookSubscription.event_types),
+    )
+
+
+def summary_steps_pending(call: Any) -> Any:
+    """SQL test: the call may still get its ``call.summarized`` event or its
+    summary email, or a worker is writing its summary now. False once both
+    steps are done, and once the call is older than ``ANALYSIS_WINDOW``
+    (:func:`claim_call_to_analyze` no longer picks it). What clears a
+    transcript waits for this (``hailhq.core.transcripts``)."""
+    return or_(
+        # A claim holds the call only while one of its steps is left. Its
+        # row is never removed, so on its own it would hold a finished call
+        # for the rest of ``CLAIM_LEASE``.
+        and_(_claimed(call.id), or_(~_summarized(call.id), _email_due(call))),
+        and_(
+            call.ended_at >= func.now() - ANALYSIS_WINDOW,
+            exists().where(
+                CallEvent.call_id == call.id, CallEvent.kind.in_(TURN_KINDS)
+            ),
+            or_(and_(_listening(call), ~_summarized(call.id)), _email_due(call)),
+        ),
+    )
+
+
 async def summary_email_wanted(db: AsyncSession, call_id: uuid.UUID) -> bool:
     """True when the call's agent emails a summary of this call, and the
     email step is not done yet."""
@@ -268,16 +311,7 @@ async def claim_call_to_analyze(
     ).all()
     if not orgs:
         return None
-    listening = exists().where(
-        WebhookSubscription.organization_id == Call.organization_id,
-        WebhookSubscription.status == "active",
-        # Set on create and by every PATCH (event types, status, URL) or
-        # secret rotation, never by the delivery worker: adding the event
-        # or re-enabling a subscription does not replay past calls.
-        WebhookSubscription.updated_at <= Call.ended_at,
-        literal(WebhookEventType.CALL_SUMMARIZED.value)
-        == any_(WebhookSubscription.event_types),
-    )
+    listening = _listening(Call)
     has_turn = exists().where(
         CallEvent.call_id == Call.id, CallEvent.kind.in_(TURN_KINDS)
     )
@@ -294,6 +328,8 @@ async def claim_call_to_analyze(
             or_(and_(listening, ~_summarized(Call.id)), _email_due(Call)),
             has_turn,
             ~_claimed(Call.id),
+            # Cleared (hailhq.core.transcripts): nothing is left to summarize.
+            ~Call.metadata_.has_key(TRANSCRIPT_ERASED_META),
         )
         .order_by(Call.ended_at, Call.id)
         .limit(1)
@@ -345,13 +381,21 @@ async def send_call_summarized(
     summary was written from (:func:`call_transcript`). Returns True when
     deliveries were enqueued. A call already marked, or one with an empty
     transcript, gets no event (the latter still gets the marker, so it is
-    not picked again)."""
+    not picked again). Neither does a call whose transcript was cleared
+    since the worker read it (``hailhq.core.transcripts``): nothing of it
+    is stored again."""
     call = (
         await db.execute(
             select(Call).where(Call.id == call_id).with_for_update(key_share=True)
         )
     ).scalar_one_or_none()
-    if call is None or await db.scalar(select(_summarized(call_id))):
+    # Read after the lock: it waits for a sweep that is clearing the call,
+    # so the mark that sweep wrote is seen here.
+    if call is None or await db.scalar(
+        select(
+            or_(_summarized(Call.id), Call.metadata_.has_key(TRANSCRIPT_ERASED_META))
+        ).where(Call.id == call_id)
+    ):
         await db.rollback()
         return False
     db.add(

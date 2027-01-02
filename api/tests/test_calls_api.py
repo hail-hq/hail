@@ -3076,10 +3076,54 @@ async def test_call_snapshots_workspace_recording_retention(
     assert response.status_code == 201, response.text
     call = await async_session.get(Call, uuid.UUID(response.json()["id"]))
     assert call.metadata_["recording_retention_days"] == 7
+    # No transcript choice: the call carries none and keeps its transcript.
+    assert "transcript_retention_days" not in call.metadata_
     preference.recording_retention_days = 30
     await async_session.commit()
     await async_session.refresh(call)
     assert call.metadata_["recording_retention_days"] == 7
+
+
+@pytest.mark.parametrize(
+    ("enabled", "saved_days", "days"),
+    [(False, None, 0), (False, 30, 0), (True, 30, 30), (True, 7, 7)],
+)
+async def test_call_snapshots_workspace_transcript_retention(
+    client,
+    async_session,
+    org_and_key,
+    livekit_mock,
+    add_phone_number,
+    enabled,
+    saved_days,
+    days,
+):
+    org_id, _, plain = org_and_key
+    await add_phone_number(async_session, org_id)
+    preference = OrganizationCallSettings(
+        organization_id=org_id,
+        transcript_enabled=enabled,
+        transcript_retention_days=saved_days,
+    )
+    async_session.add(preference)
+    await async_session.commit()
+    response = await client.post(
+        "/calls",
+        json={
+            "to": "+14155559999",
+            "system_prompt": "hi",
+            "recipient_consent": True,
+        },
+        headers={"Authorization": f"Bearer {plain}"},
+    )
+    assert response.status_code == 201, response.text
+    call = await async_session.get(Call, uuid.UUID(response.json()["id"]))
+    assert call.metadata_["transcript_retention_days"] == days
+    preference.transcript_enabled = True
+    preference.transcript_retention_days = 365
+    await async_session.commit()
+    await async_session.refresh(call)
+    assert call.metadata_["transcript_retention_days"] == days
 
 
 @pytest.mark.parametrize(
@@ -3502,3 +3546,46 @@ async def test_no_number_refusal_without_a_console_names_the_api(
     msg = resp.json()["detail"][0]["msg"]
     assert "POST /v1/numbers (hail numbers acquire)" in msg
     assert "console" not in msg
+
+
+@pytest.mark.parametrize(
+    "planted", [{"transcript_retention_days": 0}, {"transcript_erased_at": "x"}]
+)
+async def test_a_call_cannot_set_its_own_transcript_period(
+    client, async_session, org_and_key, livekit_mock, add_phone_number, planted
+):
+    org_id, _, plain = org_and_key
+    await add_phone_number(async_session, org_id)
+    response = await client.post(
+        "/calls",
+        json={
+            "to": "+14155559999",
+            "system_prompt": "hi",
+            "recipient_consent": True,
+            "metadata": planted,
+        },
+        headers={"Authorization": f"Bearer {plain}"},
+    )
+    assert response.status_code == 422, response.text
+    assert "reserved" in response.text
+
+
+async def test_a_callers_own_transcript_key_is_stored(
+    client, async_session, org_and_key, livekit_mock, add_phone_number
+):
+    org_id, _, plain = org_and_key
+    await add_phone_number(async_session, org_id)
+    response = await client.post(
+        "/calls",
+        json={
+            "to": "+14155559999",
+            "system_prompt": "hi",
+            "recipient_consent": True,
+            "metadata": {"transcript_id": "t-1"},
+        },
+        headers={"Authorization": f"Bearer {plain}"},
+    )
+    assert response.status_code == 201, response.text
+    call = await async_session.get(Call, uuid.UUID(response.json()["id"]))
+    assert call.metadata_["transcript_id"] == "t-1"
+    assert "transcript_retention_days" not in call.metadata_

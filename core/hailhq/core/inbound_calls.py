@@ -111,6 +111,7 @@ from hailhq.core.sip_connections import (
     read_caller,
 )
 from hailhq.core.sms_ingest import active_dedicated_number
+from hailhq.core.transcripts import transcript_call_metadata
 from hailhq.core.webhook_fanout import call_event_data, fanout_call_event
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -945,6 +946,7 @@ async def _answer_or_refuse(
             **({CALL_META_DOCUMENTS: True} if documents else {}),
             **_caller_meta(attrs),
             **recording_meta,
+            **transcript_call_metadata(workspace),
         },
     )
     db.add(call)

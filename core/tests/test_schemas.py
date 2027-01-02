@@ -5,6 +5,7 @@ from uuid import UUID, uuid4
 import pytest
 from hailhq.core.schemas import (
     CallCreate,
+    CallSettingsUpdate,
     EmailCreate,
     EmailResponse,
     EmailSummary,
@@ -362,3 +363,54 @@ def test_number_quote_e164_accepts_shared_and_unlisted_ranges(country, e164) -> 
 def test_number_quote_e164_refuses_another_sold_country(country, e164, msg) -> None:
     with pytest.raises(ValidationError, match=msg):
         NumberQuoteRequest(country_code=country, capabilities=["voice"], e164=e164)
+
+
+@pytest.mark.parametrize("key", ["transcript_retention_days", "transcript_erased_at"])
+def test_call_create_rejects_transcript_metadata(key):
+    """Only the workspace's setting says how long a call's transcript is
+    kept: a caller (API or MCP) must not be able to set it on a call."""
+    with pytest.raises(ValidationError, match="reserved"):
+        CallCreate(
+            to="+14155551234",
+            system_prompt="Hi",
+            recipient_consent=True,
+            metadata={key: 0},
+        )
+
+
+@pytest.mark.parametrize("key", ["transcript_id", "transcript_", "transcripts"])
+def test_call_create_keeps_a_callers_own_transcript_keys(key):
+    """Only Hail's two keys are refused, never every key that starts like
+    them."""
+    call = CallCreate(
+        to="+14155551234",
+        system_prompt="Hi",
+        recipient_consent=True,
+        metadata={key: "t-1"},
+    )
+    assert call.metadata == {key: "t-1"}
+
+
+@pytest.mark.parametrize("switch", [False, True])
+def test_call_settings_refuse_a_switch_value_for_transcript_days(switch):
+    """A true or false is never read as a number of days: the switch is
+    ``transcript_enabled``."""
+    with pytest.raises(ValidationError, match="transcript_retention_days"):
+        CallSettingsUpdate(transcript_retention_days=switch)
+
+
+def test_call_settings_take_the_transcript_switch_and_three_periods():
+    """The same pair recording has: a switch, and 7, 30 or 365 days. 0 is no
+    period (the switch turns transcripts off), and null days is the default,
+    kept while the account is open."""
+    assert CallSettingsUpdate(transcript_enabled=False).transcript_enabled is False
+    for days in (7, 30, 365, None):
+        got = CallSettingsUpdate(transcript_retention_days=days)
+        assert got.transcript_retention_days == days
+    for body in (
+        {"transcript_retention_days": 0},
+        {"transcript_retention_days": 14},
+        {"transcript_enabled": None},
+    ):
+        with pytest.raises(ValidationError):
+            CallSettingsUpdate(**body)

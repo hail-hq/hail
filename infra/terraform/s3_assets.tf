@@ -29,6 +29,15 @@ resource "aws_s3_bucket_lifecycle_configuration" "assets" {
     expiration { days = 365 }
     abort_incomplete_multipart_upload { days_after_initiation = 1 }
   }
+  # Recordings kept while the account is open
+  # (hailhq.core.recordings.recording_object_key) sit outside recordings/,
+  # so no expiry rule reaches them. Only unfinished uploads are removed.
+  rule {
+    id     = "kept-recording-uploads"
+    status = "Enabled"
+    filter { prefix = "recordings-kept/" }
+    abort_incomplete_multipart_upload { days_after_initiation = 1 }
+  }
   dynamic "rule" {
     for_each = toset([7, 30])
     content {
@@ -56,9 +65,12 @@ resource "aws_iam_policy" "recordings" {
   policy = jsonencode({
     Version = "2012-10-17"
     Statement = [{
-      Effect   = "Allow"
-      Action   = ["s3:PutObject", "s3:GetObject", "s3:DeleteObject", "s3:AbortMultipartUpload"]
-      Resource = "${aws_s3_bucket.assets.arn}/recordings/*"
+      Effect = "Allow"
+      Action = ["s3:PutObject", "s3:GetObject", "s3:DeleteObject", "s3:AbortMultipartUpload"]
+      Resource = [
+        "${aws_s3_bucket.assets.arn}/recordings/*",
+        "${aws_s3_bucket.assets.arn}/recordings-kept/*",
+      ]
     }]
   })
 }

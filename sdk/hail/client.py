@@ -1656,6 +1656,9 @@ class _WebhooksResource:
     async def redeliver(
         self, sub_id: str | UUID, delivery_id: str | UUID
     ) -> dict[str, Any]:
+        """Send one delivery again. Raises a 409 API error for a
+        ``call.summarized`` delivery of a call whose transcript and summary
+        were cleared; that delivery is left as it is."""
         return await self._http.request(
             "POST", f"/webhooks/{sub_id}/deliveries/{delivery_id}/redeliver"
         )
@@ -1778,7 +1781,12 @@ class _CallSettingsResource:
         ``follow_caller_language`` lets calls without an agent answer in the
         caller's language when they switch to another one the call can hear
         and speak (off by default). ``recording_enabled`` and
-        ``recording_retention_days`` (7, 30 or 365) set recording.
+        ``recording_retention_days`` (7, 30 or 365) set recording; ``None``
+        days keeps recordings while the account is open.
+        ``transcript_enabled`` and ``transcript_retention_days`` (7, 30 or
+        365) do the same for a call's transcript and summary: ``False``
+        clears them when each call ends, after the summary was sent, and
+        ``None`` days keeps them while the account is open.
         ``max_duration_seconds`` (60..3600) is the limit for agents without
         their own; ``None`` returns to the default. ``ai_disclosure_line``
         must tell the person they are talking to an AI; ``None`` or ``""``

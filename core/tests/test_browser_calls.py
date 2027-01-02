@@ -579,6 +579,9 @@ async def test_the_voicebot_gets_what_a_phone_call_gets(
     first = await async_session.get(Call, phone.metadata["call_id"])
     for key in ("recording_enabled", "recording_status", "recording_retention_days"):
         assert row.metadata_[key] == first.metadata_[key]
+    # No transcript choice in the workspace: neither call carries one.
+    assert "transcript_retention_days" not in row.metadata_
+    assert "transcript_retention_days" not in first.metadata_
 
 
 async def _person(session, agent: Agent) -> None:

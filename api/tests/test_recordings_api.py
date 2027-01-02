@@ -73,6 +73,8 @@ async def test_playback_is_scoped_to_authenticated_workspace(
         (31, 30, 404),
         (364, 365, 302),
         (366, 365, 404),
+        # Kept while the account is open: no age ends it.
+        (900, None, 302),
     ],
 )
 async def test_recording_playback_honors_retention(
@@ -138,3 +140,23 @@ async def test_legacy_recording_keeps_original_year_when_service_default_changes
     )
     assert await recordings.presign_recording(call) is not None
     storage.generate_presigned_url.assert_called_once()
+
+
+async def test_a_kept_recording_is_signed_from_its_own_folder(monkeypatch):
+    """A recording kept while the account is open sits outside the folders
+    that expire: playback signs the key stored on the call, at any age."""
+    storage = Mock()
+    storage.generate_presigned_url.return_value = (
+        "https://storage.example/audio?signed=yes"
+    )
+    monkeypatch.setattr("hailhq.core.recordings.recording_storage", lambda: storage)
+    key = "recordings-kept/private/call/audio.ogg"
+    call = SimpleNamespace(
+        recording_s3_key=key,
+        metadata_={"recording_retention_days": None},
+        ended_at=datetime.now(timezone.utc) - timedelta(days=2000),
+    )
+    assert await recordings.presign_recording(call) is not None
+    kwargs = storage.generate_presigned_url.call_args.kwargs
+    assert kwargs["Params"]["Key"] == key
+    assert kwargs["ExpiresIn"] == 900

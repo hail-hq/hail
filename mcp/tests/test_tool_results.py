@@ -60,6 +60,8 @@ _CALL_SETTINGS = {
     "recording_enabled": False,
     "recording_available": True,
     "recording_retention_days": 30,
+    "transcript_enabled": False,
+    "transcript_retention_days": 30,
     "max_duration_seconds": None,
     "default_max_duration_seconds": 300,
     "ai_disclosure_line": None,

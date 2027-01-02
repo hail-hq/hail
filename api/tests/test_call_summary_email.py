@@ -23,7 +23,7 @@ from hailhq.core.models import (
     User,
 )
 from hailhq.core.providers.email.ses import SES_NOT_ACCEPTED_FAILURES
-from hailhq.core.schemas import CALL_TRIAL_META
+from hailhq.core.schemas import CALL_TRIAL_META, TRANSCRIPT_ERASED_META
 from sqlalchemy import delete, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -321,6 +321,20 @@ async def test_a_live_call_sends_nothing(
     call.status = "in_progress"
     await async_session.commit()
     r = await _post(client, {"call_id": str(call.id), "summary": "Hi."})
+    assert r.json()["results"] == {}
+    assert await _emails(async_session) == []
+
+
+async def test_a_cleared_call_sends_nothing(
+    client, async_session, add_phone_number, email_mock
+):
+    """A summary that arrives after the call's transcript was cleared is
+    neither stored nor sent."""
+    call, _ = await _seed(async_session, add_phone_number)
+    call.metadata_ = {TRANSCRIPT_ERASED_META: "2030-01-01T00:00:00+00:00"}
+    await async_session.commit()
+    r = await _post(client, {"call_id": str(call.id), "summary": "Hi."})
+    assert r.status_code == 200
     assert r.json()["results"] == {}
     assert await _emails(async_session) == []
 

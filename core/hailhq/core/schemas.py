@@ -308,6 +308,15 @@ RESERVED_SMS_METADATA_KEYS = frozenset(
 
 # Call.metadata keys Hail writes for recording state; POST /calls rejects them.
 RESERVED_CALL_METADATA_PREFIX = "recording_"
+# Call.metadata keys Hail writes for how long a call's transcript and summary
+# are kept (hailhq.core.transcripts): the days picked when the call started,
+# and when the call was cleared. POST /calls rejects exactly these two; a
+# caller's own keys, like ``transcript_id``, are theirs.
+TRANSCRIPT_RETENTION_META = "transcript_retention_days"
+TRANSCRIPT_ERASED_META = "transcript_erased_at"
+TRANSCRIPT_METADATA_KEYS = frozenset(
+    {TRANSCRIPT_RETENTION_META, TRANSCRIPT_ERASED_META}
+)
 # Call.metadata keys of an ownership check call (hailhq.core.sip_connections);
 # POST /calls rejects them too.
 PBX_CHECK_METADATA_PREFIX = "pbx_check_"
@@ -478,8 +487,9 @@ class CallCreate(ConsentAttestationMixin):
             "Free-form JSON object stored with the call. Not interpreted by "
             "Hail. API responses and webhooks do not return it. Keys starting "
             "with 'recording_', 'pbx_check_' or 'phone_check_' and the keys "
-            "'failure_code', 'caller_hidden_reason', 'help_desk_email' and "
-            "'call_trial' are reserved and rejected."
+            "'failure_code', 'caller_hidden_reason', 'help_desk_email', "
+            "'call_trial', 'transcript_retention_days' and "
+            "'transcript_erased_at' are reserved and rejected."
         ),
     )
 
@@ -488,7 +498,9 @@ class CallCreate(ConsentAttestationMixin):
     def _metadata_has_no_reserved_keys(cls, v: dict) -> dict:
         # Recording state (egress id, object key, status) lives under these
         # keys and is read back as Hail-owned by the voicebot, DSAR erasure
-        # and retention. Ownership and phone code check calls, and Hail's
+        # and retention. How long the transcript is kept, and whether it
+        # was cleared, live under two keys of their own: the workspace's setting decides
+        # them, never a call's own metadata. Ownership and phone code check calls, and Hail's
         # welcome call (never billed), are found by theirs, and free trial
         # calls are counted by CALL_TRIAL_META. HELP_DESK_EMAIL_META says
         # what the send route found of the caller's help desk email. A
@@ -513,6 +525,7 @@ class CallCreate(ConsentAttestationMixin):
                     HELP_DESK_EMAIL_META,
                     CALL_TRIAL_META,
                 )
+                or k in TRANSCRIPT_METADATA_KEYS
             )
         )
         if bad:
@@ -6294,6 +6307,9 @@ class NumberHoldState(BaseModel):
 
 # Days a call recording is kept; the same choices as the console.
 RecordingRetentionDays = Literal[7, 30, 365]
+# Days a call's transcript and summary are kept, while the workspace keeps
+# them at all (``transcript_enabled``). The same choices as the console.
+TranscriptRetentionDays = Literal[7, 30, 365]
 
 
 class CallSettingsResponse(BaseModel):
@@ -6317,8 +6333,23 @@ class CallSettingsResponse(BaseModel):
     recording_available: bool = Field(
         description="Whether this server can record calls at all."
     )
-    recording_retention_days: int = Field(
-        description="Days a recording is kept: 7, 30 or 365."
+    recording_retention_days: int | None = Field(
+        description=(
+            "Days a recording is kept after the call ends: 7, 30 or 365. "
+            "Null: kept while the account is open."
+        )
+    )
+    transcript_enabled: bool = Field(
+        description=(
+            "A call's transcript and summary are kept after it ends. False: "
+            "cleared when the call ends, after the summary was sent."
+        )
+    )
+    transcript_retention_days: int | None = Field(
+        description=(
+            "Days a transcript and summary are kept after the call ends: 7, "
+            "30 or 365. Null: kept while the account is open."
+        )
     )
     max_duration_seconds: int | None = Field(
         description=(
@@ -6355,7 +6386,30 @@ class CallSettingsUpdate(BaseModel):
         default=None, description="Whether the workspace's calls are recorded."
     )
     recording_retention_days: RecordingRetentionDays | None = Field(
-        default=None, description="Days a recording is kept: 7, 30 or 365."
+        default=None,
+        description=(
+            "Days a recording is kept after the call ends: 7, 30 or 365. "
+            "Null keeps it while the account is open."
+        ),
+    )
+    transcript_enabled: bool | None = Field(
+        default=None,
+        description=(
+            "Whether the transcript and summary of the workspace's calls are "
+            "kept. False clears them when each call ends, after the summary "
+            "was sent. Calls started before the change keep the value they "
+            "started with. Cleared: what was said, what the agent passed to "
+            "its tools, and the summary. Kept: the call's times, length, "
+            "status and charges, the texts and emails the agent sent, and "
+            "the recording, which has its own setting."
+        ),
+    )
+    transcript_retention_days: TranscriptRetentionDays | None = Field(
+        default=None,
+        description=(
+            "Days a transcript and summary are kept after the call ends: 7, "
+            "30 or 365. Null keeps them while the account is open."
+        ),
     )
     max_duration_seconds: int | None = Field(
         default=None,
@@ -6385,7 +6439,7 @@ class CallSettingsUpdate(BaseModel):
         for name in (
             "follow_caller_language",
             "recording_enabled",
-            "recording_retention_days",
+            "transcript_enabled",
         ):
             if name in self.model_fields_set and getattr(self, name) is None:
                 raise ValueError(f"{name} cannot be null")

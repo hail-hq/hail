@@ -385,6 +385,15 @@ async def test_welcome_call_keeps_the_workspace_recording_period(
     assert call.metadata_["recording_retention_days"] == 7
 
 
+async def test_welcome_call_keeps_the_workspace_transcript_period(
+    async_session, livekit_mock
+) -> None:
+    row = await _workspace_row(async_session, transcript_retention_days=7)
+    call = await _dialed_call(async_session, livekit_mock, row)
+
+    assert call.metadata_["transcript_retention_days"] == 7
+
+
 async def test_welcome_call_is_not_recorded_when_the_workspace_turned_it_off(
     async_session, livekit_mock, monkeypatch: pytest.MonkeyPatch
 ) -> None:
