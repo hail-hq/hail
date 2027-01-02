@@ -21,7 +21,7 @@ locals {
 
   # Only the public half goes to Terraform. Empty without the key; a key that
   # openssl does not read stops the run.
-  files_cdn_public_key = run_cmd("--terragrunt-quiet", "bash", "-c", "set -eo pipefail; source ${local.env_file}; if [ -n \"$HAIL_FILES_CDN_PRIVATE_KEY\" ]; then echo \"$HAIL_FILES_CDN_PRIVATE_KEY\" | openssl base64 -d -A | openssl pkey -pubout; fi")
+  files_cdn_public_key = run_cmd("--terragrunt-quiet", "bash", "-c", "source ${local.env_file} && set -eo pipefail && if [ -n \"$HAIL_FILES_CDN_PRIVATE_KEY\" ]; then echo \"$HAIL_FILES_CDN_PRIVATE_KEY\" | openssl base64 -d -A | openssl pkey -pubout; fi")
 }
 
 terraform {
