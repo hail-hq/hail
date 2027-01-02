@@ -8,8 +8,8 @@ fills every stored document still without them: only Python splits names
 into Hail's search words (IDs, bigrams), and a migration importing app code
 would break a fresh ``alembic upgrade head`` once that code changes.
 
-Revision ID: 0130
-Revises: 0129
+Revision ID: 0131
+Revises: 0130
 Create Date: 2026-12-22 00:00:00.000000
 
 """
@@ -20,8 +20,8 @@ import sqlalchemy as sa
 from alembic import op
 from sqlalchemy.dialects.postgresql import TSVECTOR
 
-revision: str = "0130"
-down_revision: str | None = "0129"
+revision: str = "0131"
+down_revision: str | None = "0130"
 branch_labels = None
 depends_on = None
 
