@@ -41,8 +41,7 @@ func newCallSettingsCmd(opts *Options) *cobra.Command {
 func newCallSettingsSetCmd(opts *Options) *cobra.Command {
 	var (
 		follow, recording, transcript bool
-		recordingDays                 int
-		transcriptDays                string
+		recordingDays, transcriptDays string
 		maxMinutes                    int
 		aiLine                        string
 	)
@@ -60,21 +59,21 @@ func newCallSettingsSetCmd(opts *Options) *cobra.Command {
 				body["recording_enabled"] = recording
 			}
 			if changed("recording-days") {
-				body["recording_retention_days"] = recordingDays
+				days, err := keepDays("--recording-days", recordingDays)
+				if err != nil {
+					return err
+				}
+				body["recording_retention_days"] = days
 			}
 			if changed("transcript") {
 				body["transcript_enabled"] = transcript
 			}
 			if changed("transcript-days") {
-				if transcriptDays == "keep" {
-					body["transcript_retention_days"] = nil // null: kept while the account is open
-				} else {
-					days, err := strconv.Atoi(transcriptDays)
-					if err != nil {
-						return fmt.Errorf("--transcript-days takes 7, 30, 365 or keep")
-					}
-					body["transcript_retention_days"] = days
+				days, err := keepDays("--transcript-days", transcriptDays)
+				if err != nil {
+					return err
 				}
+				body["transcript_retention_days"] = days
 			}
 			if changed("max-minutes") {
 				if maxMinutes == 0 {
@@ -107,12 +106,33 @@ func newCallSettingsSetCmd(opts *Options) *cobra.Command {
 	}
 	cmd.Flags().BoolVar(&follow, "follow-caller-language", false, "Calls without an agent answer in the caller's language when they switch to another one the call can hear and speak, see hail.so/docs/languages (off by default: a call changes language when the person asks); --follow-caller-language=false turns it off")
 	cmd.Flags().BoolVar(&recording, "recording", false, "Record the workspace's calls with --recording, or not with --recording=false. Recording is included in the call price")
-	cmd.Flags().IntVar(&recordingDays, "recording-days", 30, "Days a recording is kept: 7, 30 or 365")
+	cmd.Flags().StringVar(&recordingDays, "recording-days", "30", "Days a recording is kept: 7, 30 or 365; keep holds it while the account is open")
 	cmd.Flags().BoolVar(&transcript, "transcript", true, "Keep the transcript and summary of the workspace's calls with --transcript, or clear them when each call ends, after the summary was sent, with --transcript=false")
 	cmd.Flags().StringVar(&transcriptDays, "transcript-days", "keep", "Days a transcript and summary are kept: 7, 30 or 365; keep holds them while the account is open")
 	cmd.Flags().IntVar(&maxMinutes, "max-minutes", 0, "Soft cap per call, 1..60 minutes, for agents without their own limit (0 = the default)")
 	cmd.Flags().StringVar(&aiLine, "ai-line", "", "Workspace AI line; {org} is your organization's name. It must tell the person they are talking to an AI ('' = the built-in line)")
 	return cmd
+}
+
+// keepDays reads a days flag: a number, or "keep" for null, kept while the
+// account is open.
+func keepDays(flag, value string) (any, error) {
+	if value == "keep" {
+		return nil, nil
+	}
+	days, err := strconv.Atoi(value)
+	if err != nil {
+		return nil, fmt.Errorf("%s takes 7, 30, 365 or keep", flag)
+	}
+	return days, nil
+}
+
+// keptFor words a period: days, or while the account is open.
+func keptFor(days *int) string {
+	if days == nil {
+		return "kept while the account is open"
+	}
+	return fmt.Sprintf("kept %d days", *days)
 }
 
 func printCallSettings(opts *Options, s *client.CallSettingsResponse) error {
@@ -131,16 +151,13 @@ func printCallSettings(opts *Options, s *client.CallSettingsResponse) error {
 	if !s.RecordingAvailable {
 		recording = "no (turned off on this server)"
 	}
-	transcripts := "yes, kept while the account is open"
-	if s.TranscriptRetentionDays != nil {
-		transcripts = fmt.Sprintf("yes, kept %d days", *s.TranscriptRetentionDays)
-	}
+	transcripts := "yes, " + keptFor(s.TranscriptRetentionDays)
 	if !s.TranscriptEnabled {
 		transcripts = "no (cleared when the call ends)"
 	}
 	fmt.Fprintf(opts.Stdout, "Call settings\n")
 	fmt.Fprintf(opts.Stdout, "  Follow caller: %s\n", yesNo(s.FollowCallerLanguage))
-	fmt.Fprintf(opts.Stdout, "  Recording:     %s, kept %d days\n", recording, s.RecordingRetentionDays)
+	fmt.Fprintf(opts.Stdout, "  Recording:     %s, %s\n", recording, keptFor(s.RecordingRetentionDays))
 	fmt.Fprintf(opts.Stdout, "  Transcripts:   %s\n", transcripts)
 	fmt.Fprintf(opts.Stdout, "  Max length:    %s\n", limit)
 	fmt.Fprintf(opts.Stdout, "  AI line:       %s\n", line)

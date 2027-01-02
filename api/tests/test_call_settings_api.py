@@ -4,7 +4,7 @@ console saves, through the API with the same checks."""
 from __future__ import annotations
 
 from unittest.mock import AsyncMock
-from uuid import UUID
+from uuid import UUID, uuid4
 
 import httpx
 import pytest
@@ -15,7 +15,7 @@ from hailhq.core.models import (
     OrganizationCallSettings,
     OrganizationMember,
 )
-from sqlalchemy import select, update
+from sqlalchemy import select, text, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from .test_ai_line_on_save import HIDES_AI, TELLS_AI, model  # noqa: F401
@@ -96,6 +96,8 @@ async def test_patch_changes_only_the_fields_sent(
         {"follow_caller_language": None},
         {"recording_enabled": None},
         {"recording_retention_days": 14},
+        {"recording_retention_days": 0},
+        {"recording_retention_days": True},
         {"transcript_retention_days": 14},
         {"transcript_retention_days": -1},
         # 0 is no period: ``transcript_enabled`` turns transcripts off.
@@ -373,3 +375,70 @@ async def test_the_shared_key_recording_choice_reaches_the_next_call(
     assert r.status_code == 201, r.text
     call = await async_session.get(Call, UUID(r.json()["id"]))
     assert call.metadata_["recording_enabled"] is (saved is not False)
+
+
+async def test_recording_days_null_keeps_recordings_while_the_account_is_open(
+    client: httpx.AsyncClient,
+    async_session: AsyncSession,
+    org_and_key,
+    headers,
+) -> None:
+    saved = select(OrganizationCallSettings.recording_retention_days).where(
+        OrganizationCallSettings.organization_id == org_and_key[0]
+    )
+    r = await client.patch(
+        URL, json={"recording_retention_days": None}, headers=headers
+    )
+    assert r.status_code == 200, r.text
+    assert r.json()["recording_retention_days"] is None
+    assert (await client.get(URL, headers=headers)).json()[
+        "recording_retention_days"
+    ] is None
+    assert (await async_session.execute(saved)).scalar_one() is None
+    # Another setting's change leaves the choice alone.
+    r = await client.patch(URL, json={"transcript_enabled": False}, headers=headers)
+    assert r.json()["recording_retention_days"] is None
+
+    r = await client.patch(URL, json={"recording_retention_days": 365}, headers=headers)
+    assert r.json()["recording_retention_days"] == 365
+    assert (await async_session.execute(saved)).scalar_one() == 365
+
+
+@pytest.mark.parametrize("server_days", [7, 30])
+async def test_a_first_save_of_another_setting_starts_the_row_with_a_period(
+    client: httpx.AsyncClient,
+    async_session: AsyncSession,
+    org_and_key,
+    headers,
+    monkeypatch,
+    server_days,
+) -> None:
+    """A workspace's first settings row never holds NULL for the recording
+    period by accident: NULL keeps recordings while the account is open."""
+    monkeypatch.setattr(settings, "hail_recording_retention_days", server_days)
+    r = await client.patch(URL, json={"transcript_enabled": False}, headers=headers)
+    assert r.status_code == 200, r.text
+    assert r.json()["recording_retention_days"] == server_days
+    saved = select(OrganizationCallSettings.recording_retention_days).where(
+        OrganizationCallSettings.organization_id == org_and_key[0]
+    )
+    assert (await async_session.execute(saved)).scalar_one() == server_days
+
+
+async def test_a_row_saved_by_sql_without_the_period_holds_30_days(
+    async_session: AsyncSession,
+) -> None:
+    """The console saves one setting at a time by SQL: the column's default
+    gives such a row 30 days."""
+    org = uuid4()
+    await async_session.execute(
+        text(
+            "INSERT INTO organization_call_settings "
+            "(organization_id, transcript_enabled, transcript_retention_days) "
+            "VALUES (:org, false, NULL)"
+        ),
+        {"org": org},
+    )
+    await async_session.commit()
+    row = await async_session.get(OrganizationCallSettings, org)
+    assert row.recording_retention_days == 30

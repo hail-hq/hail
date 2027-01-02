@@ -22,15 +22,18 @@ resource "aws_s3_bucket_server_side_encryption_configuration" "assets" {
 
 resource "aws_s3_bucket_lifecycle_configuration" "assets" {
   bucket = aws_s3_bucket.assets.id
+  # Unfinished uploads of any recording. No expiry here: a rule on the whole
+  # folder would also delete recordings/keep/, which holds the recordings
+  # kept while the account is open and has no expiry rule.
   rule {
-    id     = "recording-retention"
+    id     = "recording-uploads"
     status = "Enabled"
     filter { prefix = "recordings/" }
-    expiration { days = 365 }
     abort_incomplete_multipart_upload { days_after_initiation = 1 }
   }
+  # One folder per period (hailhq.core.recordings.recording_object_key).
   dynamic "rule" {
-    for_each = toset([7, 30])
+    for_each = toset([7, 30, 365])
     content {
       id     = "recording-retention-${rule.value}d"
       status = "Enabled"

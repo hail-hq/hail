@@ -3545,13 +3545,13 @@ type CallSettingsResponse struct {
 	// RecordingEnabled Calls are recorded unless an agent or the call says otherwise. Recording is included in the call price.
 	RecordingEnabled bool `json:"recording_enabled"`
 
-	// RecordingRetentionDays Days a recording is kept: 7, 30 or 365.
-	RecordingRetentionDays int `json:"recording_retention_days"`
+	// RecordingRetentionDays Days a recording is kept after the call ends: 7, 30 or 365. Null: kept while the account is open.
+	RecordingRetentionDays *int `json:"recording_retention_days"`
 
 	// TranscriptEnabled A call's transcript and summary are kept after it ends. False: cleared when the call ends, after the summary was sent.
 	TranscriptEnabled bool `json:"transcript_enabled"`
 
-	// TranscriptRetentionDays Days a kept transcript and summary stay after the call ends: 7, 30 or 365. Null: kept while the account is open.
+	// TranscriptRetentionDays Days a transcript and summary are kept after the call ends: 7, 30 or 365. Null: kept while the account is open.
 	TranscriptRetentionDays *int `json:"transcript_retention_days"`
 }
 
@@ -3569,20 +3569,20 @@ type CallSettingsUpdate struct {
 	// RecordingEnabled Whether the workspace's calls are recorded.
 	RecordingEnabled *bool `json:"recording_enabled,omitempty"`
 
-	// RecordingRetentionDays Days a recording is kept: 7, 30 or 365.
+	// RecordingRetentionDays Days a recording is kept after the call ends: 7, 30 or 365. Null keeps it while the account is open.
 	RecordingRetentionDays *CallSettingsUpdateRecordingRetentionDays `json:"recording_retention_days,omitempty"`
 
 	// TranscriptEnabled Whether the transcript and summary of the workspace's calls are kept. False clears them when each call ends, after the summary was sent. Calls started before the change keep the value they started with. Cleared: what was said, what the agent passed to its tools, and the summary. Kept: the call's times, length, status and charges, the texts and emails the agent sent, and the recording, which has its own setting.
 	TranscriptEnabled *bool `json:"transcript_enabled,omitempty"`
 
-	// TranscriptRetentionDays Days a kept transcript and summary stay after the call ends: 7, 30 or 365. Null keeps them while the account is open.
+	// TranscriptRetentionDays Days a transcript and summary are kept after the call ends: 7, 30 or 365. Null keeps them while the account is open.
 	TranscriptRetentionDays *CallSettingsUpdateTranscriptRetentionDays `json:"transcript_retention_days,omitempty"`
 }
 
-// CallSettingsUpdateRecordingRetentionDays Days a recording is kept: 7, 30 or 365.
+// CallSettingsUpdateRecordingRetentionDays Days a recording is kept after the call ends: 7, 30 or 365. Null keeps it while the account is open.
 type CallSettingsUpdateRecordingRetentionDays int
 
-// CallSettingsUpdateTranscriptRetentionDays Days a kept transcript and summary stay after the call ends: 7, 30 or 365. Null keeps them while the account is open.
+// CallSettingsUpdateTranscriptRetentionDays Days a transcript and summary are kept after the call ends: 7, 30 or 365. Null keeps them while the account is open.
 type CallSettingsUpdateTranscriptRetentionDays int
 
 // CallTranscriptTurn defines model for CallTranscriptTurn.

@@ -141,7 +141,7 @@ def spool(monkeypatch, tmp_path):
     return folder
 
 
-async def _requested_call(async_session, days: int = 30) -> UUID:
+async def _requested_call(async_session, days: int | None = 30) -> UUID:
     call_id = await _make_call_row(async_session)
     call = await async_session.get(Call, call_id)
     call.metadata_ = {
@@ -973,3 +973,22 @@ async def test_a_notice_that_did_not_play_is_said_once_more(played, tries, told)
     await recording.tell_recording(state, say)
     assert count == tries
     assert recording.recording_told(state).is_set() is told
+
+
+@pytest.mark.parametrize(
+    ("days", "folder"), [(7, "7d"), (30, "30d"), (365, "365d"), (None, "keep")]
+)
+async def test_the_file_goes_to_the_folder_of_its_period(
+    async_session, storage, days, folder
+):
+    """Object storage expires each period's folder by its own rule; ``keep``
+    has none, for a recording kept while the account is open."""
+    call_id = await _requested_call(async_session, days)
+    rec = await CallRecorder.start(call_id, FakeRoom(), role_of=_role)
+    assert rec is not None
+    call = await _call(async_session, call_id)
+    assert call.metadata_["recording_object_key"] == (
+        f"recordings/{folder}/{ORG_ID}/{call_id}/audio.ogg"
+    )
+    rec.stop_capture()
+    await rec.finish(told=True)

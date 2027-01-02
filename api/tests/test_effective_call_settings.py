@@ -154,8 +154,10 @@ async def test_route_requires_internal_signature(monkeypatch):
     assert not any("call-settings" in path for path in app.openapi()["paths"])
 
 
-@pytest.mark.parametrize("days", [7, 30, 365])
+@pytest.mark.parametrize("days", [None, 7, 30, 365])
 async def test_workspace_recording_retention_wins(monkeypatch, days):
+    """A saved row's period is reported as it is. None is one of them: kept
+    while the account is open, never the server's period."""
     monkeypatch.setattr(settings, "hail_recording_retention_days", 365)
     db = AsyncMock()
     db.get.return_value = SimpleNamespace(

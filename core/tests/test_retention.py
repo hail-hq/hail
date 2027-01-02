@@ -327,8 +327,17 @@ async def test_purge_expired_data_never_touches_audit_log(async_session):
     assert audit.payload == {"to": "+14155551234"}
 
 
+@pytest.mark.parametrize(
+    "key",
+    [
+        "recordings/unexpected.wav",
+        # Kept while the account was open: no storage rule expires it, so
+        # this is what deletes it.
+        "recordings/keep/org/call/audio.ogg",
+    ],
+)
 async def test_purge_expired_data_deletes_optional_recording(
-    async_session, monkeypatch
+    async_session, monkeypatch, key
 ):
     """Closed-account cleanup deletes optional audio before clearing its key."""
     from unittest.mock import Mock
@@ -348,7 +357,7 @@ async def test_purge_expired_data_deletes_optional_recording(
     )
     await session.flush()
     call = await _make_call(session, org_id)
-    call.recording_s3_key = "recordings/unexpected.wav"
+    call.recording_s3_key = key
     await session.commit()
 
     summary = await purge_expired_data(session, now)
@@ -357,6 +366,7 @@ async def test_purge_expired_data_deletes_optional_recording(
     await session.refresh(call)
     assert call.recording_s3_key is None
     storage.delete_object.assert_called_once()
+    assert storage.delete_object.call_args.kwargs["Key"] == key
     assert call.transcript is None
 
 

@@ -37,7 +37,7 @@ from hailhq.core.recordings import (
     EGRESS_TERMINAL,
     apply_egress_info,
     link_recording,
-    recording_retention_days,
+    recording_object_key,
     recording_state,
     recording_storage,
 )
@@ -265,8 +265,7 @@ async def _claim_recording(call_id: UUID, status: str, **values) -> str | None:
             await recording_state(db, call_id, recording_status="unavailable")
             await db.commit()
             return None
-        days = recording_retention_days(call)
-        key = f"recordings/{days}d/{call.organization_id}/{call_id}/audio.ogg"
+        key = recording_object_key(call)
         await recording_state(
             db, call_id, recording_status=status, recording_object_key=key, **values
         )

@@ -40,6 +40,7 @@ from hailhq.core.models import (
     WelcomeCall,
 )
 from hailhq.core.recordings import delete_recording
+from hailhq.core.transcripts import erase_call_content
 from sqlalchemy import (
     and_,
     case,
@@ -465,29 +466,35 @@ async def delete_recipient_data(
     """
     record = await lookup_recipient(session, identifier)
 
-    # What was said on the calls: one event row per spoken turn. The rows
-    # stay (a call keeps its turn count), their content goes.
-    turns = (
+    # The calls that still hold what was said: one event row per spoken turn.
+    spoken = set(
         await session.scalars(
-            select(CallEvent).where(
+            select(CallEvent.call_id)
+            .where(
                 CallEvent.call_id.in_([c.id for c in record.calls]),
                 CallEvent.kind.in_(TURN_KINDS),
                 CallEvent.payload != {},
             )
+            .distinct()
         )
-    ).all()
-    for turn in turns:
-        turn.payload = {}
-    spoken = {t.call_id for t in turns}
+    )
 
     calls_scrubbed = 0
-    # Id order, as retention uses: delete_recording locks each row.
+    # Id order, as retention uses: each call's row is locked.
     for call in sorted(record.calls, key=lambda c: c.id):
+        if call.transcript is not None or call.id in spoken:
+            calls_scrubbed += 1
+        # The same clear a workspace's transcript setting runs
+        # (hailhq.core.transcripts): the words of each turn, what the agent
+        # passed to its tools, the pickup words, the stored summary events
+        # and summary emails, and the mark. The rows stay, so a call keeps
+        # its turn count.
+        await erase_call_content(session, call)
+        # It wrote the call row itself: read it back before the row is
+        # changed again below.
+        await session.refresh(call)
         if call.recording_s3_key or (call.metadata_ or {}).get("recording_enabled"):
             await delete_recording(call)
-        if call.transcript is not None or call.id in spoken:
-            call.transcript = None
-            calls_scrubbed += 1
 
     sms_scrubbed = 0
     for message in record.sms:

@@ -49,7 +49,7 @@ asyncio.run(main())
 - `client.calls.create(*, to, system_prompt=None, llm=None, from_=None, first_message=None, metadata=None, idempotency_key=None)` — originate an outbound call. Pass either `system_prompt` (mode A) or a full `llm` block (mode B). `idempotency_key` defaults to a fresh UUIDv4.
 - `client.calls.get(call_id)` — fetch a single call.
 - `client.calls.list(*, cursor=None, limit=50, status=None, to=None)` — cursor-paginated org list.
-- `client.call_settings.get()` / `client.call_settings.update(**fields)`: the workspace call settings (`follow_caller_language`, `recording_enabled`, `recording_retention_days`, `transcript_enabled`, `transcript_retention_days`, `max_duration_seconds`, `ai_disclosure_line`). `update` sends only the fields you pass; `None` returns `max_duration_seconds`, `ai_disclosure_line` or `transcript_retention_days` to the default.
+- `client.call_settings.get()` / `client.call_settings.update(**fields)`: the workspace call settings (`follow_caller_language`, `recording_enabled`, `recording_retention_days`, `transcript_enabled`, `transcript_retention_days`, `max_duration_seconds`, `ai_disclosure_line`). `update` sends only the fields you pass; `None` returns `max_duration_seconds` or `ai_disclosure_line` to the default, and `None` for `recording_retention_days` or `transcript_retention_days` keeps them while the account is open.
 
 ### Emails
 

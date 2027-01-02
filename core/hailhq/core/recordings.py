@@ -45,19 +45,38 @@ def recording_call_metadata(
     saved = workspace.recording_enabled if workspace else None
     record = settings.hail_recording_enabled and recording_enabled(saved, override)
     return {
+        # A workspace with no saved settings gets the server's period. A
+        # saved row holds its own: days, or None, kept while the account is
+        # open.
         "recording_retention_days": (
-            workspace.recording_retention_days if workspace else None
-        )
-        or settings.hail_recording_retention_days,
+            workspace.recording_retention_days
+            if workspace
+            else settings.hail_recording_retention_days
+        ),
         "recording_enabled": record,
         "recording_status": "requested" if record else "disabled",
     }
 
 
-def recording_retention_days(call: Call) -> int:
-    """Use the call snapshot; changing workspace settings never changes old audio."""
-    days = (call.metadata_ or {}).get("recording_retention_days")
+def recording_retention_days(call: Call) -> int | None:
+    """Use the call snapshot; changing workspace settings never changes old
+    audio. None: kept while the account is open. A call with no snapshot
+    keeps its audio for a year."""
+    meta = call.metadata_ or {}
+    days = meta.get("recording_retention_days")
+    if days is None and "recording_retention_days" in meta:
+        return None
     return days if type(days) is int and days in (7, 30, 365) else 365
+
+
+def recording_object_key(call: Call) -> str:
+    """Where the call's audio is stored. The folder decides when object
+    storage expires it: one per period, and ``keep`` with no expiry rule
+    (``infra/terraform/s3_assets.tf``). Closing the account or erasing the
+    call deletes the object by its key, whatever the folder."""
+    days = recording_retention_days(call)
+    folder = "keep" if days is None else f"{days}d"
+    return f"recordings/{folder}/{call.organization_id}/{call.id}/audio.ogg"
 
 
 _storage = None
@@ -205,10 +224,10 @@ async def presign_recording(call: Call) -> str | None:
     ):
         return None
     expires_in = 900
-    if call.ended_at:
+    days = recording_retention_days(call)
+    if call.ended_at and days is not None:
         remaining = (
-            recording_retention_days(call) * 86400
-            - (datetime.now(timezone.utc) - call.ended_at).total_seconds()
+            days * 86400 - (datetime.now(timezone.utc) - call.ended_at).total_seconds()
         )
         if remaining <= 0:
             return None

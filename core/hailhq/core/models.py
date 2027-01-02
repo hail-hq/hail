@@ -59,7 +59,11 @@ class OrganizationCallSettings(Base):
     # NULL = the service default (HAIL_VOICE_MAX_DURATION_SECONDS).
     max_duration_seconds: Mapped[int | None] = mapped_column(Integer, nullable=True)
     recording_enabled: Mapped[bool | None] = mapped_column(Boolean, nullable=True)
-    recording_retention_days: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    # Days a recording is kept. NULL = while the account is open. A row
+    # saved without it gets 30 days.
+    recording_retention_days: Mapped[int | None] = mapped_column(
+        Integer, server_default=text("30"), nullable=True
+    )
     # Whether a call's transcript and summary are kept after it ends
     # (hailhq.core.transcripts). Off = cleared when the call ends.
     transcript_enabled: Mapped[bool] = mapped_column(

@@ -6333,8 +6333,11 @@ class CallSettingsResponse(BaseModel):
     recording_available: bool = Field(
         description="Whether this server can record calls at all."
     )
-    recording_retention_days: int = Field(
-        description="Days a recording is kept: 7, 30 or 365."
+    recording_retention_days: int | None = Field(
+        description=(
+            "Days a recording is kept after the call ends: 7, 30 or 365. "
+            "Null: kept while the account is open."
+        )
     )
     transcript_enabled: bool = Field(
         description=(
@@ -6344,7 +6347,7 @@ class CallSettingsResponse(BaseModel):
     )
     transcript_retention_days: int | None = Field(
         description=(
-            "Days a kept transcript and summary stay after the call ends: 7, "
+            "Days a transcript and summary are kept after the call ends: 7, "
             "30 or 365. Null: kept while the account is open."
         )
     )
@@ -6383,7 +6386,11 @@ class CallSettingsUpdate(BaseModel):
         default=None, description="Whether the workspace's calls are recorded."
     )
     recording_retention_days: RecordingRetentionDays | None = Field(
-        default=None, description="Days a recording is kept: 7, 30 or 365."
+        default=None,
+        description=(
+            "Days a recording is kept after the call ends: 7, 30 or 365. "
+            "Null keeps it while the account is open."
+        ),
     )
     transcript_enabled: bool | None = Field(
         default=None,
@@ -6400,7 +6407,7 @@ class CallSettingsUpdate(BaseModel):
     transcript_retention_days: TranscriptRetentionDays | None = Field(
         default=None,
         description=(
-            "Days a kept transcript and summary stay after the call ends: 7, "
+            "Days a transcript and summary are kept after the call ends: 7, "
             "30 or 365. Null keeps them while the account is open."
         ),
     )
@@ -6432,7 +6439,6 @@ class CallSettingsUpdate(BaseModel):
         for name in (
             "follow_caller_language",
             "recording_enabled",
-            "recording_retention_days",
             "transcript_enabled",
         ):
             if name in self.model_fields_set and getattr(self, name) is None:

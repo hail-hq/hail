@@ -111,11 +111,14 @@ with `PATCH /v1/call-settings`, sending only the fields to change.
 - `follow_caller_language`: calls without an agent answer in the caller's
   language when they switch. Off by default. See
   [Calls in more than one language](languages.md#calls-in-more-than-one-language).
-- `recording_enabled` and `recording_retention_days` (7, 30 or 365).
+- `recording_enabled` and `recording_retention_days` (7, 30 or 365):
+  whether calls are recorded, and for how many days a recording is kept
+  after the call ends. `null` days keeps it while the account is open. See
+  [Call recording](call-recording.md).
 - `transcript_enabled` and `transcript_retention_days` (7, 30 or 365):
   whether a call's transcript and summary are kept after the call ends, and
-  for how many days. On by default, and `null` days keeps them while the
-  account is open, which is the default. See
+  for how many days after the call ends. On by default. `null` days keeps
+  them while the account is open, which is the default. See
   [Transcripts and summaries](#transcripts-and-summaries).
 - `max_duration_seconds` (60 to 3600): the limit for agents without their
   own. `null` returns to the default.

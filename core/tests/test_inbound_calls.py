@@ -476,6 +476,26 @@ async def test_inbound_call_snapshots_recording_retention(async_session):
     assert call.metadata_["recording_retention_days"] == 30
 
 
+async def test_inbound_call_snapshots_recordings_kept_while_the_account_is_open(
+    async_session,
+):
+    org, _, _ = await _seed(async_session)
+    workspace = OrganizationCallSettings(organization_id=org, recording_enabled=True)
+    async_session.add(workspace)
+    await async_session.commit()
+    # A new row holds the column's default, 30 days; the choice is saved
+    # on it after.
+    workspace.recording_retention_days = None
+    await async_session.commit()
+    result = await inbound_calls.open_inbound_call(async_session, _attrs())
+    assert isinstance(result, inbound_calls.Accepted)
+    call = (
+        await async_session.execute(select(Call).where(Call.organization_id == org))
+    ).scalar_one()
+    assert "recording_retention_days" in call.metadata_
+    assert call.metadata_["recording_retention_days"] is None
+
+
 async def test_inbound_call_snapshots_transcript_retention(async_session):
     org, _, _ = await _seed(async_session)
     workspace = OrganizationCallSettings(organization_id=org, transcript_enabled=False)

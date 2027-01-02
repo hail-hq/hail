@@ -11880,9 +11880,13 @@ components:
           title: Recording Available
           description: Whether this server can record calls at all.
         recording_retention_days:
-          type: integer
+          anyOf:
+            - type: integer
+            - type: "null"
           title: Recording Retention Days
-          description: "Days a recording is kept: 7, 30 or 365."
+          description:
+            "Days a recording is kept after the call ends: 7, 30 or 365.
+            Null: kept while the account is open."
         transcript_enabled:
           type: boolean
           title: Transcript Enabled
@@ -11895,7 +11899,7 @@ components:
             - type: "null"
           title: Transcript Retention Days
           description:
-            "Days a kept transcript and summary stay after the call ends:
+            "Days a transcript and summary are kept after the call ends:
             7, 30 or 365. Null: kept while the account is open."
         max_duration_seconds:
           anyOf:
@@ -11960,7 +11964,9 @@ components:
                 - 365
             - type: "null"
           title: Recording Retention Days
-          description: "Days a recording is kept: 7, 30 or 365."
+          description:
+            "Days a recording is kept after the call ends: 7, 30 or 365.
+            Null keeps it while the account is open."
         transcript_enabled:
           anyOf:
             - type: boolean
@@ -11983,7 +11989,7 @@ components:
             - type: "null"
           title: Transcript Retention Days
           description:
-            "Days a kept transcript and summary stay after the call ends:
+            "Days a transcript and summary are kept after the call ends:
             7, 30 or 365. Null keeps them while the account is open."
         max_duration_seconds:
           anyOf:

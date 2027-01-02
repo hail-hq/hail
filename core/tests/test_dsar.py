@@ -27,8 +27,11 @@ from hailhq.core.models import (
     PhoneNumber,
     Sms,
     Suppression,
+    WebhookDelivery,
+    WebhookSubscription,
     WelcomeCall,
 )
+from hailhq.core.schemas import TRANSCRIPT_ERASED_META
 from hailhq.core.testing.numbers import unique_e164
 from sqlalchemy import select
 
@@ -657,3 +660,90 @@ async def test_spoken_turns_are_exported_and_cleared(async_session):
         await async_session.refresh(row)
     assert rows[0].payload == {}
     assert rows[1].payload == {"text": "My name is Sam."}
+
+
+async def test_the_persons_calls_get_the_same_clear_as_the_transcript_setting(
+    async_session,
+):
+    """One function says what cleared means: the words of each turn, what
+    the agent passed to its tools, the pickup words, the stored summary
+    event and the mark. Another person's call is left alone."""
+    org_id = uuid.uuid4()
+    call = await _make_call(async_session, org_id, to_e164=PHONE)
+    other = await _make_call(async_session, org_id, to_e164=unique_e164())
+    tool = {
+        "calls": [
+            {
+                "name": "book",
+                "ok": True,
+                "arguments": {"name": "Sam Lee"},
+                "result": "Booked for Sam Lee.",
+            }
+        ]
+    }
+    rows = []
+    for c in (call, other):
+        rows += [
+            CallEvent(call_id=c.id, kind="agent_turn", payload={"text": "Hello."}),
+            CallEvent(call_id=c.id, kind="tool_call", payload=tool),
+            CallEvent(
+                call_id=c.id,
+                kind="amd_result",
+                payload={"result": "human", "transcript": "Sam speaking."},
+            ),
+        ]
+    async_session.add_all(rows)
+    subscription = WebhookSubscription(
+        organization_id=org_id,
+        target_url="https://example.com/hook",
+        secret_encrypted="s",
+        event_types=["call.summarized"],
+    )
+    async_session.add(subscription)
+    await async_session.flush()
+    deliveries = [
+        WebhookDelivery(
+            subscription_id=subscription.id,
+            event_type="call.summarized",
+            event_id=c.id,
+            status="succeeded",
+            response_status=200,
+            response_body="Sam Lee moved the appointment.",
+            payload={
+                "type": "call.summarized",
+                "data": {
+                    "id": str(c.id),
+                    "transcript": [{"role": "user", "text": "I am Sam Lee."}],
+                    "summary": "Sam Lee moved the appointment.",
+                },
+            },
+        )
+        for c in (call, other)
+    ]
+    async_session.add_all(deliveries)
+    await async_session.commit()
+
+    summary = await delete_recipient_data(async_session, PHONE)
+    assert summary.calls_scrubbed == 1
+    for row in (*rows, *deliveries, call, other):
+        await async_session.refresh(row)
+    turn, tools, pickup = rows[:3]
+    assert turn.payload == {}
+    assert tools.payload == {"calls": [{"name": "book", "ok": True}]}
+    assert pickup.payload == {"result": "human"}
+    mine, theirs = deliveries
+    assert mine.payload["data"] == {
+        "id": str(call.id),
+        "transcript": [],
+        "summary": None,
+    }
+    assert mine.response_body is None
+    assert call.transcript is None
+    assert TRANSCRIPT_ERASED_META in call.metadata_
+
+    assert rows[3].payload == {"text": "Hello."}
+    assert rows[4].payload == tool
+    assert rows[5].payload["transcript"] == "Sam speaking."
+    assert theirs.payload["data"]["summary"] == "Sam Lee moved the appointment."
+    assert theirs.response_body
+    assert TRANSCRIPT_ERASED_META not in (other.metadata_ or {})

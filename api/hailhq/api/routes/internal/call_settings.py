@@ -47,10 +47,13 @@ async def get_call_settings(
         is not False,
         "recording_available": settings.hail_recording_enabled,
         "recording_confirmed": bool(override and override.recording_confirmed_at),
+        # Null: recordings are kept while the account is open. A workspace
+        # with no saved settings gets the server's period.
         "recording_retention_days": (
-            override.recording_retention_days if override else None
-        )
-        or settings.hail_recording_retention_days,
+            override.recording_retention_days
+            if override
+            else settings.hail_recording_retention_days
+        ),
         # Effective value: kept unless the workspace turned it off.
         "transcript_enabled": (override.transcript_enabled if override else None)
         is not False,
@@ -131,7 +134,7 @@ async def put_ai_disclosure_line(
         values["ai_disclosure_line_tells_recording"] = tells_recording
     await db.execute(
         pg_insert(OrganizationCallSettings)
-        .values(organization_id=organization_id, **values)
+        .values(organization_id=organization_id, **_new_row(values))
         .on_conflict_do_update(
             index_elements=[OrganizationCallSettings.organization_id],
             set_=values,
@@ -139,6 +142,16 @@ async def put_ai_disclosure_line(
     )
     await db.commit()
     return {"ai_disclosure_line": line}
+
+
+def _new_row(values: dict) -> dict:
+    """``values`` for a workspace's first settings row. A save that does not
+    name the recording period starts the row with the server's, never with
+    NULL, which keeps recordings while the account is open."""
+    return {
+        "recording_retention_days": settings.hail_recording_retention_days,
+        **values,
+    }
 
 
 def check_recording_available(values: dict) -> None:
@@ -170,7 +183,7 @@ async def save_call_settings(
         return
     await db.execute(
         pg_insert(OrganizationCallSettings)
-        .values(organization_id=organization_id, **values)
+        .values(organization_id=organization_id, **_new_row(values))
         .on_conflict_do_update(
             index_elements=[OrganizationCallSettings.organization_id],
             set_=values,

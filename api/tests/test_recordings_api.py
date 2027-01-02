@@ -73,6 +73,8 @@ async def test_playback_is_scoped_to_authenticated_workspace(
         (31, 30, 404),
         (364, 365, 302),
         (366, 365, 404),
+        # Kept while the account is open: no age ends it.
+        (900, None, 302),
     ],
 )
 async def test_recording_playback_honors_retention(

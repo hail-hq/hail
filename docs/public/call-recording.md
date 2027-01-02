@@ -3,9 +3,15 @@
 Workspace owners choose recording in **Phone → Settings** or during onboarding.
 Recording is on for every workspace unless an owner turns it off.
 
-Retention is
-**7 days**, **30 days** or **1 year**; the default is 30 days. A call keeps the retention saved when it
-starts, so later changes apply to future calls only.
+Retention is **7 days**, **30 days**, **1 year** or **while your account is
+open**; the default is 30 days. A call keeps the retention saved when it
+starts, so later changes apply to future calls only. In the API the setting
+is `recording_retention_days` (7, 30 or 365, or `null` for while the account
+is open), next to `recording_enabled` in
+[the workspace call settings](call-controls.md#workspace-call-settings).
+A recording kept while the account is open is deleted with the account's
+other call data after the account is closed, and when the call or the
+person's data is erased.
 
 Agents and individual calls can set `recording_enabled`. `true` records the
 call and `false` does not, whatever the workspace setting. Omit it to follow
@@ -36,9 +42,12 @@ returns 404 when no audio is available or it has expired. Call details carry
 ## Self-hosting
 
 Set `HAIL_RECORDING_ENABLED=true` and `HAIL_RECORDING_RETENTION_DAYS` (7, 30 or
-365; default 30). Configure `S3_BUCKET`, `S3_REGION`, `S3_ACCESS_KEY` and `S3_SECRET_KEY`;
+365; default 30), the period of a workspace that has saved no call settings. Configure `S3_BUCKET`, `S3_REGION`, `S3_ACCESS_KEY` and `S3_SECRET_KEY`;
 `S3_ENDPOINT` for an S3-compatible store. `infra/terraform/s3_assets.tf` creates
 the bucket with matching lifecycle rules and a recordings-only IAM user.
+Each period has its own folder with its own expiry rule (`recordings/7d/`,
+`recordings/30d/`, `recordings/365d/`); `recordings/keep/` has none, so a
+bucket you set up yourself must not expire the whole `recordings/` folder.
 The voicebot records each call itself and uploads the file when the call ends,
 only when the notice has played. Until then the audio is an open file with no
 name on the voicebot's disk: the system deletes it if the process stops.

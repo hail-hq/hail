@@ -58,6 +58,10 @@ async def test_get_reads_the_settings(client) -> None:
         ),
         ({"transcript_retention_days": 30}, {"transcript_retention_days": 30}),
         (
+            {"clear_fields": ["recording_retention_days"]},
+            {"recording_retention_days": None},
+        ),
+        (
             {"clear_fields": ["transcript_retention_days"]},
             {"transcript_retention_days": None},
         ),

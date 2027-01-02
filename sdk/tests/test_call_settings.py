@@ -68,3 +68,10 @@ def test_transcripts_are_kept_when_the_server_names_no_switch() -> None:
     assert CallSettings.model_validate(answer).transcript_enabled is True
     off = CallSettings.model_validate(make_call_settings(transcript_enabled=False))
     assert off.transcript_enabled is False
+
+
+def test_recordings_kept_while_the_account_is_open_parse() -> None:
+    kept = CallSettings.model_validate(
+        make_call_settings(recording_retention_days=None)
+    )
+    assert kept.recording_retention_days is None

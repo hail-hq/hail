@@ -2456,7 +2456,14 @@
       "type": "boolean"
      },
      "recording_retention_days": {
-      "type": "integer"
+      "anyOf": [
+       {
+        "type": "integer"
+       },
+       {
+        "type": "null"
+       }
+      ]
      },
      "transcript_enabled": {
       "type": "boolean"
@@ -8559,7 +8566,14 @@
       "type": "boolean"
      },
      "recording_retention_days": {
-      "type": "integer"
+      "anyOf": [
+       {
+        "type": "integer"
+       },
+       {
+        "type": "null"
+       }
+      ]
      },
      "transcript_enabled": {
       "type": "boolean"

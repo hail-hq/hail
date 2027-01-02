@@ -1781,7 +1781,8 @@ class _CallSettingsResource:
         ``follow_caller_language`` lets calls without an agent answer in the
         caller's language when they switch to another one the call can hear
         and speak (off by default). ``recording_enabled`` and
-        ``recording_retention_days`` (7, 30 or 365) set recording.
+        ``recording_retention_days`` (7, 30 or 365) set recording; ``None``
+        days keeps recordings while the account is open.
         ``transcript_enabled`` and ``transcript_retention_days`` (7, 30 or
         365) do the same for a call's transcript and summary: ``False``
         clears them when each call ends, after the summary was sent, and

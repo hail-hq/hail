@@ -1346,7 +1346,8 @@ class CallSettings(BaseModel):
     follow_caller_language: bool = False
     recording_enabled: bool
     recording_available: bool
-    recording_retention_days: int
+    # Days a recording is kept. None: kept while the account is open.
+    recording_retention_days: int | None = None
     # False: a call's transcript and summary are cleared when it ends.
     transcript_enabled: bool = True
     # Days they are kept. None: kept while the account is open.
