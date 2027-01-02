@@ -18,6 +18,8 @@
 [![hail-hq/hail MCP server](https://glama.ai/mcp/servers/hail-hq/hail/badges/score.svg)](https://glama.ai/mcp/servers/hail-hq/hail)
 [![Hail MCP connector](https://glama.ai/mcp/connectors/so.hail.mcp/hail/badges/score.svg)](https://glama.ai/mcp/connectors/so.hail.mcp/hail)
 
+Receptionist for your business, support for your customers, outbound calls for sales and personal assistants.
+
 Your agent needs to call a person to move an appointment. Hail connects to the telephone carrier and runs the voice pipeline — STT, TTS, turn detection. Your agent is the brain: point Hail at any OpenAI-compatible endpoint ([bring your own LLM](docs/public/byo-llm.md)), or let Hail's fallback chain (Anthropic → OpenAI → Gemini) do the talking. SMS and email work the same way — one MCP endpoint, one API key, one invoice.
 
 Self-hostable with Docker Compose; LiveKit Cloud and the communication

@@ -10,8 +10,7 @@ from datetime import UTC, datetime
 from uuid import UUID
 
 from hailhq.core.call_flows import delete_flow
-from hailhq.core.models import Call, CallFlow, CarrierVerification, PhoneNumber
-from hailhq.core.schemas import TERMINAL_CALL_STATUSES
+from hailhq.core.models import CallFlow, CarrierVerification, PhoneNumber
 from hailhq.core.sms_trial import (
     APPROVED_AT_KEY,
     PAUSED_KEY,
@@ -63,19 +62,8 @@ def _check_can_send_trial_texts(number: PhoneNumber) -> None:
 
 
 async def _check_not_on_a_call(db: AsyncSession, number: PhoneNumber) -> None:
-    """A number held by a call (pool reservation) or texting for a live
-    browser session cannot change hands now."""
-    live = (
-        await db.execute(
-            select(Call.id)
-            .where(
-                Call.status.not_in(TERMINAL_CALL_STATUSES),
-                Call.metadata_["browser_sms_number_id"].astext == str(number.id),
-            )
-            .limit(1)
-        )
-    ).first()
-    if number.reserved_call_id is not None or live is not None:
+    """A number held by a call (pool reservation) cannot change hands now."""
+    if number.reserved_call_id is not None:
         raise TrialPoolError(f"{number.e164}: on a call now. Try again after it ends.")
 
 

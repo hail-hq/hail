@@ -179,6 +179,12 @@ class LiveKitClient:
         """Delete a previously-created explicit agent dispatch."""
         await self._lkapi.agent_dispatch.delete_dispatch(dispatch_id, room_name)
 
+    async def cancel_dispatches(self, room_name: str) -> None:
+        """Delete every agent dispatch of a room. LiveKit then ends the
+        dispatched jobs, also one that has not joined the room yet."""
+        for dispatch in await self._lkapi.agent_dispatch.list_dispatch(room_name):
+            await self._lkapi.agent_dispatch.delete_dispatch(dispatch.id, room_name)
+
     async def room_exists(self, room_name: str) -> bool:
         """True while LiveKit still has the room (a room is gone once every
         participant left or it was deleted)."""
@@ -190,6 +196,12 @@ class LiveKitClient:
     async def delete_room(self, room_name: str) -> None:
         """Delete a room and disconnect any participants still inside it."""
         await self._lkapi.room.delete_room(api.DeleteRoomRequest(room=room_name))
+
+    async def remove_participant(self, room_name: str, identity: str) -> None:
+        """Disconnect one participant; the others see them leave."""
+        await self._lkapi.room.remove_participant(
+            api.RoomParticipantIdentity(room=room_name, identity=identity)
+        )
 
     async def create_sip_participant(
         self,

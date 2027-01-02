@@ -44,7 +44,8 @@ from hailhq.core.db import get_session, org_lock
 from hailhq.core.handover import has_answered_handover
 from hailhq.core.internal_webhook import quote_call_price, quotes_enabled
 from hailhq.core.models import Call, CallBalanceHold, CallEvent
-from hailhq.core.schemas import CALL_TRIAL_META
+from hailhq.core.schemas import CALL_TRIAL_META, is_free_talk
+from hailhq.core.welcome_calls import SAMPLE_STEP_META
 from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -109,11 +110,13 @@ def _left(call: Call) -> int:
 async def _live(db: AsyncSession, call: Call | None) -> Refusal | None:
     if (
         call is None
-        or call.transport != "phone"
         or call.status != "in_progress"
         or not call.max_duration_seconds
-        # A free trial call keeps the trial's length.
+        # A free trial call, test run call or talk from the browser keeps its
+        # length.
         or call.metadata_.get(CALL_TRIAL_META)
+        or call.metadata_.get(SAMPLE_STEP_META)
+        or is_free_talk(call.transport, call.metadata_)
     ):
         return "unavailable"
     if await has_answered_handover(db, call.id):

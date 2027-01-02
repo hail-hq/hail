@@ -58,6 +58,7 @@ from hailhq.core.db import key_lock, session_scope
 from hailhq.core.file_uploads import (
     KNOWLEDGE_DOCUMENTS_PREFIX,
     delete_upload_objects,
+    knowledge_max_bytes,
     object_prefix,
 )
 from hailhq.core.internal_webhook import quotes_enabled
@@ -90,8 +91,6 @@ __all__ = [
     "KNOWLEDGE_OFF",
     "KNOWLEDGE_OFF_SELF_HOST",
     "MEMORY_MAX_PIECES",
-    "PIECE_ROW_BYTES",
-    "PIECE_VECTOR_BYTES",
     "PLAN_END_GRACE",
     "PLAN_END_PAYMENT_HOLD",
     "PLAN_END_WINDOW",
@@ -105,14 +104,15 @@ __all__ = [
     "delete_expired_held",
     "delete_org_knowledge",
     "ended_plan_knowledge_due",
+    "file_limit",
     "held_limits",
     "involves_database",
     "knowledge_bytes",
     "knowledge_limits",
     "knowledge_lock",
     "knowledge_off_detail",
+    "largest_file",
     "log_failure",
-    "piece_bytes",
     "plan_end_keeps",
     "plan_end_pending",
     "prune_unused_tag_values",
@@ -125,12 +125,9 @@ __all__ = [
 logger = logging.getLogger(__name__)
 T = TypeVar("T")
 
-GLOBAL_MAX_BYTES = 300 * 1024 * 1024
-# What one piece's vector counts toward ``GLOBAL_MAX_BYTES``: about 3 KB of
-# halfvec(1536) and about as much for its entry in the HNSW index.
-PIECE_VECTOR_BYTES = 6 * 1024
-# A piece row's header, ids, locators and its btree and GIN index entries.
-PIECE_ROW_BYTES = 256
+# Over ``db_size_alert.ALERT_BYTES``, so Hail hears of it before a file is
+# refused.
+GLOBAL_MAX_BYTES = 4 * 1024**3
 # A workspace with more pieces than this is searched in SQL during calls
 # instead of being loaded into each call's memory (hailhq.voicebot.knowledge).
 # 5,000 pieces is about 7.5 MB of vectors plus their text per call.
@@ -163,20 +160,40 @@ def ask_for_more(limits: OrganizationKnowledge) -> str:
     if limits.source == "plan":
         return ""
     who = "Hail support" if quotes_enabled() else "your Hail operator"
-    return f", or ask {who} for more"
+    return f"; {who} can raise it"
 
 
 def documents_full_detail(limits: OrganizationKnowledge) -> str:
     """The 409 detail when a workspace holds its most documents."""
     return (
-        f"the workspace holds its limit of {limits.max_documents} documents; "
-        f"delete one to add another{ask_for_more(limits)}"
+        f"the workspace holds its limit of {limits.max_documents} documents"
+        f"{ask_for_more(limits)}"
     )
 
 
+def largest_file(limits: OrganizationKnowledge, content_type: str) -> int:
+    """Over this, a file is too large whatever room there is (413). A plan
+    sells storage, so a row with a storage limit has no file limit of its
+    own, only the type's. A row without one keeps its ``max_file_bytes``."""
+    largest = knowledge_max_bytes(content_type)
+    if limits.max_total_bytes is not None:
+        return largest
+    return min(largest, limits.max_file_bytes)
+
+
+def file_limit(limits: OrganizationKnowledge, content_type: str) -> int:
+    """The largest file of this type the workspace may add: at most all of
+    its storage. A file between this and ``largest_file`` has no room (409),
+    and a larger plan takes it."""
+    largest = largest_file(limits, content_type)
+    if limits.max_total_bytes is None:
+        return largest
+    return min(largest, limits.max_total_bytes)
+
+
 WORKSPACE_FULL = (
-    "this workspace's knowledge base is full; delete a document to add "
-    "another, or move to a plan with more knowledge storage"
+    "this workspace's knowledge base is full: the file needs more storage than "
+    "is left"
 )
 STORAGE_FULL = (
     "Hail's knowledge storage is full for now; no new documents can be "
@@ -189,7 +206,7 @@ STORAGE_FULL = (
 # them (hail-website ``lib/plans.ts``, ``KNOWLEDGE_*``). Change both
 # together.
 _HELD_MAX_DOCUMENTS = 1000
-_HELD_MAX_FILE_BYTES = 20 * 1024 * 1024
+_HELD_MAX_FILE_BYTES = 100 * 1024 * 1024
 _HELD_MAX_PIECES = 100_000
 _HELD_MAX_TOTAL_BYTES = 100 * 1024 * 1024
 # On Hail's cloud, a held file is deleted this long after it was held
@@ -335,13 +352,6 @@ async def knowledge_lock(db: AsyncSession, organization_id: UUID) -> None:
     """Serialize cap checks for one workspace until the transaction ends.
     Its own key: never the workspace lock, which carrier calls hold."""
     await key_lock(db, f"knowledge:{organization_id}")
-
-
-def piece_bytes(text_: str, terms: list[str]) -> int:
-    """What one piece counts toward ``GLOBAL_MAX_BYTES``: its text and
-    search words, its vector (written or not) and its row overhead."""
-    words = sum(len(t.encode()) + 4 for t in terms)
-    return len(text_.encode()) + words + PIECE_VECTOR_BYTES + PIECE_ROW_BYTES
 
 
 async def knowledge_bytes(

@@ -1,29 +1,67 @@
+"""Start and stop a conversation from the browser, and what its agent may
+send: a phone call's rules, to the signed-in person's own contacts."""
+
 import json
 import uuid
 from datetime import datetime, timedelta, timezone
+from unittest.mock import call as mock_call
 
 import jwt
 import pytest
-from hailhq.core.browser_voice import finish_browser_call
+from hailhq.api import welcome_calls
+from hailhq.core import browser_calls
+from hailhq.core.browser_calls import browser_identity, close_unanswered
+from hailhq.core.config import settings
 from hailhq.core.hmac_signing import sign
-from hailhq.core.models import AccountCredit, Agent, Call
+from hailhq.core.models import (
+    AccountCredit,
+    Agent,
+    AgentHandoverContact,
+    Call,
+    Contact,
+    Email,
+    EmailDomain,
+    OrganizationMember,
+    PhoneCheck,
+    PhoneNumber,
+    UsageEvent,
+    User,
+    WebhookDelivery,
+    WebhookSubscription,
+    WelcomeCall,
+)
+from livekit import api
 from sqlalchemy import select
 
 SECRET = "browser-test-secret"
+MINE = "sam.lee@example.test"
+PHONE = "+14155550123"
 
 
-async def post(client, monkeypatch, path, body):
-    from hailhq.core.config import settings
-
+@pytest.fixture(autouse=True)
+def _config(monkeypatch):
     monkeypatch.setattr(settings, "hail_internal_secret", SECRET)
     monkeypatch.setattr(settings, "livekit_api_key", "test-key")
     monkeypatch.setattr(
         settings, "livekit_api_secret", "test-secret-long-enough-for-hmac-testing"
     )
     monkeypatch.setattr(settings, "livekit_url", "wss://test.livekit.cloud")
+    # Money is on: a new workspace talks on its free minutes.
+    monkeypatch.setattr(browser_calls, "quotes_enabled", lambda: True)
+
+
+@pytest.fixture(autouse=True)
+def _rooms(livekit_mock):
+    async def create(call_id):
+        return f"hail-{call_id}"
+
+    livekit_mock.create_room.side_effect = create
+
+
+async def post(client, path, body):
     raw = json.dumps(body).encode()
     return await client.post(
-        "/internal/browser-sessions" + path,
+        path,
         content=raw,
         headers={
             "content-type": "application/json",
@@ -32,8 +70,9 @@ async def post(client, monkeypatch, path, body):
     )
 
 
-async def setup_agent(db):
-    org = uuid.uuid4()
+async def seed(db, *, verified=True):
+    org, uid = uuid.uuid4(), uuid.uuid4()
+    now = datetime.now(timezone.utc)
     agent = Agent(
         organization_id=org,
         name="Reception",
@@ -41,554 +80,541 @@ async def setup_agent(db):
         voice_config={},
         tools=[],
     )
-    db.add(agent)
+    db.add_all(
+        [
+            agent,
+            User(
+                id=uid,
+                name="Sam Lee",
+                email=MINE,
+                email_verified=verified,
+                created_at=now,
+            ),
+            OrganizationMember(
+                id=uuid.uuid4(),
+                user_id=uid,
+                organization_id=org,
+                role="owner",
+                created_at=now,
+            ),
+        ]
+    )
+    if verified:
+        db.add(
+            PhoneCheck(
+                organization_id=org,
+                phone_e164=PHONE,
+                method="sms",
+                created_at=now - timedelta(minutes=2),
+                verified_at=now,
+            )
+        )
     await db.commit()
     return {
         "organization_id": str(org),
         "agent_id": str(agent.id),
         "request_id": str(uuid.uuid4()),
-        "rate_cents_per_minute": "10",
+        "email_recipient": MINE.upper(),
+        "sms_recipient": PHONE,
     }
 
 
-@pytest.mark.asyncio
-async def test_free_trial_reserves_one_minute_and_token_is_microphone_only(
-    client, async_session, livekit_mock, monkeypatch
+START = "/internal/browser-sessions"
+STOP = "/internal/browser-sessions/stop"
+
+
+async def test_start_lets_one_person_talk_in_one_room(
+    client, async_session, livekit_mock
 ):
-    body = await setup_agent(async_session)
-    response = await post(client, monkeypatch, "", body)
+    body = await seed(async_session)
+    response = await post(client, START, body)
     assert response.status_code == 200, response.text
     data = response.json()
-    assert data["trial"] and data["seconds"] == 300
-    grants = jwt.decode(data["token"], options={"verify_signature": False})["video"]
+    assert data["id"] == body["request_id"]
+    assert (data["free"], data["seconds"]) == (True, 300)
+    claims = jwt.decode(data["token"], options={"verify_signature": False})
+    assert claims["sub"] == browser_identity(uuid.UUID(data["id"]))
+    grants = claims["video"]
     assert grants["canPublishSources"] == ["microphone"]
     assert grants["canPublishData"] is False
-    assert grants["room"] == data["room"]
-    second = await post(
-        client, monkeypatch, "", {**body, "request_id": str(uuid.uuid4())}
-    )
-    assert second.status_code == 409
-    assert (await async_session.execute(select(AccountCredit))).scalars().all() == []
-
-
-@pytest.mark.asyncio
-async def test_wrong_org_and_unsigned_requests_are_rejected(
-    client, async_session, monkeypatch
-):
-    body = await setup_agent(async_session)
-    assert (await client.post("/internal/browser-sessions", json=body)).status_code in (
-        401,
-        503,
-    )
-    response = await post(
-        client, monkeypatch, "", {**body, "organization_id": str(uuid.uuid4())}
-    )
-    assert response.status_code == 404
-
-
-@pytest.mark.asyncio
-async def test_paid_reservation_refunds_unused_time_once(
-    client, async_session, monkeypatch
-):
-    body = await setup_agent(async_session)
-    org = uuid.UUID(body["organization_id"])
-    async_session.add(
-        AccountCredit(
-            organization_id=org,
-            kind="credit",
-            channel="credit",
-            amount_cents=10,
-            source="stripe",
-            ref="payment",
-        )
-    )
-    await async_session.commit()
-    response = await post(client, monkeypatch, "", body)
-    assert response.status_code == 200, response.text
-    data = response.json()
-    assert not data["trial"] and data["seconds"] == 60
+    assert grants["room"] == f"hail-{data['id']}"
     call = await async_session.get(Call, uuid.UUID(data["id"]))
-    call.answered_at = datetime.now(timezone.utc) - timedelta(seconds=30)
-    await async_session.commit()
-    await finish_browser_call(async_session, call.id)
-    await async_session.commit()
-    await finish_browser_call(async_session, call.id)
-    await async_session.commit()
-    rows = (
-        (
-            await async_session.execute(
-                select(AccountCredit).where(
-                    AccountCredit.source == "browser_voice_refund"
-                )
+    assert call.metadata_["browser_contacts"] == {"email": MINE, "sms": PHONE}
+    sent = livekit_mock.dispatch_agent.await_args.kwargs
+    assert sent["room_name"] == f"hail-{data['id']}"
+    assert sent["metadata"]["transport"] == "browser"
+    assert sent["metadata"]["browser_identity"] == claims["sub"]
+
+
+async def test_contacts_nobody_confirmed_are_dropped(
+    client, async_session, livekit_mock
+):
+    body = await seed(async_session, verified=False)
+    response = await post(client, START, body)
+    call = await async_session.get(Call, uuid.UUID(response.json()["id"]))
+    assert call.metadata_["browser_contacts"] == {}
+
+
+async def test_only_the_website_and_only_its_workspace(
+    client, async_session, livekit_mock
+):
+    body = await seed(async_session)
+    assert (await client.post(START, json=body)).status_code in (401, 403)
+    other = {**body, "organization_id": str(uuid.uuid4())}
+    refused = await post(client, START, other)
+    assert refused.status_code == 404
+    assert refused.json() == {"refused": "agent_missing"}
+    started = (await post(client, START, body)).json()
+    stop = {"organization_id": other["organization_id"], "id": started["id"]}
+    assert (await post(client, STOP, stop)).status_code == 404
+    livekit_mock.delete_room.assert_not_awaited()
+
+
+async def test_a_second_start_is_refused(client, async_session, livekit_mock):
+    body = await seed(async_session)
+    assert (await post(client, START, body)).status_code == 200
+    again = await post(client, START, body)
+    assert (again.status_code, again.json()) == (409, {"refused": "already_started"})
+    tab = await post(client, START, {**body, "request_id": str(uuid.uuid4())})
+    assert (tab.status_code, tab.json()) == (409, {"refused": "already_running"})
+
+
+async def test_a_workspace_out_of_credits_is_told_so(
+    client, async_session, livekit_mock
+):
+    body = await seed(async_session)
+    org = uuid.UUID(body["organization_id"])
+    for kind, cents in (("credit", 500), ("debit", -500)):
+        async_session.add(
+            AccountCredit(
+                organization_id=org,
+                kind=kind,
+                channel="credit" if kind == "credit" else "voice",
+                amount_cents=cents,
+                source="test",
             )
         )
-        .scalars()
-        .all()
-    )
-    assert len(rows) == 1 and 4.8 <= float(rows[0].amount_cents) <= 5
+    await async_session.commit()
+    refused = await post(client, START, body)
+    assert (refused.status_code, refused.json()) == (402, {"refused": "no_credits"})
 
 
-@pytest.mark.asyncio
-async def test_setup_failure_returns_trial_budget(
-    client, async_session, livekit_mock, monkeypatch
+@pytest.mark.parametrize("step", ["create_room", "dispatch_agent"])
+async def test_a_failed_start_closes_the_call_and_keeps_the_free_minutes(
+    client, async_session, livekit_mock, step
 ):
-    body = await setup_agent(async_session)
-    livekit_mock.dispatch_agent.side_effect = RuntimeError("no worker")
-    response = await post(client, monkeypatch, "", body)
-    assert response.status_code == 503
-    livekit_mock.dispatch_agent.side_effect = None
-    response = await post(
-        client, monkeypatch, "", {**body, "request_id": str(uuid.uuid4())}
-    )
-    assert response.status_code == 200, response.text
-
-
-@pytest.mark.asyncio
-async def test_depleted_paying_org_gets_no_new_free_trial(
-    client, async_session, monkeypatch
-):
-    body = await setup_agent(async_session)
+    body = await seed(async_session)
     org = uuid.UUID(body["organization_id"])
-    async_session.add_all(
+    async_session.add(
+        WebhookSubscription(
+            organization_id=org,
+            target_url="https://example.com/hook",
+            secret_encrypted="fake",
+            status="active",
+            event_types=["call.failed"],
+        )
+    )
+    await async_session.commit()
+    getattr(livekit_mock, step).side_effect = RuntimeError("no")
+    refused = await post(client, START, body)
+    assert (refused.status_code, refused.json()) == (503, {"refused": "not_started"})
+    livekit_mock.delete_room.assert_awaited()
+    call = await async_session.get(
+        Call, uuid.UUID(body["request_id"]), populate_existing=True
+    )
+    assert call.status == "failed" and call.ended_at is not None
+    (sent,) = (await async_session.scalars(select(WebhookDelivery))).all()
+    assert sent.event_type == "call.failed"
+    getattr(livekit_mock, step).side_effect = None
+    again = await post(client, START, {**body, "request_id": str(uuid.uuid4())})
+    assert again.json()["seconds"] == 300
+
+
+@pytest.mark.parametrize("room_gone", [False, True])
+async def test_stop_before_the_agent_answered(
+    client, async_session, livekit_mock, room_gone
+):
+    body = await seed(async_session)
+    started = (await post(client, START, body)).json()
+    if room_gone:
+        livekit_mock.delete_room.side_effect = api.TwirpError(
+            "not_found", "gone", status=404
+        )
+    stop = {"organization_id": body["organization_id"], "id": started["id"]}
+    for _ in range(2):  # the page and its closing tab may both ask
+        response = await post(client, STOP, stop)
+        assert response.json() == {"id": started["id"], "status": "canceled"}
+    livekit_mock.cancel_dispatches.assert_awaited_once_with(f"hail-{started['id']}")
+    # Asked again, it deletes again: the first delete may have failed.
+    assert [c.args for c in livekit_mock.delete_room.await_args_list] == [
+        (f"hail-{started['id']}",)
+    ] * 2
+
+
+async def test_stop_leaves_an_answered_call_for_the_voicebot_to_bill(
+    client, async_session, livekit_mock
+):
+    body = await seed(async_session)
+    started = (await post(client, START, body)).json()
+    call = await async_session.get(
+        Call, uuid.UUID(started["id"]), populate_existing=True
+    )
+    call.status = "in_progress"
+    call.answered_at = datetime.now(timezone.utc)
+    await async_session.commit()
+    stop = {"organization_id": body["organization_id"], "id": started["id"]}
+    response = await post(client, STOP, stop)
+    assert response.json()["status"] == "in_progress"
+    livekit_mock.cancel_dispatches.assert_not_awaited()
+    # The person leaves before the room goes: the voicebot sees a hang-up.
+    room = f"hail-{started['id']}"
+    assert livekit_mock.mock_calls[-2:] == [
+        mock_call.remove_participant(room, f"browser-{started['id']}"),
+        mock_call.delete_room(room),
+    ]
+
+
+@pytest.mark.parametrize("room_here", [True, False])
+async def test_an_ended_room_holds_up_no_new_talk(
+    client, async_session, livekit_mock, room_here
+):
+    body = await seed(async_session)
+    started = (await post(client, START, body)).json()
+    call = await async_session.get(
+        Call, uuid.UUID(started["id"]), populate_existing=True
+    )
+    call.status, call.answered_at = "in_progress", datetime.now(timezone.utc)
+    call.max_duration_seconds = 100
+    await async_session.commit()
+    livekit_mock.room_exists.return_value = room_here
+    again = await post(client, START, {**body, "request_id": str(uuid.uuid4())})
+    if room_here:
+        assert again.json() == {"refused": "already_running"}
+    else:
+        # Its own free minutes stay counted until it is closed.
+        assert again.json()["seconds"] == 200
+
+
+async def test_stopped_while_it_starts_gives_no_way_in(
+    client, async_session, livekit_mock
+):
+    body = await seed(async_session)
+
+    async def dispatch(**_):
+        call = await async_session.get(Call, uuid.UUID(body["request_id"]))
+        assert await close_unanswered(async_session, call, failure=None)
+        await async_session.commit()
+        return "AD_1"
+
+    livekit_mock.dispatch_agent.side_effect = dispatch
+    response = await post(client, START, body)
+    assert (response.status_code, response.json()) == (503, {"refused": "not_started"})
+    livekit_mock.cancel_dispatches.assert_awaited_once()
+    livekit_mock.delete_room.assert_awaited_once()
+
+
+async def test_stop_closes_the_row_before_it_touches_the_room(
+    client, async_session, livekit_mock
+):
+    body = await seed(async_session)
+    started = (await post(client, START, body)).json()
+    call_id = uuid.UUID(started["id"])
+    seen = []
+
+    async def cancel(_room):
+        call = await async_session.get(Call, call_id, populate_existing=True)
+        seen.append(call.status)
+        raise RuntimeError("LiveKit did not answer")
+
+    livekit_mock.cancel_dispatches.side_effect = cancel
+    stop = {"organization_id": body["organization_id"], "id": started["id"]}
+    assert (await post(client, STOP, stop)).json()["status"] == "canceled"
+    assert seen == ["canceled"]
+    livekit_mock.delete_room.assert_awaited_once()
+
+
+# What its agent may do ---------------------------------------------------
+
+
+async def talk(db, *, free=True, contacts=None, funded=False):
+    body = await seed(db)
+    org = uuid.UUID(body["organization_id"])
+    call = Call(
+        organization_id=org,
+        agent_id=uuid.UUID(body["agent_id"]),
+        transport="browser",
+        provider="browser",
+        direction="inbound",
+        status="in_progress",
+        answered_at=datetime.now(timezone.utc),
+        max_duration_seconds=300,
+        voice_config={},
+        metadata_={
+            "billed": not free,
+            "browser_trial": free,
+            "browser_contacts": {"email": MINE} if contacts is None else contacts,
+        },
+    )
+    db.add_all(
         [
+            call,
+            EmailDomain(
+                organization_id=org,
+                kind="hail_mail",
+                domain="demo+workspace@mail.example.test",
+                local_prefix_workspace="demo",
+                local_prefix_name="workspace",
+                verification_status="verified",
+                dns_records=[],
+            ),
+            Contact(
+                organization_id=org,
+                name="Alex Kim",
+                email="alex.kim@example.test",
+                phone_e164="+14155550188",
+            ),
+        ]
+    )
+    if funded:
+        db.add(
             AccountCredit(
                 organization_id=org,
                 kind="credit",
                 channel="credit",
-                amount_cents=10,
-                source="stripe",
-                ref="payment",
-            ),
-            AccountCredit(
-                organization_id=org,
-                kind="debit",
-                channel="voice",
-                amount_cents=-10,
-                source="usage_event",
-                ref="spent",
-            ),
-        ]
-    )
-    await async_session.commit()
-    assert (await post(client, monkeypatch, "", body)).status_code == 402
-
-
-@pytest.mark.asyncio
-async def test_simultaneous_tabs_cannot_claim_two_free_minutes(
-    client, async_session, monkeypatch, session_factory
-):
-    import asyncio
-
-    body = await setup_agent(async_session)
-    from hailhq.api.main import app
-    from hailhq.core.db import get_session
-
-    async def independent_session():
-        async with session_factory() as db:
-            yield db
-
-    previous = app.dependency_overrides[get_session]
-    app.dependency_overrides[get_session] = independent_session
-    results = await asyncio.gather(
-        post(client, monkeypatch, "", body),
-        post(client, monkeypatch, "", {**body, "request_id": str(uuid.uuid4())}),
-    )
-    app.dependency_overrides[get_session] = previous
-    assert sorted(r.status_code for r in results) == [200, 409]
-
-
-@pytest.mark.asyncio
-async def test_trial_only_start_never_turns_into_a_paid_charge(
-    client, async_session, monkeypatch
-):
-    body = await setup_agent(async_session)
-    async_session.add(
-        AccountCredit(
-            organization_id=uuid.UUID(body["organization_id"]),
-            kind="credit",
-            channel="credit",
-            amount_cents=20,
-            source="stripe",
-            ref="payment",
-        )
-    )
-    await async_session.commit()
-    response = await post(client, monkeypatch, "", {**body, "trial_only": True})
-    assert response.status_code == 409
-    debits = (
-        (
-            await async_session.execute(
-                select(AccountCredit).where(AccountCredit.kind == "debit")
+                amount_cents=1000,
+                source="test",
             )
         )
-        .scalars()
-        .all()
-    )
-    assert debits == []
+    await db.commit()
+    return call
 
 
-@pytest.mark.asyncio
-async def test_finalization_refreshes_stale_identity_map_and_uses_media_end_time(
-    async_session, session_factory
-):
-    from decimal import Decimal
-
-    from hailhq.core.browser_voice import session_charge_cents
-
-    org = uuid.uuid4()
-    started = datetime.now(timezone.utc) - timedelta(seconds=30)
-    call = Call(
-        organization_id=org,
-        transport="browser",
-        direction="inbound",
-        provider="browser",
-        voice_config={},
-        max_duration_seconds=60,
-        answered_at=started,
-        metadata_={
-            "browser_trial": False,
-            "browser_rate_cents": "10",
-            "browser_reserved_cents": "10",
-        },
-        status="in_progress",
-    )
-    async_session.add(call)
-    await async_session.commit()
-    ended = started + timedelta(seconds=10)
-    async with session_factory() as other:
-        await finish_browser_call(other, call.id, ended_at=ended)
-        await other.commit()
-    # This session still holds the non-terminal identity loaded above.
-    await finish_browser_call(
-        async_session, call.id, ended_at=datetime.now(timezone.utc)
-    )
-    await async_session.commit()
-    await async_session.refresh(call)
-    assert call.metadata_["browser_used_ms"] == 10000
-    refunds = (
-        (
-            await async_session.execute(
-                select(AccountCredit).where(AccountCredit.organization_id == org)
-            )
-        )
-        .scalars()
-        .all()
-    )
-    assert len(refunds) == 1
-    assert refunds[0].amount_cents == Decimal(10) - session_charge_cents(
-        10000, "10", 60
-    )
-
-
-@pytest.mark.asyncio
-@pytest.mark.parametrize("already_deleted", [False, True])
-async def test_stop_is_idempotent_and_releases_unstarted_reservations(
-    client, async_session, livekit_mock, monkeypatch, already_deleted
-):
-    from livekit import api
-
-    body = await setup_agent(async_session)
-    started = await post(client, monkeypatch, "", body)
-    assert started.status_code == 200
-    if already_deleted:
-        livekit_mock.delete_room.side_effect = api.TwirpError(
-            "not_found", "room gone", status=404
-        )
-    control = {"organization_id": body["organization_id"], "id": started.json()["id"]}
-    stopped = await post(client, monkeypatch, "/stop", control)
-    assert stopped.status_code == 200, stopped.text
-    assert stopped.json()["status"] == "canceled"
-    assert stopped.json()["used_ms"] == 0
-    assert (await post(client, monkeypatch, "/stop", control)).status_code == 200
-    next_call = await post(
-        client, monkeypatch, "", {**body, "request_id": str(uuid.uuid4())}
-    )
-    assert next_call.status_code == 200
-    assert next_call.json()["seconds"] == 300
-
-
-@pytest.mark.asyncio
-@pytest.mark.parametrize("failed", [False, True])
-async def test_unanswered_browser_finalization_never_reports_completed(
-    async_session, failed
-):
-    call = Call(
-        organization_id=uuid.uuid4(),
-        transport="browser",
-        direction="inbound",
-        provider="browser",
-        voice_config={},
-        max_duration_seconds=60,
-        metadata_={"browser_trial": True},
-        status="queued",
-    )
-    async_session.add(call)
-    await async_session.commit()
-    await finish_browser_call(async_session, call.id, failed=failed)
-    await async_session.commit()
-    await async_session.refresh(call)
-    assert call.status == ("failed" if failed else "canceled")
-    assert call.end_reason == ("agent_error" if failed else "normal_hangup")
-    assert call.answered_at is None
-    assert call.metadata_["browser_used_ms"] == 0
-
-
-@pytest.mark.asyncio
-async def test_worker_failure_before_readiness_corrects_stop_cancel(async_session):
-    from hailhq.api.routes.internal.browser_sessions import view
-
-    call = Call(
-        organization_id=uuid.uuid4(),
-        transport="browser",
-        direction="inbound",
-        provider="browser",
-        voice_config={},
-        max_duration_seconds=60,
-        metadata_={"browser_trial": True},
-        status="queued",
-    )
-    async_session.add(call)
-    await async_session.commit()
-    await finish_browser_call(async_session, call.id)
-    await async_session.commit()
-    await async_session.refresh(call)
-    assert call.status == "canceled"
-    assert view(call)["outcome_final"] is False
-    await finish_browser_call(
-        async_session, call.id, worker_failed=True, worker_finished=True
-    )
-    await async_session.commit()
-    await async_session.refresh(call)
-    assert call.status == "failed"
-    assert call.end_reason == "agent_error"
-    assert view(call)["outcome_final"] is True
-
-
-@pytest.mark.asyncio
-@pytest.mark.parametrize("worker_failed", [False, True])
-async def test_late_worker_failure_corrects_completed_outcome_without_rebilling(
-    async_session,
-    worker_failed,
-):
-    from hailhq.api.routes.internal.browser_sessions import view
-    from hailhq.core.models import UsageEvent
-
-    call = Call(
-        organization_id=uuid.uuid4(),
-        transport="browser",
-        direction="inbound",
-        provider="browser",
-        voice_config={},
-        max_duration_seconds=60,
-        answered_at=datetime.now(timezone.utc) - timedelta(seconds=30),
-        metadata_={
-            "browser_trial": False,
-            "browser_rate_cents": "10",
-            "browser_reserved_cents": "10",
-        },
-        status="in_progress",
-    )
-    async_session.add(call)
-    await async_session.commit()
-    await finish_browser_call(async_session, call.id)
-    await async_session.commit()
-    assert view(call).get("outcome_final") is False
-    original_ended_at = call.ended_at
-    original_usage = call.metadata_["browser_used_ms"]
-    await finish_browser_call(
-        async_session, call.id, worker_failed=worker_failed, worker_finished=True
-    )
-    await finish_browser_call(
-        async_session, call.id, worker_failed=worker_failed, worker_finished=True
-    )
-    await async_session.commit()
-    await async_session.refresh(call)
-    assert call.status == ("failed" if worker_failed else "completed")
-    assert call.end_reason == ("agent_error" if worker_failed else "normal_hangup")
-    assert view(call).get("outcome_final") is True
-    assert call.ended_at == original_ended_at
-    assert call.metadata_["browser_used_ms"] == original_usage
-    refunds = (
-        (
-            await async_session.execute(
-                select(AccountCredit).where(
-                    AccountCredit.organization_id == call.organization_id
-                )
-            )
-        )
-        .scalars()
-        .all()
-    )
-    usage = (
-        (
-            await async_session.execute(
-                select(UsageEvent).where(
-                    UsageEvent.organization_id == call.organization_id
-                )
-            )
-        )
-        .scalars()
-        .all()
-    )
-    assert len(refunds) == len(usage) == 1
-
-
-@pytest.mark.asyncio
-async def test_stale_sweeper_failure_keeps_a_call_that_already_completed(async_session):
-    call = Call(
-        organization_id=uuid.uuid4(),
-        transport="browser",
-        direction="inbound",
-        provider="browser",
-        voice_config={},
-        max_duration_seconds=60,
-        metadata_={"browser_trial": True, "browser_used_ms": 1000},
-        status="completed",
-        end_reason="normal_hangup",
-    )
-    async_session.add(call)
-    await async_session.commit()
-    await finish_browser_call(
-        async_session, call.id, failed=True, waive_paid_charge=True
-    )
-    await async_session.commit()
-    await async_session.refresh(call)
-    assert call.status == "completed"
-    assert call.end_reason == "normal_hangup"
-
-
-@pytest.mark.asyncio
-async def test_worker_crash_releases_paid_hold_without_charging_unknown_duration(
-    client, async_session, monkeypatch
-):
-    from hailhq.core.reconcile import sweep_stale_calls
-
-    body = await setup_agent(async_session)
-    org = uuid.UUID(body["organization_id"])
-    async_session.add(
-        AccountCredit(
-            organization_id=org,
-            kind="credit",
-            channel="credit",
-            amount_cents=10,
-            source="stripe",
-            ref="payment",
-        )
-    )
-    await async_session.commit()
-    result = await post(client, monkeypatch, "", body)
-    call = await async_session.get(Call, uuid.UUID(result.json()["id"]))
-    call.started_at = call.answered_at = datetime.now(timezone.utc) - timedelta(
-        seconds=90
-    )
-    call.status = "in_progress"
-    await async_session.commit()
-    await sweep_stale_calls(async_session, grace_seconds=0)
-    await async_session.commit()
-    refund = (
-        await async_session.execute(
-            select(AccountCredit).where(AccountCredit.source == "browser_voice_refund")
-        )
-    ).scalar_one()
-    assert refund.amount_cents == 10
-
-
-@pytest.mark.asyncio
-async def test_budget_is_org_scoped_and_separates_modality_limits(
-    client, async_session, monkeypatch
-):
-    body = await setup_agent(async_session)
-    async_session.add(
-        Call(
-            id=uuid.uuid4(),
-            organization_id=body["organization_id"],
-            transport="browser",
-            voice_config={},
-            livekit_room="budget-history",
-            direction="outbound",
-            status="completed",
-            end_reason="normal_hangup",
-            max_duration_seconds=60,
-            metadata_={
-                "browser_trial": True,
-                "browser_used_ms": 15000,
-                "browser_actions": [
-                    {"channel": "sms"},
-                    {"channel": "email"},
-                    {"channel": "email"},
-                ],
-            },
-        )
-    )
-    await async_session.commit()
-    response = await post(
-        client, monkeypatch, "/budget", {"organization_id": body["organization_id"]}
-    )
-    assert response.status_code == 200
-    assert response.json() == {
-        "voice": {"used": 15000, "limit": 300000},
-        "sms": {"used": 1, "limit": 3},
-        "email": {"used": 2, "limit": 3},
+def _email(call, to):
+    return {
+        "call_id": str(call.id),
+        "tool_invocation_id": str(uuid.uuid4()),
+        "recipient_name": to,
+        "subject": "Your callback",
+        "body_text": "We call you back today.",
     }
-    other = await post(
-        client, monkeypatch, "/budget", {"organization_id": str(uuid.uuid4())}
+
+
+async def test_a_free_talk_emails_the_person_and_charges_nothing(
+    client, async_session, email_mock
+):
+    call = await talk(async_session)
+    response = await post(client, "/internal/agent/send-email", _email(call, "me"))
+    assert response.json()["ok"] is True, response.text
+    sent = (await async_session.scalars(select(Email))).one()
+    assert sent.to_addresses == [MINE]
+    assert sent.subject == _email(call, "me")["subject"]  # no phone call words
+    assert (await async_session.scalars(select(UsageEvent))).all() == []
+
+
+@pytest.mark.parametrize("to", ["Alex Kim", "Sam Lee"])
+async def test_a_free_talk_emails_nobody_by_name(client, async_session, email_mock, to):
+    call = await talk(async_session)
+    response = await post(client, "/internal/agent/send-email", _email(call, to))
+    assert response.json()["ok"] is False
+    email_mock.send_email.assert_not_awaited()
+
+
+@pytest.mark.parametrize("contacts", [{"email": MINE}, {"sms": PHONE}, {}])
+async def test_a_free_talk_emails_no_spelled_address(
+    client, async_session, email_mock, contacts
+):
+    call = await talk(async_session, contacts=contacts)
+    body = {**_email(call, "me"), "email_address": "stranger@example.test"}
+    response = await post(client, "/internal/agent/send-email", body)
+    assert response.json()["ok"] is False
+    email_mock.send_email.assert_not_awaited()
+
+
+async def test_a_paid_talk_emails_like_a_phone_call(client, async_session, email_mock):
+    call = await talk(async_session, free=False, funded=True)
+    for to in ("me", "Alex Kim"):
+        response = await post(client, "/internal/agent/send-email", _email(call, to))
+        assert response.json()["ok"] is True, response.text
+    sent = {tuple(e.to_addresses) for e in await async_session.scalars(select(Email))}
+    assert sent == {(MINE,), ("alex.kim@example.test",)}
+    for email in await async_session.scalars(select(Email)):
+        assert email.subject == "Your callback"
+        assert email.body_text == "We call you back today."
+    assert len((await async_session.scalars(select(UsageEvent))).all()) == 2
+
+
+async def test_a_spelled_address_works_with_only_a_phone_on_file(
+    client, async_session, email_mock
+):
+    call = await talk(async_session, free=False, funded=True, contacts={"sms": PHONE})
+    body = {**_email(call, "me"), "email_address": "sam.lee@example.org"}
+    response = await post(client, "/internal/agent/send-email", body)
+    assert response.json()["ok"] is True, response.text
+    # The reader learns why it came, in words true for the browser.
+    sent = (await async_session.scalars(select(Email))).one()
+    assert sent.subject.startswith("From a conversation")
+    assert sent.subject.endswith(": Your callback")
+    assert "someone gave this email address during a conversation" in sent.body_text
+    assert "phone" not in sent.body_text
+
+
+@pytest.mark.parametrize("free", [True, False])
+async def test_a_text_goes_to_no_other_phone(client, async_session, sms_mock, free):
+    """The route takes no number: a said one cannot reach it."""
+    call = await talk(async_session, free=free, funded=not free, contacts={})
+    body = {
+        "call_id": str(call.id),
+        "tool_invocation_id": str(uuid.uuid4()),
+        "body": "See you at 3.",
+    }
+    response = await post(client, "/internal/agent/send-sms", body)
+    assert response.json()["ok"] is False
+    response = await post(
+        client, "/internal/agent/send-sms", {**body, "to": "+14155550188"}
     )
-    assert other.json()["voice"]["used"] == 0
-    assert other.json()["sms"]["used"] == 0
+    assert response.status_code == 422
+    sms_mock.send_sms.assert_not_awaited()
 
 
-@pytest.mark.asyncio
-async def test_message_preview_limits_persist_across_trial_sessions(async_session):
-    from hailhq.core.browser_voice import reserve_browser_preview
-
-    body = await setup_agent(async_session)
-    prior = Call(
-        id=uuid.uuid4(),
-        organization_id=body["organization_id"],
-        transport="browser",
-        voice_config={},
-        livekit_room="prior-previews",
-        direction="outbound",
-        status="completed",
-        end_reason="normal_hangup",
-        max_duration_seconds=60,
-        metadata_={
-            "browser_trial": True,
-            "browser_used_ms": 10000,
-            "browser_actions": [{"channel": "sms"}] * 3,
+async def test_a_text_with_no_confirmed_phone_says_so(client, async_session, sms_mock):
+    call = await talk(async_session, free=False, funded=True)
+    response = await post(
+        client,
+        "/internal/agent/send-sms",
+        {
+            "call_id": str(call.id),
+            "tool_invocation_id": str(uuid.uuid4()),
+            "body": "See you at 3.",
         },
     )
-    current = Call(
-        id=uuid.uuid4(),
-        organization_id=body["organization_id"],
-        transport="browser",
-        voice_config={},
-        livekit_room="current-previews",
-        direction="outbound",
-        status="in_progress",
-        max_duration_seconds=50,
-        metadata_={"browser_trial": True},
-    )
-    async_session.add_all([prior, current])
-    await async_session.commit()
-    assert not await reserve_browser_preview(
-        async_session, current.id, {"channel": "sms", "body": "blocked"}
-    )
-    assert await reserve_browser_preview(
-        async_session, current.id, {"channel": "email", "body": "allowed"}
-    )
-    await async_session.commit()
-    assert current.metadata_["browser_actions"] == [
-        {"channel": "email", "body": "allowed"}
-    ]
+    assert response.json()["ok"] is False
+    assert "no confirmed phone" in response.json()["spoken"]
+    sms_mock.send_sms.assert_not_awaited()
 
-    assert await reserve_browser_preview(
-        async_session, current.id, {"channel": "email", "body": "second"}
-    )
-    assert await reserve_browser_preview(
-        async_session, current.id, {"channel": "email", "body": "third"}
-    )
-    assert not await reserve_browser_preview(
-        async_session, current.id, {"channel": "email", "body": "over limit"}
+
+async def test_a_handover_rings_nobody_and_names_the_person(
+    client, async_session, sms_mock, email_mock
+):
+    call = await talk(async_session, free=False, funded=True)
+    contact = (await async_session.scalars(select(Contact))).one()
+    async_session.add(
+        AgentHandoverContact(
+            agent_id=call.agent_id, contact_id=contact.id, note="Billing", position=0
+        )
     )
     await async_session.commit()
+    body = {
+        "call_id": str(call.id),
+        "contact_id": str(contact.id),
+    }
+    response = await post(client, "/internal/agent/handover", body)
+    data = response.json()
+    assert data["ok"] is False and "Alex Kim" in data["spoken"]
+    assert "no phone rings" in data["spoken"]
+    for channel in ("sms", "email"):
+        notice = {
+            **body,
+            "tool_invocation_id": str(uuid.uuid4()),
+            "reason": "a billing question",
+        }
+        response = await post(client, f"/internal/agent/handover-{channel}", notice)
+        assert response.json() == {channel: "skipped:browser_call"}
+    sms_mock.send_sms.assert_not_awaited()
+    email_mock.send_email.assert_not_awaited()
+
+
+def _passes(livekit_mock) -> bool:
+    sent = livekit_mock.dispatch_agent.await_args.kwargs["metadata"]
+    return sent.get("pass_to_phone", False)
+
+
+async def _person(db, body) -> None:
+    """Someone the agent can pass callers to."""
+    contact = Contact(
+        organization_id=uuid.UUID(body["organization_id"]),
+        name="Sam Lee",
+        phone_e164=PHONE,
+    )
+    db.add(contact)
+    await db.flush()
+    db.add(
+        AgentHandoverContact(
+            agent_id=uuid.UUID(body["agent_id"]),
+            contact_id=contact.id,
+            note="Owner",
+            position=0,
+        )
+    )
+    await db.commit()
+
+
+async def _line(db, e164="+12025550100") -> None:
+    """A pool line for the call after the talk. The dial keeps one spare."""
+    db.add(
+        PhoneNumber(
+            organization_id=None,
+            e164=e164,
+            country_code="US",
+            number_type="local",
+            capabilities=["voice"],
+            provider="twilio",
+            provider_resource_id="PN_pool",
+            provisioning_state="active",
+            is_pool=True,
+        )
+    )
+    await db.commit()
+
+
+async def test_the_signup_talk_passes_the_call_on(client, async_session, livekit_mock):
+    body = await seed(async_session)
+    await _line(async_session)
+    await _line(async_session, "+12025550101")
+    await _person(async_session, body)
+    response = await post(client, START, {**body, "ring_user_id": str(uuid.uuid4())})
+    assert response.status_code == 200, response.text
+    # A minute stays for the call after it.
+    assert response.json()["seconds"] == 240
+    assert response.json()["pass_to_phone"] is True
+    assert _passes(livekit_mock)
+
+
+@pytest.mark.parametrize(
+    "why",
+    ["not_proved", "ran", "opted_out", "nobody", "cap", "no_line", "no_spare_line"],
+)
+async def test_the_agent_never_promises_a_ring_that_will_not_come(
+    client, async_session, livekit_mock, monkeypatch, why
+):
+    body = await seed(async_session, verified=why != "not_proved")
+    if why != "no_line":
+        await _line(async_session)
+    if why not in ("no_line", "no_spare_line"):
+        await _line(async_session, "+12025550101")
+    if why != "nobody":
+        await _person(async_session, body)
+    if why == "cap":
+        monkeypatch.setattr(welcome_calls, "HOURLY_CAP", 0)
+    user = uuid.uuid4()
+    if why in ("ran", "opted_out"):
+        async_session.add(
+            WelcomeCall(
+                kind="sample" if why == "ran" else "welcome",
+                user_id=user,
+                organization_id=uuid.uuid4(),
+                phone_e164="+12025550188",
+                first_name="Sam",
+                workspace_name="Northgate Dental",
+                email=MINE,
+                status="answered",
+                due_at=datetime.now(timezone.utc),
+                opted_out_at=(
+                    datetime.now(timezone.utc) if why == "opted_out" else None
+                ),
+            )
+        )
+        await async_session.commit()
+    response = await post(client, START, {**body, "ring_user_id": str(user)})
+    assert response.status_code == 200, response.text
+    assert response.json()["pass_to_phone"] is False
+    assert not _passes(livekit_mock)

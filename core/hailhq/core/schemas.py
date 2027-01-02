@@ -330,6 +330,28 @@ HELP_DESK_EMAIL_META = "help_desk_email"
 # Call.metadata key of a free trial call (hailhq.core.call_trial), which
 # counts the trial by it; POST /calls rejects it.
 CALL_TRIAL_META = "call_trial"
+# Call.transport of a conversation from the console's browser
+# (hailhq.core.browser_calls), and its provider: no carrier and no numbers.
+BROWSER = "browser"
+# On a browser row only (``is_free_talk``): it runs on the workspace's free
+# minutes, so nothing is billed.
+BROWSER_TRIAL_META = "browser_trial"
+# On a browser row: the person's own confirmed "email" and "sms".
+BROWSER_CONTACTS_META = "browser_contacts"
+# In a browser conversation's dispatch: when the caller asks for a person, the
+# agent says it passes them on and ends the conversation. The person's own
+# phone rings next, as a test run's passed call (hailhq.core.welcome_calls).
+PASS_TO_PHONE_META = "pass_to_phone"
+# In a browser conversation's dispatch: the person signed in to it, as
+# ``{"name": ..., "email": whether their email is confirmed}``. Never on the
+# call row, which the API and webhooks show.
+SIGNED_IN_META = "signed_in"
+
+
+def is_free_talk(transport: str, metadata: dict | None) -> bool:
+    """A browser conversation on the free minutes. Always asks the transport:
+    a phone call's metadata can hold any value under the key."""
+    return transport == BROWSER and (metadata or {}).get(BROWSER_TRIAL_META) is True
 
 
 def caller_hidden_reason(direction: str, metadata: dict | None) -> str | None:
@@ -366,7 +388,7 @@ class CallCreate(ConsentAttestationMixin):
             "by the organization with the voice capability. Omitted: the "
             "organization's oldest active number with the voice capability. "
             "A number on a connected phone system is used only when from "
-            "names it. An organization with none can place a few free trial "
+            "names it. A new organization with none can place a few free trial "
             "calls from a Hail number to its own phone, once that phone is "
             "verified with a code. Other calls fail with 422, which says what "
             "to do next."
@@ -436,14 +458,15 @@ class CallCreate(ConsentAttestationMixin):
             "Hail hangs up without a message."
         ),
     )
-    follow_caller_language: bool = Field(
-        default=True,
+    follow_caller_language: bool | None = Field(
+        default=None,
         description=(
             "Answer in the caller's language when they switch to another one "
             "the call can hear and speak (see "
             "https://hail.so/docs/languages#calls-in-more-than-one-language). "
-            "On by default; omitted, the agent's setting. False keeps the call "
-            "in the language in voice_config."
+            "Omitted or null: the agent's setting, else the workspace's (off "
+            "unless turned on). False keeps the call in the language in "
+            "voice_config until the person asks for another one."
         ),
     )
     voice_config: VoiceConfig = Field(
@@ -510,10 +533,13 @@ class CallCreate(ConsentAttestationMixin):
             "Agent tools to allow on this call. Omitted: every tool the "
             "organization's configured channels support (new channels appear "
             "automatically). Empty list: only the tools every call keeps "
-            "(end_call, extend_call, send_dtmf and wait_for_other_party, "
+            "(end_call, extend_call, send_dtmf, switch_language and "
+            "wait_for_other_party, "
             "plus reached_voicemail and opt_out_of_calls on calls Hail "
-            "places, Hail's settings guide when a workspace member is on the "
-            "line, and search_knowledge when the agent answers from the "
+            "places, Hail's settings "
+            "guide when a workspace member is on the line, "
+            "send_setup_steps on a free conversation from the browser, and "
+            "search_knowledge when the agent answers from the "
             "knowledge base). A saved agent's HTTP tools and integration "
             "tools (the agent's integration_tools) stay on with any list. "
             "Tool names are validated "
@@ -912,7 +938,10 @@ class CallTrialResponse(BaseModel):
         )
     )
     in_progress: bool = Field(
-        description="True while one of its trial calls is still going."
+        description=(
+            "True while a trial call must wait for another free call of the "
+            "workspace to end."
+        )
     )
     phones: list[str] = Field(
         description=(
@@ -1111,74 +1140,6 @@ class PhoneCheckListResponse(BaseModel):
     next_cursor: str | None = Field(
         default=None,
         description="Opaque cursor for the next page. Null when there are no more results.",
-    )
-
-
-class PendingPurchaseCreate(BaseModel):
-    model_config = ConfigDict(extra="forbid")
-    quote_id: UUID = Field(
-        description="The quote of the number to buy, from POST /numbers/quotes. It may have expired."
-    )
-    subject_type: Literal["person", "business"] = Field(
-        description="Who registers the number: 'person' (you) or 'business' (your company). Hail buys it once a verification of this subject is approved; with none sent for this number, an approval you already have buys it after 24 hours."
-    )
-    expected_total_cents: int | None = Field(
-        default=None,
-        ge=0,
-        description="The setup plus first month you agreed to. When it differs from the quoted price, the request is a 409 and sets up nothing. A purchase of this number that waits already is checked at its own price, and keeps waiting.",
-    )
-    connect_agent_id: UUID | None = Field(
-        default=None,
-        description="The agent that answers the number once Hail buys it: its calls and its texts, whichever the number has. Both turn on for the agent. Asking again for the same waiting number with another agent changes it, null removes it, and leaving it out keeps the saved one. A stopped purchase you ask for again starts with no agent unless you name one. The setup saved at signup never goes on this number. If you buy the number yourself first, the purchase ends as bought and the agent goes on that number.",
-    )
-
-
-class PendingPurchase(BaseModel):
-    """A number Hail buys once its verification is approved."""
-
-    model_config = ConfigDict(from_attributes=True)
-    id: UUID = Field(description="The purchase's id: the quote_id it was made from.")
-    e164: str | None = Field(
-        description="The number picked. When it is gone by approval, Hail buys the closest one of the same type at no more than `agreed_cents`."
-    )
-    country_code: str = Field(description="ISO 3166-1 alpha-2 country of the number.")
-    number_type: str = Field(
-        description="The number type: local, mobile, toll_free or national."
-    )
-    locality: str | None = Field(default=None, description="The number's place.")
-    region: str | None = Field(default=None, description="The number's region.")
-    subject_type: Literal["person", "business"] = Field(
-        description="Whose approved verification buys it: 'person' or 'business'."
-    )
-    agreed_cents: int = Field(
-        description="Setup and first month as quoted: the most Hail pays. What credits pay is less when your plan includes a number."
-    )
-    state: Literal["waiting", "bought", "stopped"] = Field(
-        description="'waiting' for approval (or for credits), 'bought' (see `number_id`), or 'stopped' (see `stopped_reason`)."
-    )
-    stopped_reason: (
-        Literal["unavailable", "credits", "expired", "owned", "failed"] | None
-    ) = Field(
-        default=None,
-        description="Why Hail stopped: 'unavailable' (no number of that kind at that price), 'credits' (credits stayed short), 'expired' (no verification can buy it any more: none was filed, or one was refused and not sent again), 'owned' (the workspace got the number another way; a purchase that names an agent is 'bought' then), 'failed' (the carrier did not complete the order).",
-    )
-    number_id: UUID | None = Field(
-        default=None, description="The number bought, once bought."
-    )
-    set_aside_cents: int = Field(
-        default=0,
-        description="Credits already set aside for it while its verification is checked. They pay for it on approval.",
-    )
-    connect_agent_id: UUID | None = Field(
-        default=None,
-        description="The agent Hail connects to the number once it is bought. Null when none was named, when that agent was deleted, and once Hail is done with both calls and texts: the agent answers them, the number was routed or released first, or calls were still not set up a week after the purchase. The number shows the agents it has.",
-    )
-    created_at: datetime = Field(description="When the purchase was asked for.")
-
-
-class PendingPurchaseList(BaseModel):
-    items: list[PendingPurchase] = Field(
-        description="The waiting purchases first, then the bought and stopped ones, each newest first."
     )
 
 
@@ -1784,6 +1745,19 @@ class IntegrationConnectionResponse(BaseModel):
             "or an email address). Empty when the tool did not say."
         )
     )
+    account_id: str | None = Field(
+        description=(
+            "The tool's own id for that account, when one sign-in can cover "
+            "several. Null for other tools, and until you pick an account."
+        )
+    )
+    needs_account: bool = Field(
+        description=(
+            "True when the sign-in covers several accounts and you have not "
+            "picked the one your agents work in. The tools stay off until you "
+            "do: PATCH /v1/integrations/connections/{id}."
+        )
+    )
     tools: list[str] = Field(
         description=(
             "Agent tool names this integration adds. Turn them on per agent "
@@ -1791,6 +1765,36 @@ class IntegrationConnectionResponse(BaseModel):
         )
     )
     created_at: datetime = Field(description="When the workspace connected.")
+
+
+class IntegrationConnectionUpdate(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    account_id: str = Field(
+        min_length=1,
+        max_length=255,
+        description=(
+            "Id of the account your agents work in, from GET "
+            "/v1/integrations/connections/{id}/accounts."
+        ),
+    )
+
+
+class IntegrationAccount(BaseModel):
+    id: str = Field(description="The tool's own id for the account.")
+    name: str = Field(description="The account's name in the tool.")
+    detail: str = Field(
+        description=(
+            "What tells apart two accounts with one name, such as the "
+            "address. Empty when the tool has none."
+        )
+    )
+
+
+class IntegrationAccountListResponse(BaseModel):
+    items: list[IntegrationAccount] = Field(
+        description="Accounts the connection's sign-in covers, by name."
+    )
 
 
 class IntegrationConnectionListResponse(BaseModel):
@@ -1933,7 +1937,9 @@ RESERVED_TOOL_NAMES = frozenset(
         "search_knowledge",
         "send_dtmf",
         "send_email",
+        "send_setup_steps",
         "send_sms",
+        "switch_language",
         "thread_history",
         "transfer_call",
         "wait_for_other_party",
@@ -1944,6 +1950,10 @@ RESERVED_TOOL_NAMES = frozenset(
         "google_calendar_find_times",
         "outlook_calendar_book",
         "outlook_calendar_find_times",
+        "highlevel_add_note",
+        "highlevel_book",
+        "highlevel_find_contact",
+        "highlevel_find_times",
     }
 )
 HTTP_TOOLS_MAX = 10
@@ -2363,13 +2373,13 @@ class AgentCreate(BaseModel):
         ),
     )
     follow_caller_language: bool = Field(
-        default=True,
+        default=False,
         description=(
             "Answer in the caller's language when they switch to another one "
             "the call can hear and speak (see "
             "https://hail.so/docs/languages#calls-in-more-than-one-language). "
-            "On by default. False keeps every call in the language in "
-            "voice_config."
+            "Off by default: every call stays in the language in voice_config "
+            "until the person asks for another one."
         ),
     )
     ai_disclosure_line: str | None = Field(
@@ -2394,10 +2404,13 @@ class AgentCreate(BaseModel):
         description=(
             "Agent tools to allow. Omitted: every tool the organization's "
             "channels support. Empty list: only the tools every call keeps "
-            "(end_call, extend_call, send_dtmf and wait_for_other_party, "
+            "(end_call, extend_call, send_dtmf, switch_language and "
+            "wait_for_other_party, "
             "plus reached_voicemail and opt_out_of_calls on calls Hail "
-            "places, Hail's settings guide when a workspace member is on the "
-            "line, and search_knowledge when the agent answers from the "
+            "places, Hail's settings "
+            "guide when a workspace member is on the line, "
+            "send_setup_steps on a free conversation from the browser, and "
+            "search_knowledge when the agent answers from the "
             "knowledge base). HTTP tools and integration_tools stay on with "
             "any list."
         ),
@@ -2433,7 +2446,15 @@ class AgentCreate(BaseModel):
     )
     email_enabled: bool = Field(
         default=True,
-        description="Answer email on addresses that route email to this agent.",
+        description=(
+            "Answer email on addresses that route email to this agent. While "
+            "true, a new agent gets its own email inbox, named after it; "
+            "false creates none. That email inbox answers anyone: every "
+            "sender gets a reply, the agent can use its tools for them (the "
+            "team directory is left out for senders outside the workspace), "
+            "and each reply is charged. PATCH /email-inboxes/{id} with "
+            "agent_scope members limits it to the workspace's members."
+        ),
     )
     knowledge: bool = Field(
         default=True,
@@ -2560,7 +2581,8 @@ class AgentUpdate(BaseModel):
             "Whether calls answer in the caller's language when they switch "
             "to another one the call can hear and speak (see "
             "https://hail.so/docs/languages#calls-in-more-than-one-language). "
-            "False keeps every call in the language in voice_config."
+            "False keeps every call in the language in voice_config until the "
+            "person asks for another one."
         ),
     )
     ai_disclosure_line: str | None = Field(
@@ -2575,10 +2597,13 @@ class AgentUpdate(BaseModel):
         default=None,
         description=(
             "New allowed tools; null allows every tool. Calls always keep "
-            "end_call, extend_call, send_dtmf and wait_for_other_party, plus "
+            "end_call, extend_call, send_dtmf, switch_language and "
+            "wait_for_other_party, plus "
             "reached_voicemail and opt_out_of_calls on calls Hail places, "
-            "Hail's settings guide when a workspace member is on the line, "
-            "and search_knowledge when the agent answers from the "
+            "Hail's settings guide "
+            "when a workspace member is on the line, send_setup_steps on a "
+            "free conversation from the browser, and search_knowledge when "
+            "the agent answers from the "
             "knowledge base. HTTP tools and integration_tools stay on with "
             "any list."
         ),
@@ -2674,6 +2699,21 @@ class AgentUpdate(BaseModel):
         return v
 
 
+class AgentEmailInbox(BaseModel):
+    id: UUID = Field(description="The email inbox's id.")
+    address: str = Field(description="The address people write to.")
+    agent_scope: Literal["members", "anyone"] = Field(
+        description=(
+            "Who the agent answers at this address: members (workspace "
+            "members, and people replying to mail the agent sent) or anyone."
+        )
+    )
+
+
+# Why a new agent has no email inbox of its own.
+NoEmailInboxReason = Literal["email_off", "plan_limit", "unavailable"]
+
+
 class AgentResponse(BaseModel):
     model_config = ConfigDict(from_attributes=True)
 
@@ -2690,12 +2730,13 @@ class AgentResponse(BaseModel):
     )
     ai_disclosure: bool = Field(description="Whether the AI line is spoken first.")
     follow_caller_language: bool = Field(
-        default=True,
+        default=False,
         description=(
             "Whether calls answer in the caller's language when they switch "
             "to another one the call can hear and speak (see "
             "https://hail.so/docs/languages#calls-in-more-than-one-language). "
-            "False keeps every call in the language in voice_config."
+            "False keeps every call in the language in voice_config until the "
+            "person asks for another one."
         ),
     )
     ai_disclosure_line: str | None = Field(
@@ -2713,6 +2754,20 @@ class AgentResponse(BaseModel):
     sms_enabled: bool = Field(description="Whether the agent answers texts.")
     email_enabled: bool = Field(
         default=True, description="Whether the agent answers email."
+    )
+    email_inboxes: list[AgentEmailInbox] = Field(
+        default_factory=list,
+        description="The email inboxes this agent answers, oldest first.",
+    )
+    no_email_inbox_reason: NoEmailInboxReason | None = Field(
+        default=None,
+        description=(
+            "Only on the response to POST /agents, when the new agent got no "
+            "email inbox of its own: email_off (created with email_enabled "
+            "false), plan_limit (the plan allows no more email inboxes), or "
+            "unavailable (no email inbox could be made now). Null when it got "
+            "one, listed in email_inboxes."
+        ),
     )
     knowledge: bool = Field(
         default=False,
@@ -2884,8 +2939,7 @@ DEPRECATED_PREFIX_FIELDS = {
 }
 
 _PREFIX_RULE = (
-    "must be 1–20 chars of lowercase a–z, 0–9, or '-', "
-    "with no leading or trailing '-'"
+    "must be 1–20 chars of lowercase a–z, 0–9, or '-', with no leading or trailing '-'"
 )
 
 
@@ -5257,6 +5311,13 @@ class Address(BaseModel):
         ),
     )
     country_code: str = Field(description="ISO alpha-2 address country.")
+    _region_left_out: bool = PrivateAttr(default=False)
+
+    @property
+    def region_left_out(self) -> bool:
+        """True when ``region`` came empty and holds the city. A region typed
+        with the city's name (São Paulo) is a real one."""
+        return self._region_left_out
 
     @model_validator(mode="after")
     def _parts_mail_leaves_out(self) -> Self:
@@ -5268,6 +5329,7 @@ class Address(BaseModel):
             self.postal_code = "00000"
         if not self.region.strip() and self.country_code.upper() not in REGIONS:
             self.region = self.city
+            self._region_left_out = True
         return self
 
 
@@ -5696,7 +5758,7 @@ class KnowledgeUploadResponse(BaseModel):
     max_bytes: int = Field(description="The workspace's file limit in bytes.")
     expires_at: datetime = Field(
         description=(
-            "Sign requests until then. Call `/complete` at most 15 minutes " "later."
+            "Sign requests until then. Call `/complete` at most 15 minutes later."
         )
     )
 
@@ -6106,3 +6168,262 @@ class FlowOut(FlowIn):
     version: int = Field(
         description="The flow's version. Send it back with your next save."
     )
+
+
+class PendingPurchaseCreate(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    quote_id: UUID = Field(
+        description="The quote of the number to buy, from POST /numbers/quotes. It may have expired."
+    )
+    subject_type: Literal["person", "business"] = Field(
+        description="Who registers the number: 'person' (you) or 'business' (your company). Hail buys it once a verification of this subject is approved; with none sent for this number, an approval you already have buys it after 24 hours."
+    )
+    expected_total_cents: int | None = Field(
+        default=None,
+        ge=0,
+        description="The setup plus first month you agreed to. When it differs from the quoted price, the request is a 409 and sets up nothing. A purchase of this number that waits already is checked at its own price, and keeps waiting.",
+    )
+    connect_agent_id: UUID | None = Field(
+        default=None,
+        description="The agent that answers the number once Hail buys it: its calls and its texts, whichever the number has. With `call_flow`, that takes the calls and this agent answers the texts. What the agent answers turns on for it. Asking again for the same waiting number with another agent changes it, null removes it, and leaving it out keeps the saved one. A stopped purchase you ask for again starts with no agent unless you name one. The setup saved at signup never goes on this number. If you buy the number yourself first, the purchase ends as bought and the agent goes on that number.",
+    )
+    call_flow: FlowIn | None = Field(
+        default=None,
+        description="What happens when someone calls the number once Hail buys it, as in PUT /numbers/{number_id}/call-flow: an agent answers, a person's phone rings, or both. Its `version` is not used. Without `connect_agent_id`, the number's texts get no agent. Asking again with another flow changes it, null removes it, and leaving it out keeps the saved one. As with `connect_agent_id`, a stopped purchase you ask for again starts with none, the setup saved at signup never goes on this number, and the flow goes on the number if you buy it yourself first.",
+    )
+
+
+class PendingPurchaseUpdate(BaseModel):
+    """Who answers a number Hail buys once its verification is approved. Only
+    the fields you send change."""
+
+    model_config = ConfigDict(extra="forbid")
+    connect_agent_id: UUID | None = Field(
+        default=None,
+        description="The agent that answers the number's calls and texts, or its texts only while a `call_flow` is saved. Null removes it, and leaving it out keeps the saved one.",
+    )
+    call_flow: FlowIn | None = Field(
+        default=None,
+        description="What happens when someone calls the number, as in PUT /numbers/{number_id}/call-flow. Its `version` is not used. Null removes it, and leaving it out keeps the saved one.",
+    )
+
+
+class PendingCallFlow(FlowIn):
+    """The call flow saved for a number Hail buys later. It can be sent back
+    as `call_flow`, or to PUT /numbers/{number_id}/call-flow."""
+
+    nodes: list[FlowNodeOut] = Field(description="The steps of the flow.")
+    version: int | None = Field(
+        default=None,
+        description="Always null: the flow gets a version once it is on the number.",
+    )
+
+
+class PendingPurchase(BaseModel):
+    """A number Hail buys once its verification is approved."""
+
+    model_config = ConfigDict(from_attributes=True)
+    id: UUID = Field(description="The purchase's id: the quote_id it was made from.")
+    e164: str | None = Field(
+        description="The number picked. When it is gone by approval, Hail buys the closest one of the same type at no more than `agreed_cents`."
+    )
+    country_code: str = Field(description="ISO 3166-1 alpha-2 country of the number.")
+    number_type: str = Field(
+        description="The number type: local, mobile, toll_free or national."
+    )
+    capabilities: list[str] = Field(
+        default_factory=list,
+        description="Channels the number supports: ['voice'], ['sms'], or both. One without 'voice' takes no `call_flow`.",
+    )
+    locality: str | None = Field(default=None, description="The number's place.")
+    region: str | None = Field(default=None, description="The number's region.")
+    subject_type: Literal["person", "business"] = Field(
+        description="Whose approved verification buys it: 'person' or 'business'."
+    )
+    agreed_cents: int = Field(
+        description="Setup and first month as quoted: the most Hail pays. What credits pay is less when your plan includes a number."
+    )
+    state: Literal["waiting", "bought", "stopped"] = Field(
+        description="'waiting' for approval (or for credits), 'bought' (see `number_id`), or 'stopped' (see `stopped_reason`)."
+    )
+    stopped_reason: (
+        Literal["unavailable", "credits", "expired", "owned", "failed"] | None
+    ) = Field(
+        default=None,
+        description="Why Hail stopped: 'unavailable' (no number of that kind at that price), 'credits' (credits stayed short), 'expired' (no verification can buy it any more: none was filed, or one was refused and not sent again), 'owned' (the workspace got the number another way; a purchase with `connect_agent_id` or `call_flow` is 'bought' then), 'failed' (the carrier did not complete the order).",
+    )
+    number_id: UUID | None = Field(
+        default=None, description="The number bought, once bought."
+    )
+    set_aside_cents: int = Field(
+        default=0,
+        description="Credits already set aside for it while its verification is checked. They pay for it on approval.",
+    )
+    verification_id: UUID | None = Field(
+        default=None,
+        description="The verification Hail buys it with, while it waits: see it with GET /verifications/{id}. It can be one sent for another number of yours: Hail then buys that number first, and this one after it. When none can buy it and one sent for this number was rejected and can be sent again, that one. It needs documents when this is null or `verification_state` is 'rejected'. Also null once it is bought or stopped.",
+    )
+    verification_state: str | None = Field(
+        default=None,
+        description="The state of `verification_id`: 'draft' (saved on hold until your plan or credit covers it), 'awaiting_review', 'submitting', 'submitted', 'approved' or 'rejected'. Null when `verification_id` is.",
+    )
+    buys_after: datetime | None = Field(
+        default=None,
+        description="When no documents were sent for this number, Hail waits 24 hours for them: the earliest time `verification_id` buys it, once approved. A 'draft' one waits for a plan or credit first. It can take longer when another number uses that verification first. Null when there is no such wait, or it is over.",
+    )
+    connect_agent_id: UUID | None = Field(
+        default=None,
+        description="The agent Hail connects to the number once it is bought: to its calls and texts, or to its texts only with a `call_flow`. Null when none was named, when that agent was deleted, and once Hail is done with what it answers: the agent answers it, the number was routed or released first, or calls were still not set up a week after the purchase. The number shows the agents it has.",
+    )
+    call_flow: PendingCallFlow | None = Field(
+        default=None,
+        description="The call flow Hail puts on the number once it is bought, in the shape PUT /numbers/{number_id}/call-flow takes. An agent that was deleted or a person who left the workspace is left out, and no longer rings or answers. Null when none was saved, when nobody in it is left, and once Hail is done with calls: the flow is on the number, calls were routed or the number released first, or they were still not set up a week after the purchase. GET /numbers/{number_id}/call-flow shows the flow the number has.",
+    )
+    created_at: datetime = Field(description="When the purchase was asked for.")
+
+
+class PendingPurchaseList(BaseModel):
+    items: list[PendingPurchase] = Field(
+        description="The waiting purchases first, then the bought and stopped ones, each newest first."
+    )
+
+
+class NumberHoldRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    quote_id: UUID = Field(
+        description="The quote of the number to hold, from POST /numbers/quotes."
+    )
+
+
+class NumberHoldExtend(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    e164: str = Field(
+        pattern=r"^\+[1-9][0-9]{1,14}$",
+        description="The number you have on hold, E.164 format.",
+    )
+
+
+class NumberHoldResponse(BaseModel):
+    """A number kept for your workspace for a few minutes."""
+
+    e164: str = Field(description="The number, E.164 format.")
+    country_code: str = Field(description="ISO 3166-1 alpha-2 country of the number.")
+    number_type: str = Field(
+        description="The number type: local, mobile, toll_free or national."
+    )
+    expires_at: datetime = Field(
+        description="When the hold ends, or ended. The number is then on sale again."
+    )
+    seconds_left: int = Field(
+        description="Seconds until `expires_at` by the server's clock, 0 once it ended. Count down from this, so a wrong clock on the buyer's device changes nothing."
+    )
+    active: bool = Field(description="The number is on hold for you now.")
+    exclusive: bool = Field(
+        description="The carrier keeps the number too, so nobody can buy it anywhere. False: only Hail keeps it from its other workspaces."
+    )
+
+
+class NumberHoldState(BaseModel):
+    hold: NumberHoldResponse | None = Field(
+        description="The hold, or null when you have held no number."
+    )
+
+
+# Days a call recording is kept; the same choices as the console.
+RecordingRetentionDays = Literal[7, 30, 365]
+
+
+class CallSettingsResponse(BaseModel):
+    """The workspace's call settings (``GET /call-settings``). An agent's own
+    setting and a call's own value win over each of them."""
+
+    follow_caller_language: bool = Field(
+        description=(
+            "Calls without an agent answer in the caller's language when they "
+            "switch to another one the call can hear and speak (see "
+            "https://hail.so/docs/languages#calls-in-more-than-one-language). "
+            "Off by default. An agent's calls use the agent's own setting."
+        )
+    )
+    recording_enabled: bool = Field(
+        description=(
+            "Calls are recorded unless an agent or the call says otherwise. "
+            "Recording is included in the call price."
+        )
+    )
+    recording_available: bool = Field(
+        description="Whether this server can record calls at all."
+    )
+    recording_retention_days: int = Field(
+        description="Days a recording is kept: 7, 30 or 365."
+    )
+    max_duration_seconds: int | None = Field(
+        description=(
+            "Soft cap per call in seconds (60..3600) for agents without their "
+            "own limit. Null: the default (default_max_duration_seconds)."
+        )
+    )
+    default_max_duration_seconds: int = Field(
+        description="The limit a call gets when no one set one."
+    )
+    ai_disclosure_line: str | None = Field(
+        description=(
+            "The workspace AI line. '{org}' is replaced by the organization's "
+            "name. Null: the built-in line for the call's direction. An "
+            "agent's own line wins."
+        )
+    )
+
+
+class CallSettingsUpdate(BaseModel):
+    """``PATCH /call-settings``: only the fields you send change."""
+
+    # A misspelled field is refused (422), never a silent no-op.
+    model_config = ConfigDict(extra="forbid")
+
+    follow_caller_language: bool | None = Field(
+        default=None,
+        description=(
+            "Whether calls without an agent answer in the caller's language "
+            "when they switch to another one the call can hear and speak."
+        ),
+    )
+    recording_enabled: bool | None = Field(
+        default=None, description="Whether the workspace's calls are recorded."
+    )
+    recording_retention_days: RecordingRetentionDays | None = Field(
+        default=None, description="Days a recording is kept: 7, 30 or 365."
+    )
+    max_duration_seconds: int | None = Field(
+        default=None,
+        ge=60,
+        le=3600,
+        description=(
+            "Soft cap per call in seconds (60..3600) for agents without their "
+            "own limit. Null returns to the default."
+        ),
+    )
+    ai_disclosure_line: str | None = Field(
+        default=None,
+        max_length=_AGENT_LINE_MAX,
+        description=(
+            "The workspace AI line. '{org}' is replaced by the organization's "
+            "name. It must tell the person they are talking to an AI: Hail "
+            "checks it on save and refuses one that does not. Null, empty or "
+            "only spaces returns to the built-in line."
+        ),
+    )
+
+    _clean_ai_line = field_validator("ai_disclosure_line", mode="before")(clean_ai_line)
+
+    @model_validator(mode="after")
+    def _no_null_switches(self) -> "CallSettingsUpdate":
+        # A switch has no default to return to: null would be a silent no-op.
+        for name in (
+            "follow_caller_language",
+            "recording_enabled",
+            "recording_retention_days",
+        ):
+            if name in self.model_fields_set and getattr(self, name) is None:
+                raise ValueError(f"{name} cannot be null")
+        return self

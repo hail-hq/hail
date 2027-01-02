@@ -1,3 +1,4 @@
+from itertools import pairwise
 from uuid import uuid4
 
 import pytest
@@ -532,3 +533,107 @@ def test_input_size_limits():
     with pytest.raises(ValidationError, match="layout is too large"):
         FlowIn(nodes=[], edges=[], layout={"x": "a" * 40000})
     assert FlowIn(nodes=[], edges=[], layout={"x": "a" * 1000}).layout
+
+
+OTHER = "member:" + str(uuid4())
+
+
+def _left(found) -> tuple | None:
+    """The steps with who is on them, and the arrows."""
+    return found and (
+        {node.key: node.targets or node.agent_id for node in found.nodes},
+        {(edge.from_key, edge.to_key, edge.kind) for edge in found.edges},
+    )
+
+
+def _phone_first(*rings):
+    """Each ring after the one before on no answer, then the agent."""
+    keys = [ring.key for ring in rings] + ["a"]
+    return flow(
+        [n("s", "start"), *rings, n("a", "agent")],
+        [
+            e("s", keys[0], "next"),
+            *(
+                e(a, b, kind)
+                for a, b in pairwise(keys)
+                for kind in ("no_answer", "failed")
+            ),
+        ],
+    )
+
+
+@pytest.mark.parametrize(
+    ("saved", "agents", "people", "want"),
+    [
+        # Everyone is there: as saved, also a flow that only hangs up.
+        (t2(), set(), {TARGET}, _left(t2())),
+        (
+            flow([n("s", "start"), n("x", "end")], [e("s", "x", "next")]),
+            set(),
+            set(),
+            ({"s": None, "x": None}, {("s", "x", "next")}),
+        ),
+        # The person left: the agent after them answers.
+        (
+            _phone_first(n("r", "ring")),
+            {AGENT},
+            set(),
+            ({"s": None, "a": AGENT}, {("s", "a", "next")}),
+        ),
+        # A call that rings nobody follows ``failed`` first.
+        (
+            flow(
+                [n("s", "start"), n("r", "ring"), n("a", "agent"), n("x", "end")],
+                [
+                    e("s", "r", "next"),
+                    e("r", "x", "no_answer"),
+                    e("r", "a", "failed"),
+                ],
+            ),
+            {AGENT},
+            set(),
+            ({"s": None, "a": AGENT}, {("s", "a", "next")}),
+        ),
+        # Two in a row left.
+        (
+            _phone_first(n("r", "ring"), n("q", "ring")),
+            {AGENT},
+            set(),
+            ({"s": None, "a": AGENT}, {("s", "a", "next")}),
+        ),
+        # The agent was deleted: the phone still rings.
+        (
+            _phone_first(n("r", "ring")),
+            set(),
+            {TARGET},
+            ({"s": None, "r": [TARGET]}, {("s", "r", "next")}),
+        ),
+        # One of two people an agent hands over to left, then both.
+        (
+            flow(
+                [
+                    n("s", "start"),
+                    n("a", "agent"),
+                    n("r", "ring", targets=[TARGET, OTHER]),
+                ],
+                [e("s", "a", "next"), e("a", "r", "handover")],
+            ),
+            {AGENT},
+            {OTHER},
+            (
+                {"s": None, "a": AGENT, "r": [OTHER]},
+                {("s", "a", "next"), ("a", "r", "handover")},
+            ),
+        ),
+        (t3(), {AGENT}, set(), ({"s": None, "a": AGENT}, {("s", "a", "next")})),
+        # Nobody is left: also when a ring only the agent leads to stays.
+        (t1(), set(), set(), None),
+        (t2(), set(), set(), None),
+        (t3(), set(), {TARGET}, None),
+    ],
+)
+def test_a_saved_flow_goes_on_without_who_left(saved, agents, people, want) -> None:
+    found = call_flows.flow_without_missing(saved, agents, people)
+    assert _left(found) == want
+    if found is not None:
+        assert check_graph(found) == []

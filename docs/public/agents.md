@@ -35,7 +35,8 @@ all again with `hail agents update <id> --all-tools`. Some tools stay on
 every call, whatever the list says: `end_call` (hang up), `extend_call`
 (add time to the call), `send_dtmf` (keypad presses),
 `wait_for_other_party` (stay quiet while the other person checks
-something), plus, on calls Hail places, `reached_voicemail` (tells Hail a
+something), `switch_language` (speak another language when
+[asked for it](languages.md#when-the-person-asks-for-another-language)), plus, on calls Hail places, `reached_voicemail` (tells Hail a
 voicemail box answered; see [Voicemail](#voicemail)) and `opt_out_of_calls`
 (save that the person does not want calls again; see
 [do-not-call requests](call-controls.md#do-not-call-requests)). `search_knowledge` (search your documents again) is on
@@ -251,22 +252,25 @@ To ring your phone on calls to a number, with or without your AI agent first, us
 
 ## Answer in the caller's language
 
-Your agent starts each call in its `voice_config.language`. When the caller
-switches to another language the call can hear and speak, your agent
-answers in that language, spoken by a voice for it. This is on by default
-(`follow_caller_language: true`).
-[Languages](languages.md#calls-in-more-than-one-language) lists the call
-languages it covers.
-
-Turn it off for an agent whose calls must stay in one language:
+Your agent speaks each call in its `voice_config.language`. Turn on
+`follow_caller_language` for an agent whose callers switch languages: when
+the caller speaks a whole turn in another language the call can hear and
+speak, your agent answers in that language, spoken by a voice for it. A
+caller who asks for another language gets it
+[without this setting](languages.md#when-the-person-asks-for-another-language).
 
 ```bash
-hail agents update <agent_id> --follow-caller-language=false
+hail agents update <agent_id> --follow-caller-language
 ```
 
-API: `PATCH /v1/agents/{id}` with `{"follow_caller_language": false}`.
+API: `PATCH /v1/agents/{id}` with `{"follow_caller_language": true}`. It is
+off by default, because speech recognition hears one language best.
 `follow_caller_language` on `POST /calls` sets it for one call (CLI:
-`hail call --follow-caller-language=false`).
+`hail call --follow-caller-language`). Calls without an agent use the
+[workspace call setting](call-controls.md#workspace-call-settings) (CLI:
+`hail call settings set --follow-caller-language`).
+[Languages](languages.md#calls-in-more-than-one-language) lists the call
+languages it covers.
 
 ## Call time limit
 
@@ -275,7 +279,8 @@ Shortly before the limit, your agent is reminded to finish the task and
 confirm the details it still needs, such as a reference number, an amount
 or a date. When the task needs more time, your agent adds it with the
 `extend_call` tool, after asking the other person how long they need or
-on its own judgment. At the limit your agent says goodbye and the call
+on its own judgment. This also works while your agent waits in a phone
+queue, before anyone answers. At the limit your agent says goodbye and the call
 ends.
 
 - Added time is billed like the rest of the call. On Hail's cloud it is
@@ -560,84 +565,22 @@ curl -X PATCH "$HAIL_API/v1/agents/<id>" -H "Authorization: Bearer $HAIL_KEY" \
   built-in tool (`tools: null`) keeps getting new built-in tools.
   MCP does not set them: use the console, API, CLI or SDK.
 - Integrations come with the Pro, Business and Enterprise plans.
+- When one sign-in covers several of the tool's accounts, the connection says
+  `needs_account`: pick the one your agents work in on the Integrations page,
+  or by API:
+
+  ```bash
+  curl "$HAIL_API/v1/integrations/connections/<id>/accounts" -H "Authorization: Bearer $HAIL_KEY"
+  curl -X PATCH "$HAIL_API/v1/integrations/connections/<id>" -H "Authorization: Bearer $HAIL_KEY" \
+    -H "Content-Type: application/json" -d '{"account_id": "<account id>"}'
+  ```
+
 - Disconnect with `DELETE /v1/integrations/connections/{id}`. Agents stop
   using the tools at once.
+- What each tool does, with examples, is on its own page, under Integrations
+  in the docs menu.
 - Code: [routes](../../api/hailhq/api/routes/integrations.py),
   [catalog](../../core/hailhq/core/integrations/catalog.py).
-
-## Use your help desk (Zendesk)
-
-Connect your Zendesk once, then let each agent find the caller's tickets,
-open tickets and add notes, on calls, texts and email.
-
-```bash
-# Connect it (id "zendesk") as above, with a sign-in or an API token. Then:
-curl -X PATCH "$HAIL_API/v1/agents/<id>" -H "Authorization: Bearer $HAIL_KEY" \
-  -H "Content-Type: application/json" \
-  -d '{"integration_tools": ["zendesk_find_tickets", "zendesk_create_ticket", "zendesk_update_ticket"]}'
-```
-
-- `zendesk_find_tickets`: the person's newest tickets (number, subject, status).
-- `zendesk_create_ticket`: a new ticket with the person as requester. Hail
-  creates the Zendesk user when there is none.
-- `zendesk_update_ticket`: an internal note on one of the person's tickets.
-- The person is the caller (or who the agent called), the sender of the text,
-  or the sender of the email. Hail reads their number or address from the
-  conversation; the model never chooses whose tickets to read.
-- Anyone on your Contacts list with both a phone number and an email (a
-  saved contact or a team member) has their tickets from both found and
-  updated, on calls, texts and email. A caller's new ticket goes to their
-  email's Zendesk user, so replies reach their email inbox.
-- With the tools on, the agent already knows when to use them: it checks the
-  person's tickets before asking them to repeat a problem, adds to an open
-  ticket instead of opening another, asks only what the team still needs
-  before filing a new request (never how to reach them, since their number or
-  email is linked), and speaks of their request, not of tickets or your help
-  desk.
-  Write your own rules in the agent's instructions (for example which
-  requests need a ticket); they win when they differ.
-- Code: [`zendesk.py`](../../core/hailhq/core/agent_tools/zendesk.py).
-
-## Book appointments in your calendar (Google, Outlook)
-
-Connect your Google Calendar or Outlook Calendar once, then let an agent see
-when you are busy and book the time a caller agrees to, on calls, texts and
-email.
-
-```bash
-# Connect it (id "google_calendar" or "outlook_calendar") as above. Then turn
-# the tools on, and say when you take bookings in the instructions.
-curl -X PATCH "$HAIL_API/v1/agents/<id>" -H "Authorization: Bearer $HAIL_KEY" \
-  -H "Content-Type: application/json" \
-  -d '{"integration_tools": ["google_calendar_find_times", "google_calendar_book"],
-       "system_prompt": "You book appointments for Northgate Dental. Book Monday to Friday, 9:00 to 17:00, 30 minutes each."}'
-```
-
-- `<calendar>_find_times`: the busy times on your main calendar for one or
-  more days (up to 14), in your time zone. Every other time is free.
-- `<calendar>_book`: books a free time on your main calendar. The event has
-  what the appointment is for, the person's name when they gave it, and their
-  phone number or email address from the conversation. Nobody is invited, so
-  your calendar sends no email.
-- Your time zone is the one of your number in the conversation (for email,
-  the agent's first number). For a number with no single zone (a US
-  toll-free number) it is your Google calendar's own zone. The agent books
-  in that local time, so a day the clocks change books the hour it offered.
-  With no zone from either, the agent asks which time zone the caller means
-  and books with that offset.
-- Before it books, Hail checks the time is still free, one booking at a time
-  per calendar. A retried booking in the same call, text or email finds the
-  event it made and never books twice, and a text or email reply that is
-  retried knows what it already booked.
-- A booking needs the person's phone number or a verified email address, so
-  your team can reach them. Without one (a withheld caller ID), the agent
-  takes the request instead.
-- With the tools on, the agent checks the calendar before it offers a time,
-  offers only free times inside the hours your instructions give, and says a
-  time is booked only after the calendar confirms it. Write your booking
-  hours and the appointment length in the agent's instructions.
-- Code: [`calendar.py`](../../core/hailhq/core/agent_tools/calendar.py),
-  [calendar requests](../../core/hailhq/core/integrations/calendar.py).
 
 ## Answer from your documents (knowledge base)
 
@@ -667,7 +610,7 @@ curl -s "$HAIL_API_URL/v1/uploads" \
   -H "Authorization: Bearer $HAIL_API_KEY" \
   -H "Content-Type: application/json" \
   -d '{"purpose": "knowledge_document", "filename": "manual.pdf", "content_type": "application/pdf"}'
-# → {"id": "<upload_id>", "upload_url": "<api>/v1/uploads/<upload_id>?token=...", "max_bytes": 20971520, ...}
+# → {"id": "<upload_id>", "upload_url": "<api>/v1/uploads/<upload_id>?token=...", "max_bytes": 26214400, ...}
 
 # 2. Send the bytes.
 curl --silent --show-error --globoff --upload-file manual.pdf '<upload_url>'
@@ -718,7 +661,7 @@ A web page can send the file straight to storage, without the bytes passing thro
 | CSV      | `text/csv`                                                                | Up to 25 rows a piece, with column names |
 | Excel    | `application/vnd.openxmlformats-officedocument.spreadsheetml.sheet`       | Each visible sheet like a CSV            |
 
-How much your knowledge base holds depends on your plan ([pricing](https://hail.so/pricing)). Split a very long file into smaller files. A piece is about 300 to 500 words of text, or up to 25 rows of a table.
+How much your knowledge base holds depends on your plan ([pricing](https://hail.so/pricing)). A PDF or Word file can be as large as the storage your plan includes, from the console or with `POST /v1/knowledge/uploads`. An upload link takes files up to 25 MB. A piece is about 300 to 500 words of text, or up to 25 rows of a table.
 
 ### What the agent does with it
 
@@ -905,6 +848,35 @@ An agent answering email can use `list_contacts`, `send_email`, and `send_sms`, 
 saved contact, and each email allows at most 3 sends.
 
 ### Email inboxes
+
+A new agent gets its own email inbox, named after it, and answers its mail at once:
+
+```bash
+curl -X POST https://api.hail.so/v1/agents -H "Authorization: Bearer $HAIL_API_KEY" \
+  -H "Content-Type: application/json" -d '{"name": "Front Desk", "system_prompt": "Help callers."}'
+```
+
+makes the email inbox `front-desk` on the workspace's own domain (verified, with inbound and sending
+on), or else on its hail-mail address. A workspace with no hail-mail address yet gets one. The
+response's `email_inboxes` holds the address; every agent response lists the email inboxes the
+agent answers.
+
+- The name is the agent's name in lowercase Latin letters and digits: accents fold to their letter
+  (`Réception` gives `reception`), other scripts are written in Latin letters (`Поддержка` gives
+  `podderzhka`), every run of spaces or punctuation is one `-`, and it is cut at 20 characters. A
+  name with no letter or digit gives `agent`.
+- A name another agent's email inbox has gets a number: `front-desk-2`. So does a name a domain's
+  operator answers itself, like `postmaster` or `abuse`. An email inbox of that name with no agent
+  is connected to the new agent instead, and keeps its `agent_scope`.
+- The email inbox answers anyone (`agent_scope: "anyone"`): every sender gets a reply, the agent can
+  use its tools for them (the team directory is left out for senders outside the workspace), and
+  each reply is charged like any email reply. `PATCH /v1/email-inboxes/{id}` with
+  `{"agent_scope": "members"}` limits it to the workspace's members.
+- The email inbox is the agent's own: an agent named `Support` on your domain answers mail to
+  `support@` from then on.
+- Renaming the agent keeps its address. Rename the email inbox with `PATCH /v1/email-inboxes/{id}`.
+- Send `email_enabled: false` to create an agent with no email inbox. When a new agent has none,
+  the response's `no_email_inbox_reason` says why: `email_off`, `plan_limit`, or `unavailable`.
 
 Give each team its own address on one email domain, each answered by its own agent:
 

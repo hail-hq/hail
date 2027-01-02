@@ -201,8 +201,8 @@ async def stored_meta(call_id) -> dict:
 async def test_a_call_not_marked_at_its_start_gets_documents_and_is_marked(
     async_session,
 ):
-    # The knowledge base was turned on after the call started (owner,
-    # 2026-12-25: the agent still answers from documents). The load marks the
+    # The knowledge base was turned on after the call started (the
+    # agent still answers from documents). The load marks the
     # stored call, so it is priced for them, and keeps its other keys.
     org, agent_id = await seed(async_session)
     call_id = await new_call(org, agent_id, marked=False)

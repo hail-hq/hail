@@ -12,22 +12,26 @@ same row), marks it ``processing`` and:
 1. fetches the file from the mail bucket (at most its stored size);
 2. checks its first bytes match its declared type;
 3. decodes it in a credential-free child process (``decode``, run by
-   ``run_isolated`` under CPU, memory and time limits);
-4. cuts prose into pieces (``text.chunk_blocks``, tokens estimated; a
+   ``run_isolated`` under CPU, memory and time limits), which leaves the
+   text in a file;
+4. in a second child (``cut``), so this process never holds the text, cuts
+   prose into pieces (``text.chunk_blocks``, tokens estimated; a
    table in prose is kept whole under its heading, and a long one gets
    pieces of its own, each with its heading and header row) or
    tables (CSV, Excel) into pieces of up to 25 rows, each with its column
-   names (``text.chunk_tables``);
-5. in one transaction under the workspace's knowledge lock: checks the
+   names (``text.chunk_tables``). One file may give as many pieces as the
+   workspace may hold: there is no limit of its own;
+5. in a short transaction under the workspace's knowledge lock: checks the
    document is still there and still this claim's, checks the workspace's
-   piece limit, then under one global lock (``knowledge:global-cap``, held
-   until commit, so stores from all workspaces finish one at a time)
-   checks the global cap (the sum of ``knowledge_documents.stored_bytes``
-   with this file's pieces counted by ``access.piece_bytes``), writes the
-   pieces (no vectors yet), records their bytes in ``stored_bytes`` and
-   marks it ``ready``. Keyword search finds them from here on.
-6. finds the file's brands and serial IDs (``tagger``) from the decoded
-   text it still holds, in a task of its own beside the next files (at
+   piece limit, then under one global lock (``knowledge:global-cap``, so two
+   workspaces never both take the last room) checks the global cap (the sum of
+   ``knowledge_documents.stored_bytes`` with this file's pieces counted by
+   ``text.piece_bytes``) and records their bytes in ``stored_bytes``. Then,
+   with only the document's row locked, writes the pieces (no vectors yet)
+   and marks it ``ready`` in one transaction. Keyword search finds them from
+   here on.
+6. finds the file's brands and serial IDs (``tagger``) from the start of its
+   text (made by ``cut``), in a task of its own beside the next files (at
    most ``MAX_PENDING_TAGS`` waiting; past it the file is left for the
    backfill; ``stop`` cancels them), and writes them in a short
    transaction. Best effort: any failure leaves the file ready with no
@@ -94,19 +98,30 @@ file names or text: only ids, counts and exception types.
 from __future__ import annotations
 
 import asyncio
+import errno
 import json
 import logging
+import os
+import shutil
 import time
-from collections.abc import Callable
-from contextlib import AbstractAsyncContextManager
+from collections.abc import AsyncIterator, Callable, Generator
+from contextlib import (
+    AbstractAsyncContextManager,
+    AsyncExitStack,
+    asynccontextmanager,
+)
+from dataclasses import dataclass, replace
 from datetime import datetime, timedelta, timezone
+from itertools import islice
+from pathlib import Path
+from tempfile import TemporaryDirectory, gettempdir
 from uuid import UUID
 
 from botocore.exceptions import BotoCoreError, ClientError
 from hailhq.core.db import key_lock
-from hailhq.core.file_uploads import matches_declared_type
+from hailhq.core.file_uploads import file_matches_type
 from hailhq.core.internal_webhook import quotes_enabled
-from hailhq.core.isolated_process import run_isolated
+from hailhq.core.isolated_process import LARGE_FILE_BYTES, large_file_slot, run_isolated
 from hailhq.core.knowledge import tagger
 from hailhq.core.knowledge.access import (
     HELD_KEEP,
@@ -120,30 +135,25 @@ from hailhq.core.knowledge.access import (
     delete_org_knowledge,
     documents_full_detail,
     ended_plan_knowledge_due,
+    file_limit,
     knowledge_limits,
     knowledge_lock,
     log_failure,
-    piece_bytes,
     plan_end_keeps,
     plan_end_pending,
     storage_full,
 )
-from hailhq.core.knowledge.decode import MAX_TEXT_BYTES
+from hailhq.core.knowledge.cut import Job
+from hailhq.core.knowledge.decode import cpu_seconds
 from hailhq.core.knowledge.embed import (
     BATCH,
     Embedder,
     EmbeddingUnavailable,
     get_embedder,
 )
+from hailhq.core.knowledge.rows import text_bytes
 from hailhq.core.knowledge.search import vector_literal
-from hailhq.core.knowledge.text import (
-    Block,
-    Chunk,
-    chunk_blocks,
-    chunk_tables,
-    estimate_tokens,
-    terms,
-)
+from hailhq.core.knowledge.tag_parts import TooManyValues
 from hailhq.core.models import (
     FileUpload,
     KnowledgeDocument,
@@ -153,17 +163,32 @@ from hailhq.core.models import (
 )
 from hailhq.core.retention import closed_org_ids
 from hailhq.core.s3_mail import S3MailClient
-from sqlalchemy import delete, func, literal, or_, select, text, tuple_, update
+from sqlalchemy import (
+    Select,
+    case,
+    delete,
+    func,
+    literal,
+    or_,
+    select,
+    text,
+    tuple_,
+    update,
+)
 from sqlalchemy.ext.asyncio import AsyncSession
 
 __all__ = [
-    "DECODE_SECONDS",
     "LEASE",
     "MAX_ATTEMPTS",
     "STALE_AFTER",
+    "DecodedFile",
     "FileRefused",
     "KnowledgeIngestWorker",
+    "PartsNotMade",
+    "ReadTooSlow",
+    "cut_file",
     "decode_file",
+    "read_stored_file",
 ]
 
 logger = logging.getLogger(__name__)
@@ -178,18 +203,20 @@ _DENIED = frozenset({"AccessDenied", "403"})
 # A document still not read this long after it was added (or released from
 # held) fails, whatever held it up (an outage that never counted a try).
 STALE_AFTER = timedelta(days=1)
-_SPENT = "the file could not be processed; delete it and upload it again"
-_STALE = "the file was not read in time; delete it and add it again"
+_SPENT = "the file could not be read"
+# Where a stored file is read from, and the disk space a large one leaves
+# to the rest.
+_FOLDER = "hail-knowledge-"
+_DISK_KEPT_FREE = 2 * 1024**3  # or a twentieth of the disk, when that is less
+_DISK_ERRORS = frozenset({errno.ENOSPC, errno.EDQUOT, errno.EROFS, errno.EACCES})
+_DAMAGED = "the file is damaged, so it does not open"
+_GONE_REASON = "the file is no longer stored"
 LEASE = timedelta(minutes=15)
-# Wall-clock limit of one decode. The child also has a 30 s CPU limit.
-DECODE_SECONDS = 60.0
-# Most pieces one file may give, whatever the workspace limit, so one file
-# never holds the embedding pass for long. Text (PDF, Word, plain text):
-# 1,500. A table (CSV, Excel): the largest table decode takes
-# (``decode.MAX_CSV_ROWS``, 100,000 rows) at ``ROWS_PER_PIECE`` rows a
-# piece, which is 4 embedding ticks (``EMBED_PER_TICK``).
-MAX_DOCUMENT_PIECES = 1500
-MAX_TABLE_DOCUMENT_PIECES = 4000
+# A child's wall-clock limit is its CPU limit (``decode.cpu_seconds``) and this:
+# a busy server. Both children at their limit stay well within ``LEASE``.
+_CHILD_WAIT_SECONDS = 60.0
+# The most a child writes back: the tag parts of a long file.
+_MAX_CHILD_OUTPUT = 64 * 1024 * 1024
 # Pieces embedded in one tick at most; the rest wait for the next tick.
 EMBED_PER_TICK = 1000
 # Waits after an embedding API failure: doubling from the first to the last.
@@ -217,6 +244,19 @@ class FileRefused(Exception):
     """The file cannot be used; the message is for the customer."""
 
 
+class ReadTooSlow(FileRefused):
+    """The read ran out of time: the file, or a busy server."""
+
+
+class _ChildDied(FileRefused):
+    """A child process was killed or crashed."""
+
+
+class PartsNotMade(FileRefused):
+    """The file's text was read, but its tag parts need more memory or CPU
+    than a child process gets: the file's size, not damage."""
+
+
 class _Held(Exception):
     """The workspace's knowledge base is off: the file goes back to
     ``held`` until it is on again."""
@@ -242,6 +282,15 @@ def _claimable(now: datetime):
     ) | (
         (KnowledgeDocument.status == "processing")
         & (KnowledgeDocument.claimed_at < now - LEASE)
+    )
+
+
+def _written_bytes():
+    """``stored_bytes`` without the room a crashed worker took for pieces it
+    never wrote."""
+    return case(
+        (KnowledgeDocument.piece_count == 0, 0),
+        else_=KnowledgeDocument.stored_bytes,
     )
 
 
@@ -320,6 +369,10 @@ class KnowledgeIngestWorker:
         """Delete closed accounts' knowledge, ingest documents until none is
         waiting, then embed pieces. Returns how many documents were
         finished."""
+        try:
+            await asyncio.to_thread(sweep_folders)
+        except Exception as exc:  # Only a cleanup: the rest does not wait for it.
+            logger.warning("knowledge: old folders not deleted (%s)", exc)
         await self._forget_closed_orgs()
         await self._forget_ended_plans()
         await self._expire_held()
@@ -737,7 +790,7 @@ class KnowledgeIngestWorker:
                         < now - STALE_AFTER
                     )
                     & (KnowledgeDocument.piece_count == 0),
-                    _STALE,
+                    _SPENT,
                 ),
             ):
                 await db.execute(
@@ -747,6 +800,7 @@ class KnowledgeIngestWorker:
                         status="failed",
                         error=error,
                         claimed_at=None,
+                        stored_bytes=_written_bytes(),
                         updated_at=func.now(),
                     )
                 )
@@ -776,6 +830,7 @@ class KnowledgeIngestWorker:
                     attempts=attempt,
                     claimed_at=func.now(),
                     error=None,
+                    stored_bytes=_written_bytes(),
                     updated_at=func.now(),
                 )
             )
@@ -786,6 +841,11 @@ class KnowledgeIngestWorker:
         try:
             await self._ingest_claimed(document_id, attempt)
         except FileRefused as exc:
+            if isinstance(exc, ReadTooSlow) and attempt < MAX_ATTEMPTS:
+                # The server may be busy: the file goes again.
+                logger.warning("knowledge: document %s read too slowly", document_id)
+                await self._finish(document_id, attempt, "pending")
+                return
             await self._finish(document_id, attempt, "failed", error=str(exc))
             logger.info("knowledge: document %s refused", document_id)
         except _Held:
@@ -879,81 +939,61 @@ class KnowledgeIngestWorker:
         if limits is None:
             raise _Held
 
-        try:
-            data = await self._get_s3().fetch_raw(row.s3_key, max_bytes=row.size_bytes)
-            if len(data) != row.size_bytes:
-                raise ValueError("size mismatch")
-        except ValueError:
-            raise FileRefused(
-                "the stored file is not the one uploaded; upload it again"
-            )
-        except ClientError as exc:
-            code = str(exc.response.get("Error", {}).get("Code", ""))
-            if code in _GONE:
-                raise FileRefused("the stored file is gone; upload it again") from exc
-            if code in _DENIED:
-                raise
-            raise _Unavailable(f"bucket ({code or 'error'})") from exc
-        except (BotoCoreError, OSError) as exc:
-            raise _Unavailable(f"bucket ({type(exc).__name__})") from exc
-        if not data or not matches_declared_type(data, row.content_type):
-            raise FileRefused(f"the file does not look like {row.content_type}")
-        decoded = await decode_file(row.content_type, data)
-        del data
-
-        # Cutting 8 MB of text counts tokens many times: off the event loop.
-        if decoded.get("formulas_without_value"):
-            logger.warning(
-                "knowledge: document %s has %d formula cell(s) with no saved "
-                "value; they read as empty",
-                document_id,
-                decoded["formulas_without_value"],
-            )
-        per_file = (
-            MAX_TABLE_DOCUMENT_PIECES if "tables" in decoded else MAX_DOCUMENT_PIECES
-        )
-        cap = min(limits.max_pieces, per_file)
-        chunks = await asyncio.to_thread(_chunks, decoded, cap)
-        if not chunks:
-            raise FileRefused("the file has no text")
-        if len(chunks) > cap:
-            if cap < limits.max_pieces:
-                raise FileRefused(
-                    f"one file gives at most {cap} pieces; split it into "
-                    "smaller files"
+        async with AsyncExitStack() as folder:
+            # Only the read needs the memory: the write below is long too, and
+            # a whole-file tag search does not wait for it.
+            async with large_file_slot(row.size_bytes):
+                try:
+                    decoded = await folder.enter_async_context(
+                        read_stored_file(
+                            self._get_s3(), row.s3_key, row.size_bytes, row.content_type
+                        )
+                    )
+                    cut = await cut_file(
+                        decoded,
+                        name=row.name,
+                        max_pieces=limits.max_pieces,
+                        tags="first" if tagger.tagging_configured() else None,
+                    )
+                except ValueError:
+                    raise FileRefused(_SPENT)
+                except ClientError as exc:
+                    code = str(exc.response.get("Error", {}).get("Code", ""))
+                    if code in _GONE:
+                        raise FileRefused(_GONE_REASON) from exc
+                    if code in _DENIED:
+                        raise
+                    raise _Unavailable(f"bucket ({code or 'error'})") from exc
+                except (BotoCoreError, OSError) as exc:
+                    if isinstance(exc, OSError) and exc.errno in _DISK_ERRORS:
+                        # This server's disk: the file waits, like for the bucket.
+                        logger.error("knowledge: the disk cannot take a file: %s", exc)
+                        raise _Unavailable("disk") from exc
+                    raise _Unavailable(f"bucket ({type(exc).__name__})") from exc
+            if decoded.formulas_without_value:
+                logger.warning(
+                    "knowledge: document %s has %d formula cell(s) with no saved "
+                    "value; they read as empty",
+                    document_id,
+                    decoded.formulas_without_value,
                 )
-            raise FileRefused(_too_many(limits))
-        if await self._store(document_id, attempt, org_id, chunks):
-            await self._tag(document_id, org_id, row.name, decoded)
+            if not cut.count:
+                raise FileRefused("the file has no text")
+            if cut.count > limits.max_pieces:
+                raise FileRefused(_too_many(limits))
+            # Before the folder goes: the pieces are read from it.
+            stored = await self._store(document_id, attempt, org_id, cut)
+        if stored:
+            self._tag(document_id, org_id, cut.parts)
 
-    async def _tag(
-        self, document_id: UUID, org_id: UUID, name: str, decoded: dict
-    ) -> None:
+    def _tag(self, document_id: UUID, org_id: UUID, parts: list[str]) -> None:
         """Automatic tags for a file just made ready, in a task of their
         own (``TAG_TASKS`` at once), so the next file does not wait for a
-        model call. Only the parts (a few KB) are kept, not the decoded
-        file. Never raises: a failure leaves the file ready with no
-        automatic tags."""
-        if self._stop.is_set():
-            # Stopping: no need to build parts that no task will send.
-            return
-        try:
-            if not tagger.tagging_configured():
-                return
-            parts = await asyncio.to_thread(tagger.tag_parts, name, decoded)
-        except Exception as exc:
-            logger.warning(
-                "knowledge: tags for document %s failed (%s)",
-                document_id,
-                type(exc).__name__,
-            )
-            return
-        if not parts:
-            return
-        if self._stop.is_set():
-            # Stopping (also during ``tag_parts`` above): ``stop_tags``
-            # already ran and would not cancel a task started now. The
-            # backfill tags the file later.
+        model call. A failure leaves the file ready with no automatic
+        tags."""
+        # Stopping: ``stop_tags`` already ran and would not cancel a task
+        # started now. The backfill tags the file later.
+        if not parts or self._stop.is_set():
             return
         if len(self._tag_tasks) >= MAX_PENDING_TAGS:
             # A large upload: no tags for this file now; the backfill tags
@@ -993,25 +1033,29 @@ class KnowledgeIngestWorker:
         document_id: UUID,
         attempt: int,
         org_id: UUID,
-        chunks: list[Chunk],
+        cut: CutFile,
     ) -> bool:
         """Writes the pieces and marks the document ready. False when the
-        document was deleted or taken over by a newer claim meanwhile."""
-        # Search words for every piece: before the lock, off the event loop.
-        rows = await asyncio.to_thread(_piece_rows, document_id, org_id, chunks)
+        document was deleted or taken over by a newer claim meanwhile.
+
+        Two transactions. The first, short, checks the caps under the
+        workspace's knowledge lock and the global one, and takes the file's
+        room (``stored_bytes``). The second writes the pieces, which takes
+        long for a long file, with only the document's row locked: uploads
+        and the plan sync wait on the workspace's lock. Search sees the
+        pieces when it commits, all at once."""
+        mine = (
+            select(KnowledgeDocument)
+            .where(
+                KnowledgeDocument.id == document_id,
+                KnowledgeDocument.status == "processing",
+                KnowledgeDocument.attempts == attempt,
+            )
+            .with_for_update()
+        )
         async with self._session_factory() as db:
             await knowledge_lock(db, org_id)
-            doc = (
-                await db.execute(
-                    select(KnowledgeDocument)
-                    .where(
-                        KnowledgeDocument.id == document_id,
-                        KnowledgeDocument.status == "processing",
-                        KnowledgeDocument.attempts == attempt,
-                    )
-                    .with_for_update()
-                )
-            ).scalar_one_or_none()
+            doc = (await db.execute(mine)).scalar_one_or_none()
             if doc is None:
                 # Deleted, or taken over by a newer claim, while it was read.
                 await db.rollback()
@@ -1030,7 +1074,7 @@ class KnowledgeIngestWorker:
                     )
                 )
             ).scalar_one()
-            if held + len(chunks) > limits.max_pieces:
+            if held + cut.count > limits.max_pieces:
                 await db.rollback()
                 raise FileRefused(_too_many(limits, held))
             # Live data only: the new pieces with their vectors (counted
@@ -1038,44 +1082,196 @@ class KnowledgeIngestWorker:
             # document's earlier pieces left out since they are replaced.
             # One global lock, so two workspaces never both take the last
             # room.
-            adding = sum(piece_bytes(r["text"], r["terms"]) for r in rows)
             await key_lock(db, "knowledge:global-cap")
-            if await storage_full(db, adding=adding, excluding_document=document_id):
+            if await storage_full(
+                db, adding=cut.stored_bytes, excluding_document=document_id
+            ):
                 await db.rollback()
                 raise FileRefused(STORAGE_FULL)
+            before = doc.stored_bytes
+            doc.stored_bytes = cut.stored_bytes
+            await db.commit()
+        try:
+            stored = await self._write_pieces(mine, document_id, org_id, cut)
+        except BaseException:
+            # Its earlier pieces, if any, are still there: so is their room.
+            # Only while it is still being read: a stop can come after the
+            # write was committed, and the new pieces then keep their room.
+            async with self._session_factory() as db:
+                await db.execute(
+                    update(KnowledgeDocument)
+                    .where(
+                        KnowledgeDocument.id == document_id,
+                        KnowledgeDocument.status == "processing",
+                        KnowledgeDocument.attempts == attempt,
+                    )
+                    .values(stored_bytes=before)
+                )
+                await db.commit()
+            raise
+        if stored:
+            logger.info(
+                "knowledge: document %s ready, %d pieces", document_id, cut.count
+            )
+        return stored
+
+    async def _write_pieces(
+        self, mine: Select, document_id: UUID, org_id: UUID, cut: CutFile
+    ) -> bool:
+        async with self._session_factory() as db:
+            doc = (await db.execute(mine)).scalar_one_or_none()
+            if doc is None:
+                await db.rollback()
+                return False
             await db.execute(
                 delete(KnowledgePiece).where(KnowledgePiece.document_id == document_id)
             )
-            for start in range(0, len(rows), _INSERT_BATCH):
-                await db.execute(_INSERT_PIECES, rows[start : start + _INSERT_BATCH])
+            # A few at a time from the file, off the event loop: a long file
+            # is never held whole.
+            ids = {"document_id": document_id, "organization_id": org_id}
+            # Never closed by hand: a stop can come while the thread still
+            # reads, and closing it then hides the stop behind an error.
+            batches = _piece_rows(cut.pieces_path, ids)
+            while rows := await asyncio.to_thread(next, batches, None):
+                await db.execute(_INSERT_PIECES, rows)
             doc.status = "ready"
-            doc.piece_count = len(rows)
-            doc.stored_bytes = adding
+            doc.piece_count = cut.count
             doc.error = None
             doc.claimed_at = None
             doc.updated_at = datetime.now(timezone.utc)
             await db.commit()
-        logger.info("knowledge: document %s ready, %d pieces", document_id, len(rows))
         return True
 
 
-async def decode_file(content_type: str, data: bytes) -> dict:
-    """The file's text (``decode``) from a credential-free child process.
-    ``FileRefused`` with a reason for the customer when it cannot be read.
-    Used by the worker, the whole-file tag search and the tag backfill."""
+def sweep_folders() -> None:
+    """Delete the folders of reads whose process was killed: older than any
+    read may take."""
+    for folder in Path(gettempdir()).glob(f"{_FOLDER}*"):
+        try:
+            # The file inside too: a slow download still writes to it.
+            last = max(p.stat().st_mtime for p in (folder, *folder.iterdir()))
+            if time.time() - last > LEASE.total_seconds():
+                shutil.rmtree(folder, ignore_errors=True)
+        except OSError:
+            continue
+
+
+@dataclass(frozen=True)
+class DecodedFile:
+    """A stored file's text, in a JSON file (``decode``) of its folder, which
+    is deleted with it."""
+
+    path: str
+    formulas_without_value: int = 0
+    # The stored file is large, so its reader holds ``large_file_slot``.
+    large: bool = False
+
+
+@dataclass(frozen=True)
+class CutFile:
+    """What ``cut`` made of a decoded file."""
+
+    pieces_path: str
+    count: int
+    stored_bytes: int
+    # The tag parts, or none when there are more than asked for.
+    parts: list[str]
+    part_count: int
+
+
+@asynccontextmanager
+async def read_stored_file(
+    s3: S3MailClient, key: str, size: int, content_type: str
+) -> AsyncIterator[DecodedFile]:
+    """The text of a stored knowledge file. The file goes to disk and is read
+    there, so its size costs no memory. ``ValueError`` when storage holds
+    another size, ``FileRefused`` when it cannot be read. Used by the worker,
+    the whole-file tag search and the tag backfill."""
+    disk = shutil.disk_usage(gettempdir())
+    large = size > LARGE_FILE_BYTES
+    if disk.free < size + (min(_DISK_KEPT_FREE, disk.total // 20) if large else 0):
+        raise OSError(errno.ENOSPC, "not enough disk space to read the file")
+    with TemporaryDirectory(prefix=_FOLDER) as folder:
+        path = f"{folder}/file"
+        await s3.fetch_file(key, path, size=size)
+        if not await asyncio.to_thread(file_matches_type, path, content_type):
+            raise FileRefused(_DAMAGED)
+        yield replace(await decode_file(content_type, path), large=large)
+
+
+async def decode_file(content_type: str, path: str) -> DecodedFile:
+    """The file's text, written next to it by a credential-free child process
+    (``decode``). ``FileRefused`` with a reason for the customer when it
+    cannot be read."""
+    out = f"{path}.json"
+    result = await _run_child(
+        "decode", content_type, path, out, size=os.path.getsize(path)
+    )
+    return DecodedFile(out, result.get("formulas_without_value", 0))
+
+
+async def cut_file(
+    decoded: DecodedFile,
+    *,
+    name: str,
+    max_pieces: int | None = None,
+    tags: str | None = None,
+    max_parts: int = 1,
+    wait_s: float | None = None,
+) -> CutFile:
+    """``cut`` in a child process: the pieces, when ``max_pieces`` is given,
+    and the tag parts, when ``tags`` is. A small file can hold a large text (a
+    packed spreadsheet), cut with a large file's memory: it takes
+    ``large_file_slot`` here (``TimeoutError`` past ``wait_s``)."""
+    pieces = f"{decoded.path}.pieces"
+    job = Job(
+        name=name,
+        pieces_path=None if max_pieces is None else pieces,
+        max_pieces=max_pieces,
+        tags=tags,
+        max_parts=max_parts,
+    )
+    # A large file's reader holds the slot already: taking it again would hang.
+    size = text_bytes(decoded.path)
+    async with large_file_slot(0 if decoded.large else size, wait_s):
+        try:
+            result = await _run_child("cut", decoded.path, size=size, stdin=job.dump())
+        except _ChildDied:
+            if max_pieces is None:
+                # Only the tag parts were asked for, and the text was read.
+                raise PartsNotMade("the tag parts could not be made") from None
+            raise
+    if error := result.get("tags_error"):
+        logger.warning("knowledge: tag parts not made (%s)", error)
+        if max_pieces is None:
+            if error in ("MemoryError", TooManyValues.__name__):
+                raise PartsNotMade("the tag parts could not be made")
+            raise RuntimeError(f"tag parts: {error}")
+    return CutFile(
+        pieces_path=pieces,
+        count=result.get("pieces", 0),
+        stored_bytes=result.get("bytes", 0),
+        parts=result["parts"],
+        part_count=result["part_count"],
+    )
+
+
+async def _run_child(module: str, *args: str, size: int, stdin: bytes = b"") -> dict:
     try:
         out = await run_isolated(
-            "hailhq.core.knowledge.decode",
-            content_type,
-            stdin=data,
-            timeout_s=DECODE_SECONDS,
-            max_output=MAX_TEXT_BYTES * 2 + 1024 * 1024,
+            f"hailhq.core.knowledge.{module}",
+            *args,
+            stdin=stdin,
+            timeout_s=cpu_seconds(size) + _CHILD_WAIT_SECONDS,
+            max_output=_MAX_CHILD_OUTPUT,
         )
     except TimeoutError:
-        raise FileRefused("reading the file took too long") from None
+        raise ReadTooSlow("reading the file took too long") from None
     except ValueError:
-        raise FileRefused("the file could not be read") from None
+        raise _ChildDied("the file could not be read") from None
     result = await asyncio.to_thread(json.loads, out)
+    if "disk" in result:
+        raise OSError(result["disk"], "the disk is full")
     if "error" in result:
         raise FileRefused(str(result["error"])[:300])
     return result
@@ -1099,19 +1295,13 @@ _SET_EMBEDDING = text("""
     """)
 
 
-def _piece_rows(document_id: UUID, org_id: UUID, chunks: list[Chunk]) -> list[dict]:
-    return [
-        {
-            "document_id": document_id,
-            "organization_id": org_id,
-            "ordinal": i,
-            "text": chunk.text,
-            "page": chunk.page,
-            "csv_row": chunk.csv_row,
-            "terms": list(dict.fromkeys(terms(chunk.text))) or ["_"],
-        }
-        for i, chunk in enumerate(chunks)
-    ]
+def _piece_rows(path: str, ids: dict[str, UUID]) -> Generator[list[dict]]:
+    """The pieces in the file ``cut`` wrote, ``_INSERT_BATCH`` at a time, each
+    with ``ids``."""
+    with open(path, encoding="utf-8") as file:
+        numbered = enumerate(file)
+        while batch := list(islice(numbered, _INSERT_BATCH)):
+            yield [{**ids, "ordinal": i, **json.loads(line)} for i, line in batch]
 
 
 async def _check_released(
@@ -1122,11 +1312,11 @@ async def _check_released(
     on with smaller ones (a staff or self-hosted row) keeps its files in
     the order they were added, as far as its limits go, and the rest are
     refused with the limit they pass (``FileRefused``)."""
-    if row.size_bytes > limits.max_file_bytes:
+    limit = file_limit(limits, row.content_type)
+    if row.size_bytes > limit:
         raise FileRefused(
             f"the file is larger than the workspace's limit of "
-            f"{limits.max_file_bytes // (1024 * 1024)} MB a file; split it"
-            f"{ask_for_more(limits)}"
+            f"{limit // (1024 * 1024)} MB a file{ask_for_more(limits)}"
         )
     before = (
         await db.execute(
@@ -1153,24 +1343,6 @@ def _too_many(limits: OrganizationKnowledge, held: int = 0) -> str:
     if held:
         return (
             f"the workspace holds {held} pieces and this file would pass its "
-            f"limit of {limit}; delete a document{more}"
+            f"limit of {limit}{more}"
         )
-    return (
-        f"the file gives more than {limit} pieces, the workspace's limit; "
-        f"split it{more}"
-    )
-
-
-def _chunks(decoded: dict, max_pieces: int) -> list[Chunk]:
-    if "tables" in decoded:
-        return chunk_tables(decoded["tables"], estimate_tokens, max_pieces=max_pieces)
-    blocks = [
-        Block(
-            text=b["t"],
-            page=b.get("p"),
-            heading=bool(b.get("h")),
-            table=bool(b.get("tb")),
-        )
-        for b in decoded.get("blocks", [])
-    ]
-    return chunk_blocks(blocks, estimate_tokens, max_pieces=max_pieces)
+    return f"the file gives more than {limit} pieces, the workspace's limit" f"{more}"

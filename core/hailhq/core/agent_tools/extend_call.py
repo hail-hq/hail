@@ -136,7 +136,8 @@ SPEC = ToolSpec(
     waits_for_speech=False,
     # "Okay" over the agent's sentence must not cancel the added time.
     uninterruptible=True,
-    # On every call, whatever its `tools` list says (owner decision): a
+    held_only_while_running=True,
+    # On every call, whatever its `tools` list says: a
     # call should be able to finish its task. A call without a time limit
     # or without the API (which holds the added minutes) does not get it.
     on_every_call=True,

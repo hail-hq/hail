@@ -20,6 +20,11 @@ from hailhq.core.prompts import fit_to_tools
 from hailhq.core.threads import ThreadScope
 from sqlalchemy.ext.asyncio import AsyncSession
 
+# How a call answered a request for another language (switch_language):
+# ``switched`` (or it spoke that language already), ``unsupported`` (no
+# recognizer or no voice of this call handles it), ``failed`` (it does, but
+# not now). Only ``switched`` changes the call.
+LanguageAnswer = Literal["switched", "unsupported", "failed"]
 RiskTier = Literal["read_only", "session_control", "outbound_send", "customer_api"]
 
 
@@ -161,6 +166,10 @@ class ToolContext:
     # tone, or a hang-up. Returns the note for the message turn, or None when
     # the call ends. None on calls that did not place the call.
     voicemail: Callable[[str | None], Awaitable[str | None]] | None = None
+    # Move the call's speech recognition and voice to a language (a key of
+    # ``hailhq.core.languages.SUPPORTED_LANGUAGES``). None outside a live
+    # session.
+    switch_language: Callable[[str], Awaitable[LanguageAnswer]] | None = None
 
 
 @dataclass(frozen=True)
@@ -181,6 +190,9 @@ class ToolSpec:
     # True when the caller talking over the agent's sentence must not cancel
     # the tool: transfer_call would never start the dial.
     uninterruptible: bool = False
+    # With ``uninterruptible``: only until the tool ends. The reply after it
+    # can be interrupted again, or words said during it get no answer.
+    held_only_while_running: bool = False
     # Said on a call while the tool runs (customer HTTP tools). The voicebot
     # speaks it without waiting for it to finish.
     wait_message: str | None = None
@@ -225,6 +237,7 @@ __all__ = [
     "SPOKEN_FALLBACK",
     "BridgeOutcome",
     "BridgeRoute",
+    "LanguageAnswer",
     "Refusal",
     "RiskTier",
     "TimeLimit",

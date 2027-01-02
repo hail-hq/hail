@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+from datetime import datetime, timezone
 from uuid import UUID, uuid4
 
 import httpx
@@ -697,22 +698,24 @@ async def test_agents_create_list_update_delete(base_url: str, api_key: str) -> 
 
 @respx.mock
 async def test_agents_follow_caller_language(base_url: str, api_key: str) -> None:
-    """On by default and left out of the body; False is sent. An older
-    server that leaves it out of the answer reads as on."""
+    """Left out of the body unless given, so the server's default applies;
+    True and False are both sent. An answer that leaves it out reads as
+    off."""
     create = respx.post(f"{base_url}/agents").mock(
         return_value=httpx.Response(201, json=_agent_json())
     )
     async with Client(api_key=api_key, base_url=base_url) as client:
         a = await client.agents.create(name="Front desk", system_prompt="Book.")
-        assert a.follow_caller_language is True
+        assert a.follow_caller_language is False
         assert "follow_caller_language" not in json.loads(
             create.calls.last.request.content
         )
-        await client.agents.create(
-            name="One language", system_prompt="Book.", follow_caller_language=False
-        )
-        sent = json.loads(create.calls.last.request.content)
-        assert sent["follow_caller_language"] is False
+        for value in (True, False):
+            await client.agents.create(
+                name="Desk", system_prompt="Book.", follow_caller_language=value
+            )
+            sent = json.loads(create.calls.last.request.content)
+            assert sent["follow_caller_language"] is value
 
 
 @respx.mock
@@ -965,7 +968,14 @@ async def test_pending_purchases_create_list_cancel(
     }
     url = f"{base_url}/numbers/pending-purchases"
     create = respx.post(url).mock(return_value=httpx.Response(201, json=row))
-    respx.get(url).mock(return_value=httpx.Response(200, json={"items": [row]}))
+    check_id = uuid4()
+    paid = {
+        **row,
+        "verification_id": str(check_id),
+        "verification_state": "submitted",
+        "buys_after": "2026-12-24T00:00:00Z",
+    }
+    respx.get(url).mock(return_value=httpx.Response(200, json={"items": [paid]}))
     cancel = respx.delete(f"{url}/{qid}").mock(return_value=httpx.Response(204))
     async with Client(api_key=api_key, base_url=base_url) as c:
         made = await c.numbers.create_pending_purchase(
@@ -994,6 +1004,68 @@ async def test_pending_purchases_create_list_cancel(
         body = json.loads(create.calls.last.request.content)
         assert body["connect_agent_id"] == str(agent_id)
         assert made.connect_agent_id == agent_id
-        assert (await c.numbers.list_pending_purchases()).items[0].agreed_cents == 250
+        listed = (await c.numbers.list_pending_purchases()).items[0]
+        assert listed.agreed_cents == 250
+        assert listed.verification_id == check_id
+        assert listed.verification_state == "submitted"
+        assert listed.buys_after == datetime(2026, 12, 24, tzinfo=timezone.utc)
+        # An API that predates the fields.
+        assert made.verification_id is None and made.verification_state is None
+        assert made.buys_after is None
         await c.numbers.cancel_pending_purchase(qid)
     assert cancel.called
+
+
+@respx.mock
+async def test_pending_purchase_call_flow(base_url: str, api_key: str) -> None:
+    pid, agent_id = uuid4(), uuid4()
+    sent = {
+        "nodes": [
+            {"key": "start", "kind": "start"},
+            {"key": "desk", "kind": "agent", "agent_id": str(agent_id)},
+        ],
+        "edges": [{"from_key": "start", "to_key": "desk", "kind": "next"}],
+        "show_caller_number": True,
+        "recording_enabled": False,
+        "language": "en",
+    }
+    shown = {**sent, "layout": {}, "version": None}
+    shown["nodes"] = [
+        {**n, "needs_targets": False, "skipped_targets": [], "agent_paused": False}
+        for n in sent["nodes"]
+    ]
+    row = {
+        "id": str(pid),
+        "country_code": "GB",
+        "number_type": "mobile",
+        "subject_type": "person",
+        "agreed_cents": 250,
+        "state": "waiting",
+        "call_flow": shown,
+        "created_at": "2026-12-29T00:00:00Z",
+    }
+    url = f"{base_url}/numbers/pending-purchases"
+    create = respx.post(url).mock(return_value=httpx.Response(201, json=row))
+    change = respx.patch(f"{url}/{pid}").mock(
+        return_value=httpx.Response(200, json=row)
+    )
+
+    def body(route):
+        return json.loads(route.calls.last.request.content)
+
+    async with Client(api_key=api_key, base_url=base_url) as c:
+        made = await c.numbers.create_pending_purchase(
+            quote_id=pid, subject_type="person", call_flow=sent
+        )
+        assert body(create)["call_flow"] == sent
+        assert made.call_flow is not None
+        assert made.call_flow.nodes[1].agent_id == agent_id
+        # What was read can be sent back. Only what is passed is sent.
+        await c.numbers.update_pending_purchase(pid, call_flow=made.call_flow)
+        assert body(change) == {"call_flow": {**sent, "layout": {}}}
+        await c.numbers.update_pending_purchase(pid, connect_agent_id=agent_id)
+        assert body(change) == {"connect_agent_id": str(agent_id)}
+        await c.numbers.update_pending_purchase(
+            pid, connect_agent_id=None, call_flow=None
+        )
+        assert body(change) == {"connect_agent_id": None, "call_flow": None}

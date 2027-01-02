@@ -7,7 +7,11 @@ from hailhq.core.agent_tools.send_email import (
     caller_email_body,
     caller_email_subject,
 )
-from hailhq.core.caller_email_lines import CALLER_EMAIL_LINES, caller_email_lines
+from hailhq.core.caller_email_lines import (
+    CALLER_EMAIL_LINES,
+    TALK_EMAIL_LINES,
+    caller_email_lines,
+)
 from hailhq.core.languages import SUPPORTED_LANGUAGES
 
 
@@ -113,3 +117,28 @@ def test_a_spoken_address_gets_its_own_footer():
         " phone call with Northgate Dental. If that was not you, you can ignore it."
     )
     assert "phone number saved" not in caller_email_body("Hi.", None, spoken=True)
+
+
+def test_every_supported_language_has_lines_for_the_browser():
+    assert TALK_EMAIL_LINES.keys() == SUPPORTED_LANGUAGES.keys()
+
+
+@pytest.mark.parametrize("language", sorted(SUPPORTED_LANGUAGES))
+def test_browser_lines_have_the_org_slot_and_name_no_phone_call(language):
+    lines, phone = TALK_EMAIL_LINES[language], CALLER_EMAIL_LINES[language]
+    for field in lines._fields:
+        line = getattr(lines, field)
+        assert line.count("{org}") == (0 if field.endswith("_unnamed") else 1)
+        assert "\n" not in line and line == line.strip()
+        assert line != getattr(phone, field)
+    assert not lines.subject.startswith("{org}")
+    subject = caller_email_subject("S" * 200, "N" * 300, language, talk=True)
+    assert len(subject) <= MAX_SUBJECT_CHARS
+
+
+def test_an_address_said_in_the_browser_gets_true_words():
+    subject = caller_email_subject("Hi", "Northgate Dental", talk=True)
+    assert subject == "From a conversation with Northgate Dental: Hi"
+    body = caller_email_body("Hi.", None, "de", spoken=True, talk=True)
+    assert body.startswith("Diese E-Mail wurde wegen eines Gesprächs gesendet.")
+    assert body.endswith("Falls Sie das nicht waren, können Sie sie ignorieren.")

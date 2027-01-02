@@ -18,6 +18,7 @@ from hailhq.core.handover import HANDOVER_ANSWERED, HANDOVER_EVENT_KIND
 from hailhq.core.internal_webhook import CallQuote
 from hailhq.core.models import AccountCredit, Call, CallBalanceHold, CallEvent
 from hailhq.core.schemas import CALL_TRIAL_META
+from hailhq.core.welcome_calls import SAMPLE_STEP_META
 from sqlalchemy import select
 
 SECRET = "test-internal-secret"
@@ -91,6 +92,8 @@ async def _call(
         call.from_number_id = None
         call.from_e164 = None
         call.to_e164 = None
+        call.provider = "browser"
+        call.direction = "inbound"
     s.add(call)
     await s.flush()
     if hold_cents is not None:
@@ -227,14 +230,16 @@ async def test_unbilled_call_extends_without_a_hold(
     assert await _fresh(async_session, CallBalanceHold, call.id) is None
 
 
-@pytest.mark.parametrize("kind", ["ended", "browser", "handover"])
+@pytest.mark.parametrize("kind", ["ended", "free_browser", "handover"])
 async def test_extension_refused(client, async_session, add_phone_number, quote, kind):
     call = await _call(
         async_session,
         add_phone_number,
         status="completed" if kind == "ended" else "in_progress",
-        transport="browser" if kind == "browser" else "phone",
+        transport="browser" if kind == "free_browser" else "phone",
     )
+    if kind == "free_browser":
+        call.metadata_ = {**call.metadata_, "browser_trial": True}
     if kind == "handover":
         async_session.add(
             CallEvent(
@@ -247,6 +252,22 @@ async def test_extension_refused(client, async_session, add_phone_number, quote,
     data = await _extend(client, call.id, 600)
     assert data["ok"] is False
     assert data["reason"] == ("handover" if kind == "handover" else "unavailable")
+
+
+async def test_a_paid_browser_conversation_extends_at_its_own_price(
+    client, async_session, add_phone_number, quote
+):
+    call = await _call(async_session, add_phone_number, transport="browser")
+    data = await _extend(client, call.id, 600)
+    assert data["ok"] is True
+    assert quote.legs[-1] == [
+        {
+            "direction": "inbound",
+            "carrier": "browser",
+            "number_e164": "",
+            "caller_e164": "",
+        }
+    ]
 
 
 async def test_call_without_a_hold_holds_its_whole_limit(
@@ -339,12 +360,13 @@ async def test_under_a_minute_left_reports_none(
     assert data["ok"] is True and data["extend_left_seconds"] == 0
 
 
-async def test_a_trial_call_is_never_extended(
-    client, async_session, add_phone_number, quote
+@pytest.mark.parametrize("key", [CALL_TRIAL_META, SAMPLE_STEP_META])
+async def test_a_free_call_is_never_extended(
+    client, async_session, add_phone_number, quote, key
 ):
-    """A free trial call keeps the trial's length."""
+    """A free trial call or a call of the test run keeps its length."""
     call = await _call(async_session, add_phone_number, billed=False)
-    call.metadata_ = {CALL_META_BILLED: False, CALL_TRIAL_META: True}
+    call.metadata_ = {CALL_META_BILLED: False, key: True}
     await async_session.commit()
     data = await _extend(client, call.id, 600)
     assert data["ok"] is False

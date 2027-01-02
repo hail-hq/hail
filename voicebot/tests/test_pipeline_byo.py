@@ -963,7 +963,7 @@ async def test_a_voice_id_that_is_not_text_has_no_owner():
     assert await preset_voice_owner(42) is None
 
 
-@pytest.mark.parametrize("module", ["agent", "browser", "pipeline"])
+@pytest.mark.parametrize("module", ["agent", "pipeline"])
 def test_calls_never_load_voice_lists(module):
     """The provider is saved with the voice; a live call never lists voices."""
     source = inspect.getsource(import_module(f"hailhq.voicebot.{module}"))

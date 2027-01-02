@@ -32,6 +32,7 @@ from urllib.parse import urljoin, urlsplit
 
 import httpx
 import logfire
+from hailhq.core import access_log
 from hailhq.core.config import settings
 from hailhq.core.telemetry import (
     configure_telemetry,
@@ -69,6 +70,7 @@ from mcp.types import Icon
 # method, e.g. "tools/call place_call"), so there is no MCP instrumentation
 # to install; logfire.instrument_mcp() is a no-op with it.
 _telemetry = configure_telemetry("hail-mcp")
+access_log.install()
 _PUBLIC_MCP_URL = "https://mcp.hail.so"
 
 
@@ -114,7 +116,7 @@ def _build_app() -> tuple[MCPServer, HailClient | None, Starlette]:
         auth_settings = AuthSettings(
             issuer_url=settings.hail_auth_url,
             resource_server_url=resource_url,
-            required_scopes=None,  # scope enforcement deferred to Phase 2
+            required_scopes=None,  # the API checks the token
             # The API checks the JWT audience; PassThroughVerifier decodes nothing.
             validate_token_resource=False,
         )

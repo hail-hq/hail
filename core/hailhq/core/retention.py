@@ -1,7 +1,6 @@
 """Post-account-closure retention sweep.
 
-Founder policy: transcripts and stored email content are retained for the
-account's duration + 12 months after account closure. hail does not own
+Transcripts and stored email content are retained for the account's duration + 12 months after account closure. hail does not own
 account/org lifecycle state: hail-website owns the ``organizations`` table
 (better-auth schema) in the same database and deletes the row on account
 deletion, so hail cannot tell from it whether an org is closed or when.
@@ -37,8 +36,7 @@ Run as a one-shot script::
 
     cd core && uv run python -m hailhq.core.retention
 
-No cron / systemd timer is wired up by this change — scheduling the sweep
-is a separate ops/infra decision left for later.
+Run it from your own scheduler.
 """
 
 from __future__ import annotations

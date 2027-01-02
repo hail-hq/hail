@@ -23,7 +23,7 @@ from collections.abc import Awaitable, Callable
 from datetime import datetime
 from decimal import Decimal
 
-from hailhq.core.models import AccountCredit
+from hailhq.core.models import AccountCredit, OrganizationPlan
 from hailhq.core.plans import PlanUse, plan_covers
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -50,7 +50,7 @@ CALL_META_PLAN_ONLY = "plan_only"
 # .agent_uses_knowledge). Set when the call starts with that agent, when a
 # call flow's agent step takes the call over, or when the voicebot loads the
 # documents for a call that was not marked yet (the knowledge base was turned
-# on mid-call: the agent uses them, owner 2026-12-25, and the call is priced
+# on mid-call: the agent uses them, and the call is priced
 # for them). Never cleared. Read from the agent's settings, not from whether
 # the call searched, so the price is known before the call whenever it can be. hail-website's rater prices such a call's caller
 # line at the Premium rate; the call price quote carries the same flag
@@ -75,6 +75,7 @@ __all__ = [
     "get_balance_cents",
     "has_email_funds",
     "has_funds",
+    "has_paid",
     "monthly_fee_ref",
 ]
 
@@ -113,6 +114,32 @@ async def get_balance_cents(db: AsyncSession, organization_id: uuid.UUID) -> int
     in the caller's favor, which keeps the has_funds gate conservative.
     """
     return int(await get_ledger_cents(db, organization_id))
+
+
+async def has_paid(db: AsyncSession, organization_id: uuid.UUID) -> bool:
+    """True when the workspace ever bought credits or had a plan. What it can
+    try for free (``hailhq.core.free_tests``) ends then."""
+    if await db.scalar(
+        select(OrganizationPlan.id)
+        .where(
+            OrganizationPlan.organization_id == organization_id,
+            # A plan whose first payment never went through.
+            OrganizationPlan.status.not_in(("incomplete", "incomplete_expired")),
+        )
+        .limit(1)
+    ):
+        return True
+    return (
+        await db.scalar(
+            select(AccountCredit.id)
+            .where(
+                AccountCredit.organization_id == organization_id,
+                AccountCredit.channel == "credit",
+                AccountCredit.kind == "credit",
+            )
+            .limit(1)
+        )
+    ) is not None
 
 
 async def has_funds(

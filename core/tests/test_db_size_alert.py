@@ -8,6 +8,7 @@ from datetime import datetime, timedelta, timezone
 import pytest
 from hailhq.core import db_size_alert
 from hailhq.core.db_size_alert import ALERT_FLAG, check_database_size
+from hailhq.core.knowledge import access
 from hailhq.core.models import PlatformFlag
 from hailhq.core.providers.email.ses import SesEmailProvider
 
@@ -76,3 +77,7 @@ async def test_ses_sender_calls_the_provider_with_every_required_field(
     assert calls[0]["to_addresses"] == ["ops@example.com"]
     monkeypatch.setattr(db_size_alert.settings, "hail_mail_base_domain", "")
     assert db_size_alert.ses_sender() is None
+
+
+def test_the_alert_comes_before_knowledge_files_are_refused() -> None:
+    assert db_size_alert.ALERT_BYTES < access.GLOBAL_MAX_BYTES

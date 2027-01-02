@@ -43,8 +43,8 @@ verification's hold goes back), when ``UNFILED_DAYS`` after the request no
 verification that may buy it is approved, in review, saved on hold, or
 refused with answers that can still be sent again (``expired``, also when the
 account closed), when the workspace got the picked number another way and it is
-active (``owned``, or bought when the purchase names an agent, which then goes on
-that number; a pass skips the purchase while that order runs), or when the
+active (``owned``, or bought when the purchase names an agent or a call flow,
+which then goes on that number; a pass skips the purchase while that order runs), or when the
 carrier did not complete the order (``failed``, set by ``finish_order``).
 The website then emails the approval with the next step (pick another
 number on the Numbers page, which gets the onboarding setup by itself).
@@ -62,10 +62,13 @@ ends after the same days as a carrier that does not answer.
 from __future__ import annotations
 
 import logging
+from collections.abc import Sequence
 from datetime import datetime, timedelta, timezone
+from typing import NamedTuple
 from uuid import UUID
 
 from fastapi import HTTPException
+from hailhq.api import number_setup
 from hailhq.api.number_orders import (
     MAX_REFUSALS,
     NUMBER_TAKEN_DETAIL,
@@ -76,9 +79,12 @@ from hailhq.api.number_orders import (
 )
 from hailhq.api.number_setup import (
     buy_order,
+    buyer,
     buys_now,
     connect_named_agent,
     made_for,
+    may_buy_ever,
+    newest_made,
     note_purchase_ended,
     pick_of,
     waiting_clause,
@@ -99,6 +105,7 @@ from hailhq.core.config import SELF_HOSTED_ORG_ID
 from hailhq.core.db import org_lock, session_scope
 from hailhq.core.internal_webhook import notify_verification_decided
 from hailhq.core.models import CarrierVerification, NumberOffer, PhoneNumber
+from hailhq.core.number_holds import held_in_kind
 from hailhq.core.number_offers import discover_offers
 from hailhq.core.providers.verification import get_verification_provider
 from hailhq.core.regions import REGIONS
@@ -221,23 +228,80 @@ async def _pause_top_up_days(db: AsyncSession, quote_id: UUID, org: UUID) -> Non
 
 async def _can_still_buy(db: AsyncSession, row: NumberOffer) -> bool:
     """The purchase can still happen: a verification may buy it
-    (``buy_order``), also one left to another waiting purchase, which may end
-    without it, or a refused one made for it can still be sent again (Hail
+    (``may_buy_ever``), also one left to another waiting purchase, which may
+    end without it, or a refused one made for it can still be sent again (Hail
     keeps its answers)."""
     state = await waiting_state(db, row.organization_id)
     pick = pick_of(row)
-    if buy_order(pick, state.filings, [pick], state.holds):
+    if may_buy_ever(pick, state.filings, state.holds):
         return True
-    refused = await db.scalars(
-        select(CarrierVerification).where(
-            CarrierVerification.id.in_(
-                f.id for f in state.filings if made_for(f, pick)
-            ),
-            CarrierVerification.state == "rejected",
-        )
-    )
+    made = [f for f in state.filings if made_for(f, pick)]
+    return bool(await _can_be_sent_again(db, made))
+
+
+async def _can_be_sent_again(db: AsyncSession, filings: Sequence) -> set[UUID]:
+    """The refused ones of ``filings`` whose answers Hail still keeps."""
+    refused = [f.id for f in filings if f.state == "rejected"]
+    if not refused:
+        return set()
     now = datetime.now(timezone.utc)
-    return any(_number_answers_kept(f, now) for f in refused)
+    rows = await db.scalars(
+        select(CarrierVerification).where(CarrierVerification.id.in_(refused))
+    )
+    return {r.id for r in rows if _number_answers_kept(r, now)}
+
+
+class Papers(NamedTuple):
+    """The verification a waiting purchase shows (``papers_by_purchase``)."""
+
+    id: UUID | None = None
+    state: str | None = None
+    set_aside_cents: int = 0
+    # Set until the papers had time to come (``PAPERS_COME_WITHIN``): when that is.
+    buys_after: datetime | None = None
+
+
+async def papers_by_purchase(db: AsyncSession, org: UUID) -> dict[UUID, Papers]:
+    """For each waiting purchase (by quote id): the verification that buys it
+    (``buyer``) and the credit set aside for it, as if Hail bought them in
+    turn: a hold pays the first one that uses it. With none that may buy now:
+    the one that may once the papers had time to come, else one left to
+    another purchase (``may_buy_ever``), with no hold counted, else the refused
+    one made for the purchase that can be sent again. None at all: it needs
+    papers."""
+    state = await waiting_state(db, org)
+    again = await _can_be_sent_again(db, state.filings)
+    holds = dict(state.holds)
+    # As ``holds``, also without those that pay a purchase bought later: the
+    # next one then goes to another verification, as when Hail buys them.
+    later_holds = dict(state.holds)
+    out: dict[UUID, Papers] = {}
+    for pick in state.picks:
+        filing = buyer(pick, state.order(pick, holds))
+        if filing:
+            out[pick.quote_id] = Papers(filing.id, filing.state, holds[filing.id])
+            holds[filing.id] = later_holds[filing.id] = 0
+            continue
+        later = buyer(
+            pick,
+            buy_order(pick, state.filings, state.picks, later_holds, later=True)
+            or may_buy_ever(pick, state.filings, later_holds),
+        )
+        if later:
+            later_holds[later.id] = 0
+            after = pick.asked_at + number_setup.PAPERS_COME_WITHIN
+            waits = (
+                newest_made(pick, state.filings) is None
+                and datetime.now(timezone.utc) < after
+            )
+            out[pick.quote_id] = Papers(
+                later.id, later.state, buys_after=after if waits else None
+            )
+            continue
+        refused = (f for f in state.filings if f.id in again and made_for(f, pick))
+        found = next(refused, None)
+        out[pick.quote_id] = Papers(found.id, found.state) if found else Papers()
+    return out
 
 
 async def _live_offer(
@@ -288,7 +352,11 @@ async def _live_offer(
     # city is asked for alone, and the region is checked on the answers.
     by_code = offer.country_code in REGIONS
     searches = [
-        *([{"e164": offer.e164}] if offer.e164 not in refused else []),
+        *(
+            [{"e164": offer.e164, "city": offer.locality}]
+            if offer.e164 not in refused
+            else []
+        ),
         *(
             [
                 {
@@ -304,7 +372,11 @@ async def _live_offer(
     ]
     for search in searches:
         # None: the picked number itself, or the whole country.
-        place = next((k for k in ("city", "region") if search.get(k)), None)
+        place = (
+            None
+            if search.get("e164")
+            else next((k for k in ("city", "region") if search.get(k)), None)
+        )
         live, unavailable = await discover_offers(
             row.organization_id,
             offer.country_code,
@@ -319,8 +391,12 @@ async def _live_offer(
             providers=[offer.provider],
             approvals=approvals,
             # More than a carrier's usual few: the first ones may be dearer,
-            # refused before, or picked by another purchase.
-            count=None if search.get("e164") else SEARCH_OFFERS_PER_CARRIER,
+            # refused before, picked by another purchase, or on hold.
+            count=(
+                None
+                if search.get("e164")
+                else min(SEARCH_OFFERS_PER_CARRIER + len(taken), 50)
+            ),
             **search,
         )
         if offer.provider in unavailable:
@@ -456,7 +532,7 @@ async def buy_one(db: AsyncSession, quote_id: UUID) -> None:
     offer = CarrierOffer.model_validate(picked)
     held = await held_state(db, org, offer.e164)
     if held == "active" and row.buy_agent_owes is not None:
-        # Its agent goes on the number the workspace got itself: the
+        # Its agent or call flow goes on the number the workspace got itself: the
         # purchase ends as bought.
         owned = await db.scalar(
             select(PhoneNumber.id).where(
@@ -503,6 +579,11 @@ async def buy_one(db: AsyncSession, quote_id: UUID) -> None:
         )
     )
     others = {e164 for pair in picks for e164 in pair if e164}
+    # Nor one another workspace has on hold: the next closest is bought. The
+    # picked number itself is waited for (_live_offer never leaves it out).
+    others |= await held_in_kind(
+        db, org, offer.provider, offer.country_code, offer.number_type
+    )
     # The carrier lookups take seconds: no transaction stays open.
     await db.commit()
     missed = dict((row.offer or {}).get("place_unanswered") or {})

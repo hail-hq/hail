@@ -43,7 +43,8 @@ Every field on `POST /v1/calls` applies to that call only.
   `send_sms` or `transfer_call`. Omitted, the agent's list applies, or every
   tool your workspace supports. A tool left out of the list is off for the
   call. `[]` keeps only the tools every call has: `end_call`,
-  `extend_call`, `send_dtmf` and `wait_for_other_party`, plus
+  `extend_call`, `send_dtmf`, `switch_language` and
+  `wait_for_other_party`, plus
   `reached_voicemail` and `opt_out_of_calls` on calls Hail places. These stay
   on whatever the list says. Hail's settings guide is added when a workspace
   member is on the line, and `search_knowledge` when the agent answers from
@@ -63,9 +64,9 @@ Every field on `POST /v1/calls` applies to that call only.
   (default `true`). `false` hangs up without a message. Omitted with
   `agent_id`, the agent's setting applies. See [Voicemail](agents.md#voicemail).
 - `follow_caller_language`: answer in the caller's language when they
-  switch to another one the call can hear and speak (default `true`;
-  omitted, the agent's setting). `false`
-  keeps the call in `voice_config.language`. See
+  switch to another one the call can hear and speak. Omitted, the agent's
+  setting decides, then the workspace setting (off unless turned on).
+  `false` keeps the call in `voice_config.language`. See
   [Calls in more than one language](languages.md#calls-in-more-than-one-language).
 - `metadata`: a JSON object that Hail stores with the call. The model does
   not see it, and `GET /v1/calls/{call_id}` does not return it. Keep your
@@ -97,6 +98,31 @@ These are set on the [agent](agents.md), not per call:
 
 A live call keeps the settings it started with. Changing the agent changes
 the next call, not the one in progress.
+
+## Workspace call settings
+
+```bash
+hail call settings set --follow-caller-language --max-minutes 15
+```
+
+The workspace call settings apply to every call whose agent, or the call
+itself, sets no value of its own. A workspace owner or admin changes them
+with `PATCH /v1/call-settings`, sending only the fields to change.
+`GET /v1/call-settings` reads them.
+
+- `follow_caller_language`: calls without an agent answer in the caller's
+  language when they switch. Off by default. See
+  [Calls in more than one language](languages.md#calls-in-more-than-one-language).
+- `recording_enabled` and `recording_retention_days` (7, 30 or 365).
+- `max_duration_seconds` (60 to 3600): the limit for agents without their
+  own. `null` returns to the default.
+- `ai_disclosure_line`: the workspace AI line. It must tell the person they
+  are talking to an AI, or the save is refused with `422`. `null` returns
+  to the built-in line.
+
+The same settings are in the console
+([Call settings](https://hail.so/console/calls/settings) ↗), in MCP, and
+in the SDK (`client.call_settings`).
 
 Your plan sets how many calls your workspace can have at the same time.
 When all of them are in use, `POST /v1/calls` returns `429` without a

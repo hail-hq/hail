@@ -15,16 +15,16 @@ from hailhq.voicebot import agent as agent_mod
 from hailhq.voicebot import answer_check, flow_walk, forward_ring
 from hailhq.voicebot import recording as call_recording
 from hailhq.voicebot.agent import (
-    agent_stops_egress,
-    finish_recorders,
-    finish_walk_recording,
+    finish_call_recording,
     handle_sip_disconnect,
+    record_answered_call,
     recording_role,
     start_call_recording,
-    stop_walk_capture,
+    stop_recording_capture,
 )
 from hailhq.voicebot.flow_walk import walk_until_agent
 from hailhq.voicebot.forward_ring import RingResult, forward_identity
+from hailhq.voicebot.recording import recording_told
 from hailhq.voicebot.spoken_lines import spoken_lines
 from livekit import rtc
 
@@ -97,8 +97,9 @@ class Walk:
         self.kw = kw
         return self.outcomes.pop(0)
 
-    async def say(self, line, language, seconds) -> None:
+    async def say(self, line, language, seconds) -> bool:
         self.said.append(line)
+        return True
 
     async def start_agent(self, call_id, agent_id):
         self.started.append(agent_id)
@@ -797,13 +798,24 @@ def _recording_snapshot(on: bool) -> dict:
     return meta
 
 
-async def test_recording_notice_before_recording_starts():
+@pytest.mark.parametrize(
+    ("said", "ending", "told"),
+    [(True, False, True), (False, False, False), (True, True, False)],
+)
+async def test_recording_starts_before_the_notice(said, ending, told):
+    """Recorded from the answer on. The caller counts as told only once the
+    notice played to its end on a call that still runs."""
     ctx = FakeJobContext()
     order: list[str] = []
     w = Walk([RingResult("no_answer")])
+    state: dict = {}
 
     async def say(line, language, seconds):
+        await asyncio.sleep(0)
         order.append(f"say:{language}:{line}")
+        if ending:
+            state["ending"] = True
+        return said
 
     async def record():
         order.append("record")
@@ -812,7 +824,6 @@ async def test_recording_notice_before_recording_starts():
         order.append("ring")
         return RingResult("no_answer")
 
-    state: dict = {}
     await walk_until_agent(
         ctx,
         _metadata(_recording_snapshot(True)),
@@ -825,10 +836,10 @@ async def test_recording_notice_before_recording_starts():
     )
     await state["recording_task"]
     notice = spoken_lines("de").recording_notice
-    # Told first; the recording starts in the background as the ring does.
-    assert order[0] == f"say:de:{notice}"
-    assert sorted(order[1:]) == ["record", "ring"]
-    assert state["recording_notice_said"] is True
+    # A notice that did not play is said once more before the phone rings.
+    says = [f"say:de:{notice}"] * (1 if said else 2)
+    assert order == ["record", *says] + ([] if ending else ["ring"])
+    assert recording_told(state).is_set() is told
 
 
 async def test_switch_off_no_agent_records_nothing():
@@ -856,8 +867,8 @@ async def test_switch_off_no_agent_records_nothing():
 
 async def test_flow_recording_records_agent_with_recording_off():
     """An agent-first flow call that the flow records: the agent says the
-    notice in the flow's language before its greeting, and the recording
-    waits for it (agent.say_recording_notice)."""
+    notice in the flow's language before its greeting
+    (agent.say_recording_notice)."""
     from hailhq.voicebot.agent import flow_language, flow_records, say_recording_notice
 
     md = _metadata(_recording_snapshot(True))
@@ -874,7 +885,7 @@ async def test_flow_recording_records_agent_with_recording_off():
             fut.set_result(None)
             return fut
 
-    await say_recording_notice(Session(), "de")
+    assert await say_recording_notice(Session(), "de") is True
     assert said == [(spoken_lines("de").recording_notice, False)]
 
 
@@ -888,8 +899,8 @@ class FakeRecorder:
     def stop_capture(self) -> None:
         self.events.append("stop_capture")
 
-    async def finish(self) -> None:
-        self.events.append("finish")
+    async def finish(self, *, told: bool) -> None:
+        self.events.append("finish" if told else "delete")
 
 
 def test_recording_role_names_ring_legs():
@@ -914,50 +925,105 @@ async def test_walk_records_in_process(monkeypatch):
     monkeypatch.setattr(call_recording, "RECORDED_BY", "hail")
     monkeypatch.setattr(agent_mod.CallRecorder, "start", start)
     monkeypatch.setattr(agent_mod, "start_recording", egress)
-    assert await start_call_recording(FakeJobContext(), CALL_ID) is recorder
+    told = asyncio.Event()
+    assert await start_call_recording(FakeJobContext(), CALL_ID, told) is recorder
     assert seen["role"] == "handover_contact"
 
 
-async def test_walk_recording_ends_with_the_call(monkeypatch):
-    """No agent took the call over: the walk's shutdown stops the capture
-    at once and saves the file after the call row."""
+async def _finish(task, *, answered: bool = True, told: bool = True) -> None:
+    await finish_call_recording(
+        FakeJobContext(), CALL_ID, task, answered=answered, told=told
+    )
+
+
+@pytest.mark.parametrize(("told", "end"), [(True, "finish"), (False, "delete")])
+async def test_the_recording_ends_with_the_call(monkeypatch, told, end):
+    """The shutdown stops the capture at once, and saves the file after the
+    call row, or deletes it when nobody was told."""
     monkeypatch.setattr(call_recording, "RECORDED_BY", "hail")
     recorder = FakeRecorder()
     task = asyncio.ensure_future(asyncio.sleep(0, result=recorder))
     await task
-    stop_walk_capture(task)
+    stop_recording_capture(task)
     assert recorder.events == ["stop_capture"]
-    await finish_walk_recording(FakeJobContext(), CALL_ID, task)
-    assert recorder.events == ["stop_capture", "stop_capture", "finish"]
+    await _finish(task, told=told)
+    assert recorder.events == ["stop_capture", "stop_capture", end]
 
 
-async def test_walk_recording_on_egress_stops_the_egress(monkeypatch):
-    stopped = []
+async def test_an_unanswered_call_records_nothing(monkeypatch):
+    started = []
+
+    async def start(*_a):
+        started.append(True)
+
+    monkeypatch.setattr(agent_mod, "start_call_recording", start)
+    task = asyncio.ensure_future(
+        record_answered_call(
+            FakeJobContext(), CALL_ID, asyncio.Event(), asyncio.Event()
+        )
+    )
+    await asyncio.sleep(0)
+    stop_recording_capture(task)
+    # At once: the shutdown does not wait for an answer that never comes.
+    await asyncio.wait_for(_finish(task, answered=False, told=False), 1)
+    assert task.cancelled() and started == []
+
+
+async def test_both_tries_of_the_notice_share_one_time_limit(monkeypatch):
+    """A voice that hangs does not hold the caller for a second full wait."""
+    limits: list[float] = []
+    clock = [0.0]
+    monkeypatch.setattr(flow_walk, "time", SimpleNamespace(monotonic=lambda: clock[0]))
+
+    async def say(line, language, seconds):
+        limits.append(seconds)
+        clock[0] += spent
+        return False
+
+    for spent, expected in ((flow_walk.CAP_LINE_SECONDS, [10.0]), (1.0, [10.0, 9.0])):
+        limits.clear()
+        clock[0] = 0.0
+        w = Walk([RingResult("no_answer")])
+        await walk_until_agent(
+            FakeJobContext(),
+            _metadata(_recording_snapshot(True)),
+            {},
+            captured={"status": None, "end_reason": None},
+            say=say,
+            ring=w.ring,
+            start_agent=w.start_agent,
+            record=lambda: asyncio.sleep(0),
+        )
+        assert limits[: len(expected)] == expected
+        assert len(limits) == len(expected)
+
+
+async def test_an_egress_starts_once_told_and_is_stopped(monkeypatch):
+    """LiveKit uploads by itself, also when this process is gone: it starts
+    only once the person was told."""
+    log = []
+
+    async def start(call_id, _room, _api):
+        log.append("start")
 
     async def stop(call_id, _api, _room):
-        stopped.append(call_id)
+        log.append("stop")
 
     monkeypatch.setattr(call_recording, "RECORDED_BY", "livekit")
+    monkeypatch.setattr(agent_mod, "start_recording", start)
     monkeypatch.setattr(agent_mod, "stop_recording", stop)
-    task = asyncio.ensure_future(asyncio.sleep(0, result=None))
-    await finish_walk_recording(FakeJobContext(), CALL_ID, task)
-    assert stopped == [CALL_ID]
-
-
-async def test_agent_shutdown_saves_the_walk_recording(monkeypatch):
-    """An agent took over after a ring: its shutdown stops and saves the
-    recording the walk started, even when the agent never started one."""
-    monkeypatch.setattr(call_recording, "RECORDED_BY", "hail")
-    walk_recorder, own = FakeRecorder(), FakeRecorder()
-    task = asyncio.ensure_future(asyncio.sleep(0, result=walk_recorder))
+    told = asyncio.Event()
+    untold = asyncio.ensure_future(
+        start_call_recording(FakeJobContext(), CALL_ID, told)
+    )
+    await asyncio.sleep(0)
+    await asyncio.wait_for(_finish(untold, told=False), 1)
+    assert log == []
+    told.set()
+    task = asyncio.ensure_future(start_call_recording(FakeJobContext(), CALL_ID, told))
     await task
-    await finish_recorders(FakeJobContext(), CALL_ID, [], task)
-    assert walk_recorder.events == ["stop_capture", "finish"]
-    # With a recording of its own too, both are saved.
-    walk_recorder.events.clear()
-    await finish_recorders(FakeJobContext(), CALL_ID, [own], task)
-    assert own.events == ["finish"]
-    assert walk_recorder.events == ["stop_capture", "finish"]
+    await _finish(task)
+    assert log == ["start", "stop"]
 
 
 async def test_capture_stops_when_a_slow_start_returns(monkeypatch):
@@ -965,28 +1031,11 @@ async def test_capture_stops_when_a_slow_start_returns(monkeypatch):
     capture stops the moment the start returns, not at the upload."""
     recorder = FakeRecorder()
     start = asyncio.get_running_loop().create_future()
-    stop_walk_capture(start)
+    stop_recording_capture(start)
     assert recorder.events == []
     start.set_result(recorder)
     await asyncio.sleep(0)
     assert recorder.events == ["stop_capture"]
-
-
-@pytest.mark.parametrize(
-    ("recorded_by", "walk_started", "agent_stops"),
-    [
-        ("livekit", False, True),
-        ("livekit", True, False),  # finish_walk_recording stops it, once
-        ("hail", False, False),
-        ("hail", True, False),
-    ],
-)
-def test_the_egress_is_stopped_once(
-    monkeypatch, recorded_by, walk_started, agent_stops
-):
-    monkeypatch.setattr(call_recording, "RECORDED_BY", recorded_by)
-    walk = object() if walk_started else None  # the walk's start task
-    assert agent_stops_egress(walk) is agent_stops
 
 
 async def test_agent_takeover_closes_api_after_ring_notices():

@@ -37,6 +37,8 @@ from hailhq.core.schemas import (
     CallCreate,
     CallListResponse,
     CallResponse,
+    CallSettingsResponse,
+    CallSettingsUpdate,
     ContactCreate,
     ContactEntry,
     ContactListResponse,
@@ -74,6 +76,7 @@ from hailhq.core.schemas import (
     PendingPurchase,
     PendingPurchaseCreate,
     PendingPurchaseList,
+    PendingPurchaseUpdate,
     PhoneNumberListResponse,
     PhoneNumberResponse,
     PhoneNumberRoutingUpdate,
@@ -591,7 +594,12 @@ class HailClient:
         """POST /knowledge/documents/{id}/tags/find — 202, Hail reads in the
         background."""
         doc_id = _path_id(document_id, name="document_id")
-        resp = await self._client.post(f"/knowledge/documents/{doc_id}/tags/find")
+        resp = await self._client.post(
+            f"/knowledge/documents/{doc_id}/tags/find",
+            # Hail reads the whole file before it answers: two child
+            # processes of up to 5 minutes each, and the waits before them.
+            timeout=780.0,
+        )
         return KnowledgeTagFindResponse.model_validate(_decode(resp)).model_dump(
             mode="json"
         )
@@ -649,6 +657,31 @@ class HailClient:
     async def list_pending_purchases(self) -> dict[str, Any]:
         resp = await self._client.get("/numbers/pending-purchases")
         return PendingPurchaseList.model_validate(_decode(resp)).model_dump(mode="json")
+
+    async def update_pending_purchase(
+        self,
+        purchase_id: str,
+        *,
+        connect_agent_id: str | None = None,
+        call_flow: dict[str, Any] | None = None,
+        clear_agent: bool = False,
+        clear_call_flow: bool = False,
+    ) -> dict[str, Any]:
+        """PATCH /numbers/pending-purchases/{id}: who answers the number once
+        it is bought. ``clear_*`` sends null."""
+        fields: dict[str, Any] = {}
+        if connect_agent_id is not None or clear_agent:
+            fields["connect_agent_id"] = connect_agent_id
+        if call_flow is not None or clear_call_flow:
+            fields["call_flow"] = call_flow
+        body = PendingPurchaseUpdate.model_validate(fields).model_dump(
+            mode="json", exclude_unset=True
+        )
+        purchase_id_ = _path_id(purchase_id, name="purchase_id")
+        resp = await self._client.patch(
+            f"/numbers/pending-purchases/{purchase_id_}", json=body
+        )
+        return PendingPurchase.model_validate(_decode(resp)).model_dump(mode="json")
 
     async def cancel_pending_purchase(self, purchase_id: str) -> None:
         purchase_id_ = _path_id(purchase_id, name="purchase_id")
@@ -1066,6 +1099,26 @@ class HailClient:
             params["limit"] = limit
         resp = await self._client.get("/email-domains", params=params)
         return EmailDomainListResponse.model_validate(_decode(resp)).model_dump(
+            mode="json"
+        )
+
+    # ------------------------------------------------------------------ #
+    # GET / PATCH /call-settings
+    # ------------------------------------------------------------------ #
+
+    async def get_call_settings(self) -> dict[str, Any]:
+        """GET /call-settings — the workspace's call settings."""
+        resp = await self._client.get("/call-settings")
+        return CallSettingsResponse.model_validate(_decode(resp)).model_dump(
+            mode="json"
+        )
+
+    async def update_call_settings(self, **fields: Any) -> dict[str, Any]:
+        """PATCH /call-settings — only the given fields; ``None`` is sent as
+        null (back to the default)."""
+        CallSettingsUpdate.model_validate(fields)
+        resp = await self._client.patch("/call-settings", json=fields)
+        return CallSettingsResponse.model_validate(_decode(resp)).model_dump(
             mode="json"
         )
 

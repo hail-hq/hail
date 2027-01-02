@@ -36,7 +36,13 @@ from hailhq.core.agent_tools.spec import BridgeRoute
 from hailhq.core.call_end_reasons import CallEndReason
 from hailhq.core.directory import DirectoryEntry
 from hailhq.core.disclosure import LINE_TELLS_RECORDING
-from hailhq.core.models import Call, CallEvent, PhoneNumber, UsageEvent
+from hailhq.core.models import (
+    Call,
+    CallBalanceHold,
+    CallEvent,
+    PhoneNumber,
+    UsageEvent,
+)
 from hailhq.core.phone_checks import PHONE_CHECK_RING_SECONDS, PHONE_CHECK_SETUP_SECONDS
 from hailhq.core.pool import CALL_META_FROM_POOL
 from hailhq.core.prompts import (
@@ -50,7 +56,7 @@ from hailhq.core.prompts import (
     other_party_section,
     welcome_call_instructions,
 )
-from hailhq.core.welcome_calls import WELCOME_CALL_META, hail_pays
+from hailhq.core.welcome_calls import SAMPLE_STEP_META, WELCOME_CALL_META, hail_pays
 from hailhq.core.welcome_calls import dispatch_metadata as welcome_dispatch_metadata
 from hailhq.voicebot import agent as agent_mod
 from hailhq.voicebot import ring_room
@@ -83,6 +89,7 @@ from hailhq.voicebot.agent import (
     opening_instructions,
     opening_parts,
     opening_words,
+    other_party_text,
     parse_metadata,
     soft_cap_announce_and_hangup,
     speak_greeting,
@@ -91,6 +98,7 @@ from hailhq.voicebot.agent import (
 )
 from hailhq.voicebot.amd import IVR_TOOL_LINES, ivr_navigation_instructions
 from hailhq.voicebot.forward_ring import forward_identity
+from hailhq.voicebot.recording import recording_told
 from hailhq.voicebot.spoken_lines import SPOKEN_LINES, spoken_lines
 from hailhq.voicebot.tools import _record_outcome as tools_record_outcome
 from livekit import rtc
@@ -146,23 +154,19 @@ def test_metadata_parser_rejects_empty_string() -> None:
 
 
 def test_build_instructions_uses_the_selected_spoken_language() -> None:
-    assert "Speak in French for this call." in build_instructions(
-        "Welcome the user", language="fr"
-    )
+    assert "Speak in French." in build_instructions("Welcome the user", language="fr")
     # No (or an unknown) language: the call runs in English.
     for language in (None, "invalid"):
         out = build_instructions("Welcome the user", language=language)
         assert call_language_section("English") in out
 
 
-def test_build_instructions_never_offers_another_language() -> None:
-    """The call speaks one language: asked for another, the agent says it
-    can't switch and stays in it, on every call (members and customers)."""
-    for tools in (["end_call"], ["end_call", "hail_settings_help"]):
+def test_build_instructions_names_the_switch_only_with_its_tool() -> None:
+    for tools in (["end_call"], ["end_call", "switch_language"]):
         out = build_instructions("Welcome the user", language="de", tool_names=tools)
-        section = call_language_section("German")
-        assert section in out
-        assert "can't switch languages on this call" in section
+        can = "switch_language" in tools
+        assert call_language_section("German", can_switch=can) in out
+        assert ("switch_language" in out) is can
         assert out.endswith(PRIVACY_REMINDER)
     assert "Hail" not in call_language_section("German")
 
@@ -176,7 +180,7 @@ def test_build_instructions_names_the_languages_the_call_follows() -> None:
 def test_build_instructions_keeps_privacy_reminder_last_with_language() -> None:
     out = build_instructions("Welcome the user", language="fr", other_party="Bob")
     assert out.endswith(PRIVACY_REMINDER)
-    assert out.index("Bob") < out.index("Speak in French for this call.")
+    assert out.index("Bob") < out.index("Speak in French.")
 
 
 def test_build_instructions_prepends_preamble_to_caller_prompt() -> None:
@@ -349,6 +353,9 @@ class _FakeEntrypointCtx:
     async def connect(self) -> None:
         return None
 
+    def add_shutdown_callback(self, _callback: Any) -> None:
+        pass
+
     def shutdown(self, reason: str = "") -> None:
         self.shutdown_calls.append(reason)
 
@@ -412,7 +419,7 @@ async def test_provider_key_exit_after_a_walk_stops_its_recording_first(
         def stop_capture(self) -> None:
             events.append("stop_capture")
 
-        async def finish(self) -> None:
+        async def finish(self, *, told: bool) -> None:
             events.append("finish")
 
     async def walked(_ctx, metadata, bridge_state, *_a, **_k):
@@ -578,6 +585,44 @@ async def test_on_call_end_marks_call_completed(async_session: AsyncSession) -> 
     assert refreshed.ended_at >= before
     # v1 stub: recording_s3_key stays None.
     assert refreshed.recording_s3_key is None
+
+
+@pytest.mark.parametrize(
+    "hung_up,seconds",
+    [(-20, 40), (-61, 0), (3600, 60)],
+    ids=["hang-up", "before the answer", "never after now"],
+)
+async def test_on_call_end_takes_the_time_of_the_hang_up(
+    async_session: AsyncSession, hung_up: int, seconds: int
+) -> None:
+    """The row and the bill end at the hang-up, never before the answer and
+    never after the shutdown."""
+    now = datetime.now(timezone.utc)
+    answered = now - timedelta(seconds=60)
+    call_id = await _make_call_row(async_session)
+    await async_session.execute(
+        update(Call).where(Call.id == call_id).values(answered_at=answered)
+    )
+    async_session.add(
+        CallBalanceHold(
+            call_id=call_id, cents=500, hold_until=now + timedelta(minutes=10)
+        )
+    )
+    await async_session.commit()
+    await on_call_end(
+        call_id,
+        room_name=f"hail-{call_id}",
+        ended_at=now + timedelta(seconds=hung_up),
+    )
+    ended = await async_session.scalar(select(Call.ended_at).where(Call.id == call_id))
+    assert abs((ended - answered).total_seconds() - seconds) < 5
+    units = await async_session.scalar(
+        select(UsageEvent.units).where(UsageEvent.ref == str(call_id))
+    )
+    assert abs((units or 0) - seconds * 1000) < 5000
+    # With no usage row to price, the hold goes back at once.
+    held = (await async_session.scalars(select(CallBalanceHold.call_id))).all()
+    assert held == ([call_id] if seconds else [])
 
 
 async def test_on_call_end_inserts_usage_event(async_session: AsyncSession) -> None:
@@ -1387,26 +1432,36 @@ async def test_a_first_message_with_markup_is_said_apart_from_the_ai_line(
         (disclosure, not recorded),
         ("Hi ~~there.~~ How can I help?", True),
     ]
-    assert told == [2]
+    # The first message is queued only once the notice has played.
+    assert told == [1]
 
 
-async def test_an_opening_cut_off_before_the_notice_starts_no_recording() -> None:
-    """The part with the notice was cut off (the session closed): nobody was
-    told, so ``on_told`` never runs and the call is not recorded."""
+@pytest.mark.parametrize("cut_off, tells", [(2, False), (1, True)])
+async def test_a_notice_that_did_not_play_is_said_once_more(cut_off, tells) -> None:
+    """The part with the notice was cut off: it is said once more, alone.
+    Cut off again, nobody was told: ``on_told`` never runs and the call keeps
+    no recording."""
 
     class Session(FakeAnnouncingSession):
         def say(self, text, *, allow_interruptions):
             handle = super().say(text, allow_interruptions=allow_interruptions)
-            handle.interrupted = True
+            handle.interrupted = said.count(True) < cut_off
+            if spoken_lines(None).recording_notice in text:
+                said.append(True)
             return handle
 
+    said: list[bool] = []
     told: list[bool] = []
+    session = Session()
     await speak_greeting(
-        Session(),
+        session,
         {"recording_notice": True, "first_message": "Hi!"},
         on_told=lambda: told.append(True),
     )
-    assert told == []
+    assert len(said) == 2
+    # The repeat comes before the first message, never over the answer to it.
+    assert [text for text, _ in session.say_calls][-1] == "Hi!"
+    assert told == ([True] if tells else [])
 
 
 async def test_a_custom_line_that_says_recorded_is_not_followed_by_the_notice() -> None:
@@ -1470,7 +1525,8 @@ async def test_the_opening_tells_recording_once(monkeypatch) -> None:
     recorded.assert_awaited_once_with(call_id)
     flow = {"flow": {"recording_enabled": True}}
     assert await agent_module.opening_tells_recording(flow, {}, call_id) is False
-    said = {"recording_notice_said": True}
+    said: dict[str, Any] = {}
+    recording_told(said).set()
     assert await agent_module.opening_tells_recording({}, said, call_id) is False
     recorded.return_value = False
     assert await agent_module.opening_tells_recording({}, {}, call_id) is False
@@ -2115,7 +2171,7 @@ async def test_generated_opening_reacts_to_pickup_transcript() -> None:
 
 
 def test_speech_text_strips_tool_syntax() -> None:
-    """Regression for call d8f4743f: fast-tier models leaked tool-call
+    """Regression: fast-tier models leaked tool-call
     syntax as spoken turns during IVR navigation."""
     assert speech_text("```json\n{}\n") == ""
     assert speech_text('{"digits":"2"}') == ""
@@ -2862,6 +2918,7 @@ async def test_build_tools_safely_passes_through_on_success(
         search_knowledge: object = None,
         can_speak: object = None,
         voicemail: object = None,
+        switch_language: object = None,
     ) -> tuple:
         return sentinel_tools, sentinel_api
 
@@ -4274,6 +4331,15 @@ def _hail_prompts(tool_names):
     the call prompts, the menu prompt, and the descriptions of the call's
     tools (as the voicebot fits them)."""
     contact = other_party_section("Sam Lee", can_email=True, tool_names=tool_names)
+    talk = {
+        "transport": "browser",
+        "browser_trial": True,
+        "setup_steps": ["text", "email"],
+    }
+    member = DirectoryEntry("Sam Lee", True, False, "member")
+    every = tool_names
+    if every is None:
+        every = [s.name for s in call_tools()]
     calls = [
         build_instructions(
             "Book a table.",
@@ -4286,6 +4352,7 @@ def _hail_prompts(tool_names):
         # Without reached_voicemail, the setting picks the mailbox sentence.
         for leave in (True, False)
     ]
+    calls.append(other_party_text(talk, member, every))
     descriptions = [
         fit_to_tools(s.description, tool_names)
         for s in (*call_tools(), transfer_call.CANCEL_SPEC)
@@ -4746,6 +4813,9 @@ def walk_job(monkeypatch):
         captured["status"] = "no_answer"
         captured["end_reason"] = "user_unavailable"
         if walk_result["recording"]:
+            _kw["answered"].set()
+            if walk_result.get("told"):
+                recording_told(state).set()
             done = asyncio.get_running_loop().create_future()
             # The in-process recorder, or None (LiveKit Egress).
             done.set_result(walk_result.get("recorder"))
@@ -4774,6 +4844,7 @@ def walk_job(monkeypatch):
             captured,
             LegTracker(True, lambda _i: False),
             answer_event=asyncio.Event(),
+            sip_answered=asyncio.Event(),
             answer_tasks=set(),
             telemetry_span=None,
             settlement_registered=[False],
@@ -4793,6 +4864,7 @@ async def test_walk_shutdown_ends_and_bills_the_call(walk_job) -> None:
             "status_override": "no_answer",
             "end_reason_override": "user_unavailable",
             "failure_code": None,
+            "ended_at": None,
         }
     ]
     assert len(walk_job.seen["legs"]) == 1
@@ -4803,7 +4875,7 @@ async def test_walk_shutdown_ends_and_bills_the_call(walk_job) -> None:
 
 async def test_walk_shutdown_stops_the_egress_it_started(walk_job, monkeypatch) -> None:
     monkeypatch.setattr(agent_mod.call_recording, "RECORDED_BY", "livekit")
-    walk_job.result["recording"] = True
+    walk_job.result.update(recording=True, told=True)
     await walk_job.run()
     await walk_job.callbacks[0]()
     assert walk_job.seen["stopped"] == [CALL_ID]
@@ -4823,7 +4895,7 @@ async def test_walk_shutdown_saves_the_recording_it_started(
         def stop_capture(self) -> None:
             events.append(f"stop_capture:{len(walk_job.seen['ended'])}")
 
-        async def finish(self) -> None:
+        async def finish(self, *, told: bool) -> None:
             events.append(f"finish:{len(walk_job.seen['ended'])}")
 
     walk_job.result["recording"] = True
@@ -4847,7 +4919,7 @@ async def test_walk_shutdown_stops_the_capture_before_its_cleanup(
         def stop_capture(self) -> None:
             events.append("stop_capture")
 
-        async def finish(self) -> None:
+        async def finish(self, *, told: bool) -> None:
             events.append("finish")
 
     walk_job.result["recording"] = True
@@ -4932,6 +5004,9 @@ def test_a_trial_call_gets_no_extend_call() -> None:
         return [t.info.name for t in ts]
 
     assert names(without_trial_extend(tools, {"call_trial": True})) == ["end_call"]
+    assert names(without_trial_extend(tools, {SAMPLE_STEP_META: "agent"})) == [
+        "end_call"
+    ]
     assert names(without_trial_extend(tools, {})) == ["end_call", "extend_call"]
 
 
@@ -4939,7 +5014,6 @@ async def test_a_sample_call_never_looks_up_who_is_on_the_line(monkeypatch):
     """The sample of a new user's setup: the person on the line is the
     workspace's own member, playing a caller (or hearing a sample caller).
     The agent must treat them as a stranger: no name, no setup help."""
-    from hailhq.core.welcome_calls import SAMPLE_STEP_META
 
     async def known(_call_id):
         return (
@@ -4957,7 +5031,6 @@ async def test_a_sample_call_never_looks_up_who_is_on_the_line(monkeypatch):
 
 def test_a_sample_agent_step_gets_the_inbound_instructions():
     from hailhq.core.prompts import VOICE_PREAMBLE_INBOUND
-    from hailhq.core.welcome_calls import SAMPLE_STEP_META
 
     meta = {"direction": "outbound", SAMPLE_STEP_META: "agent"}
     text = agent_mod.build_instructions(

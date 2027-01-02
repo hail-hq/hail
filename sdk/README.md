@@ -49,6 +49,7 @@ asyncio.run(main())
 - `client.calls.create(*, to, system_prompt=None, llm=None, from_=None, first_message=None, metadata=None, idempotency_key=None)` — originate an outbound call. Pass either `system_prompt` (mode A) or a full `llm` block (mode B). `idempotency_key` defaults to a fresh UUIDv4.
 - `client.calls.get(call_id)` — fetch a single call.
 - `client.calls.list(*, cursor=None, limit=50, status=None, to=None)` — cursor-paginated org list.
+- `client.call_settings.get()` / `client.call_settings.update(**fields)`: the workspace call settings (`follow_caller_language`, `recording_enabled`, `recording_retention_days`, `max_duration_seconds`, `ai_disclosure_line`). `update` sends only the fields you pass; `None` returns `max_duration_seconds` or `ai_disclosure_line` to the default.
 
 ### Emails
 
@@ -58,7 +59,8 @@ asyncio.run(main())
 
 ### Numbers bought on approval
 
-- `client.numbers.create_pending_purchase(*, quote_id, subject_type, expected_total_cents=None, connect_agent_id=None)`: for an offer that needs documents first. Hail buys the number once a verification of `subject_type` (`"person"` or `"business"`) is approved, or the closest one of the same type at the quoted price or less. With no documents sent for this number, an approval you already have buys it after 24 hours. `connect_agent_id` is the agent that answers its calls and texts from then on.
+- `client.numbers.create_pending_purchase(*, quote_id, subject_type, expected_total_cents=None, connect_agent_id=None, call_flow=None)`: for an offer that needs documents first. Hail buys the number once a verification of `subject_type` (`"person"` or `"business"`) is approved, or the closest one of the same type at the quoted price or less. With no documents sent for this number, an approval you already have buys it after 24 hours. `connect_agent_id` is the agent that answers its calls and texts from then on. `call_flow` is what happens when someone calls it, such as ringing a phone first (a dict with the fields of `set_call_flow`): the agent then answers the texts only.
+- `client.numbers.update_pending_purchase(purchase_id, *, connect_agent_id=..., call_flow=...)`: change either while the purchase waits. `None` removes one, and an argument you leave out keeps what is saved.
 - `client.numbers.list_pending_purchases()`: each purchase's `state` (`waiting`, `bought` or `stopped`), waiting ones first.
 - `client.numbers.cancel_pending_purchase(purchase_id)`: stop one, so Hail does not buy the number.
 

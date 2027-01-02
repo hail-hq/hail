@@ -302,6 +302,9 @@ _GATES: weakref.WeakKeyDictionary[Any, Callable[[], bool]] = weakref.WeakKeyDict
 # Reply handles an uninterruptible tool (a transfer) holds for good: a send
 # ending beside it never lets the caller interrupt it again.
 _KEEP_HELD: weakref.WeakSet[Any] = weakref.WeakSet()
+# Reply handles held only while such a tool runs (``held_only_while_running``):
+# how many still run, and whether the caller could interrupt before.
+_RUN_HELD: weakref.WeakKeyDictionary[Any, list] = weakref.WeakKeyDictionary()
 # Per session: the "still on it" answers to a caller who spoke during a held
 # tool, dropped when the last held tool ends before they play.
 _ANSWERS: weakref.WeakKeyDictionary[Any, list] = weakref.WeakKeyDictionary()
@@ -438,7 +441,8 @@ def _release_interruptions(session: Any, reply: Any, holds: bool) -> None:
             # interrupted again, as ``still_working`` no longer guards the
             # caller's turn.
             held.holds = False
-            if reply not in _KEEP_HELD:
+            # A tool still held for its own run lets go when it ends.
+            if reply not in _KEEP_HELD and reply not in _RUN_HELD:
                 # A handle interrupted meanwhile takes no change.
                 with contextlib.suppress(RuntimeError):
                     reply.allow_interruptions = held.restore
@@ -450,6 +454,43 @@ def _release_interruptions(session: Any, reply: Any, holds: bool) -> None:
         # Never heard: a tool of this step that passes its quiet later
         # gets the line.
         _SAID_STILL_WORKING.pop(reply, None)
+
+
+def _hold_for_run(context: RunContext, reply: Any) -> None:
+    """Hold interruptions until ``_end_run_hold``."""
+    sends = _HELD.get(reply)
+    before = (
+        sends.restore
+        if sends is not None and sends.holds
+        else reply.allow_interruptions
+    )
+    # Raises when the reply was interrupted meanwhile: nothing is held.
+    context.disallow_interruptions()
+    _RUN_HELD.setdefault(reply, [0, before])[0] += 1
+
+
+def _end_run_hold(reply: Any) -> None:
+    """The last tool held for its run ended: LiveKit skips a turn that ends
+    while a reply that cannot be interrupted is being written, so the reply
+    after the tool must not stay held."""
+    run = _RUN_HELD[reply]
+    run[0] -= 1
+    if run[0] > 0:
+        return
+    del _RUN_HELD[reply]
+    if reply in _KEEP_HELD:
+        return
+    sends = _HELD.get(reply)
+    if sends is not None:
+        # Its record can be from during this hold, also for a lookup that a
+        # send joins later.
+        sends.restore = run[1]
+        if sends.holds:
+            # A send beside it still runs: it lets go when it ends.
+            return
+    # A handle interrupted meanwhile takes no change.
+    with contextlib.suppress(RuntimeError):
+        reply.allow_interruptions = run[1]
 
 
 def _drop_unplayed(session: Any, speech: Any) -> bool:
@@ -588,6 +629,8 @@ def _make_handler(spec: ToolSpec, tctx: ToolContext):
         # Every record carries the run's times; a run that reached the tool
         # restarts the clock there (see below).
         started_at = time.time()
+        reply = getattr(context, "speech_handle", None)
+        run_held = False
 
         def ignored() -> None:
             # No reply turn: the voicemail owns the rest of the call.
@@ -605,11 +648,18 @@ def _make_handler(spec: ToolSpec, tctx: ToolContext):
             if _voicemail_took_over(spec, tctx, context):
                 ignored()
                 return None
-            if spec.uninterruptible:
+            if (
+                spec.uninterruptible
+                and spec.held_only_while_running
+                and reply is not None
+            ):
+                _hold_for_run(context, reply)
+                run_held = True
+            elif spec.uninterruptible:
                 # "Okay, thanks" over "I'm connecting you" must not cancel
                 # the transfer before it dials.
                 context.disallow_interruptions()
-                if (reply := getattr(context, "speech_handle", None)) is not None:
+                if reply is not None:
                     _KEEP_HELD.add(reply)
             # session_control tools (end_call) must not cut off the agent's
             # own goodbye: wait for the pre-tool speech to finish playing.
@@ -674,7 +724,7 @@ def _make_handler(spec: ToolSpec, tctx: ToolContext):
             async def run() -> tuple[Any, bool]:
                 result = await spec.execute(tctx, raw_arguments)
                 ok = not isinstance(result, Refusal)
-                if spec.name in ("read_email", "read_browser_inbox"):
+                if spec.name == "read_email":
                     # A file that could not be read at all is a failed read
                     # too.
                     result = await inspect_tool_file(result, context.session.llm)
@@ -711,6 +761,9 @@ def _make_handler(spec: ToolSpec, tctx: ToolContext):
                 context, {"started_at": started_at, "ended_at": time.time()}
             )
             return SPOKEN_TOOL_FAILURE
+        finally:
+            if run_held:
+                _end_run_hold(reply)
 
     return handler
 
@@ -784,6 +837,7 @@ def every_call_tools(
     search_knowledge=None,
     can_speak=None,
     voicemail=None,
+    switch_language=None,
 ) -> list:
     """The tools every call keeps (``ToolSpec.on_every_call``), for a call
     whose other tools could not be built. Those that need no API or
@@ -804,6 +858,7 @@ def every_call_tools(
         search_knowledge=search_knowledge,
         can_speak=can_speak,
         voicemail=voicemail,
+        switch_language=switch_language,
     )
     return _wrap_fitted([s for s in call_tools() if s.on_every_call], tctx)
 
@@ -838,6 +893,7 @@ async def build_agent_tools(
     search_knowledge=None,
     can_speak=None,
     voicemail=None,
+    switch_language=None,
 ) -> tuple[list, AgentApiClient | None]:
     """Build this call's LiveKit tools. Returns (tools, api_client).
     ``search_knowledge`` is the call's knowledge search
@@ -860,6 +916,7 @@ async def build_agent_tools(
             search_knowledge=search_knowledge,
             can_speak=can_speak,
             voicemail=voicemail,
+            switch_language=switch_language,
         )
         return tools, None
 
@@ -955,6 +1012,7 @@ async def build_agent_tools(
         search_knowledge=search_knowledge,
         can_speak=can_speak,
         voicemail=voicemail,
+        switch_language=switch_language,
     )
     wants_api = bool(checked) or any(
         "api" in s.needs and _ready(s, tctx, ignore={"api"}) for s in specs

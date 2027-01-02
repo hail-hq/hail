@@ -5,7 +5,7 @@ agent has ``knowledge`` on and that its workspace has the knowledge base
 turned on (never trusting the dispatch metadata). If so, it makes sure the
 stored call carries ``hailhq.core.billing.CALL_META_DOCUMENTS``, which prices
 the call for documents: a switch turned on after the call started still gives
-the call documents (owner, 2026-12-25), and the call is priced for them. Then it loads the
+the call documents, and the call is priced for them. Then it loads the
 workspace's pieces and the vectors of the configured embedding model, in
 the background while the greeting plays. A workspace with more than
 ``access.MEMORY_MAX_PIECES`` pieces is searched in SQL instead of memory.
@@ -388,8 +388,8 @@ class CallKnowledge:
     async def _mark_priced(self) -> None:
         """Mark the stored call as answering from documents
         (CALL_META_DOCUMENTS), so it is priced for them. Usually set at call
-        start; set here when the knowledge base was turned on since (owner,
-        2026-12-25: the agent uses them). One atomic merge keeps the other
+        start; set here when the knowledge base was turned on since (the
+        agent uses them). One atomic merge keeps the other
         metadata keys. Its own short transaction: a failed mark is logged and
         never takes the documents away from the call."""
         if self.call_id is None:

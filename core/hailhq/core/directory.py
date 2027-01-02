@@ -218,6 +218,28 @@ async def find_by_phone(
     )
 
 
+async def member_name(
+    session: AsyncSession, organization_id: uuid.UUID, email: str
+) -> str | None:
+    """The name of the member with this email, confirmed or not: it says who
+    is signed in, and nothing is sent to it."""
+    stmt = (
+        select(User.name)
+        .join(OrganizationMember, OrganizationMember.user_id == User.id)
+        .where(
+            OrganizationMember.organization_id == organization_id,
+            func.lower(User.email) == email.strip().lower(),
+        )
+        .limit(1)
+    )
+    try:
+        async with session.begin_nested():
+            return ((await session.scalar(stmt)) or "").strip() or None
+    except ProgrammingError as exc:
+        _reraise_unless_no_member_tables(exc)
+        return None
+
+
 async def has_member_phone(
     session: AsyncSession, organization_id: uuid.UUID, phone_e164: str
 ) -> bool:

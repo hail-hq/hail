@@ -43,6 +43,8 @@ import regex
 __all__ = [
     "MAX_PIECE_TOKENS",
     "OVERLAP_TOKENS",
+    "PIECE_ROW_BYTES",
+    "PIECE_VECTOR_BYTES",
     "ROWS_PER_PIECE",
     "TARGET_PIECE_TOKENS",
     "Block",
@@ -51,6 +53,7 @@ __all__ = [
     "chunk_tables",
     "compact_id",
     "estimate_tokens",
+    "piece_bytes",
     "query_terms",
     "terms",
 ]
@@ -175,7 +178,11 @@ def terms(text: str) -> list[str]:
             else:
                 out.extend(run[i : i + 2] for i in range(len(run) - 1))
         else:
-            out.append(_fold(match.group("word"))[:_MAX_WORD_CHARS])
+            # A mark on its own (a PDF can write an accent apart from its
+            # letter) folds to nothing, and Postgres refuses an empty lexeme.
+            word = _fold(match.group("word"))[:_MAX_WORD_CHARS]
+            if word:
+                out.append(word)
     out.extend(_id_terms(text))
     return out
 
@@ -622,7 +629,7 @@ def chunk_tables(
     for table in tables:
         rows = table.get("rows") or []
         header = list(table.get("header") or [])
-        width = max([len(header), *(len(r["c"]) for r in rows)])
+        width = max(len(header), max((len(r["c"]) for r in rows), default=0))
         names = [
             (header[i] if i < len(header) and header[i] else f"Column {i + 1}")
             for i in range(width)
@@ -672,3 +679,17 @@ def chunk_tables(
             if max_pieces is not None and len(chunks) > max_pieces:
                 return chunks
     return chunks
+
+
+# What one piece's vector counts toward ``access.GLOBAL_MAX_BYTES``: about
+# 3 KB of halfvec(1536) and about as much for its entry in the HNSW index.
+PIECE_VECTOR_BYTES = 6 * 1024
+# A piece row's header, ids, locators and its btree and GIN index entries.
+PIECE_ROW_BYTES = 256
+
+
+def piece_bytes(text_: str, terms: list[str]) -> int:
+    """What one piece counts toward ``access.GLOBAL_MAX_BYTES``: its text
+    and search words, its vector (written or not) and its row overhead."""
+    words = sum(len(t.encode()) + 4 for t in terms)
+    return len(text_.encode()) + words + PIECE_VECTOR_BYTES + PIECE_ROW_BYTES

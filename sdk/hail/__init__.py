@@ -31,6 +31,7 @@ from hail.models import (
     CallEventResponse,
     CallListResponse,
     CallResponse,
+    CallSettings,
     CallStatus,
     CallTranscriptTurn,
     DkimRecord,
@@ -77,6 +78,7 @@ from hail.models import (
     NumberType,
     ObservedDnsRecord,
     OfferVerification,
+    PendingCallFlow,
     PendingPurchase,
     PendingPurchaseList,
     PhoneCheckConfirm,
@@ -98,7 +100,7 @@ from hail.models import (
     WhoamiResponse,
 )
 
-__version__ = "0.47.0"
+__version__ = "0.51.2"
 
 __all__ = [
     # helpers
@@ -113,6 +115,7 @@ __all__ = [
     "CallEventResponse",
     "CallListResponse",
     "CallResponse",
+    "CallSettings",
     "CallStatus",
     "CallTranscriptTurn",
     "Client",
@@ -173,6 +176,7 @@ __all__ = [
     "NumberType",
     "ObservedDnsRecord",
     "OfferVerification",
+    "PendingCallFlow",
     "PendingPurchase",
     "PendingPurchaseList",
     "PhoneCheckConfirm",

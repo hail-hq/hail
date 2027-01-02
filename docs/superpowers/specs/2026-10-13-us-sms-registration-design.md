@@ -11,19 +11,18 @@ the carrier approves. Until then, texts from a US long code to a US number
 get a clear error.
 
 This replaces the shared Hail-owned campaign model from
-`2026-07-06-sms-support-design.md` Decision 2. That campaign was never
-approved (Twilio rejected it on 2026-07-09, error 30919). `abuse_monitor.py`
+`2026-07-06-sms-support-design.md` Decision 2. `abuse_monitor.py`
 keeps working but its docstring is updated: the guardrail now protects
 Hail's carrier account standing, not a shared campaign.
 
 Out of scope for this release: toll-free verification, DIDWW (voice only,
 no SMS through Hail), Canada.
 
-## Decisions (owner, 2026-10-13)
+## Decisions
 
 1. Scope: 10DLC on long codes, business and person (sole proprietor),
    Twilio and Telnyx.
-2. Fees: customer pays carrier cost from prepaid credit. No markup.
+2. Fees: paid from prepaid credit at the carrier's price.
 3. Gate: US-to-US sends from an unregistered long code return 422.
 4. Surfaces: console, API, MCP, CLI.
 5. Build: extend the carrier verification framework, no new subsystem.
@@ -46,14 +45,14 @@ carrier holds them.
 
 States reuse the existing set. Meaning for `purpose='sms'`:
 
-| State             | Meaning                                                               |
-| ----------------- | --------------------------------------------------------------------- |
-| `awaiting_review` | Profile and brand created at the carrier, not yet submitted.          |
-| `submitting`      | Hail is submitting the brand.                                         |
-| `submitted`       | Brand in vetting, or brand approved and campaign in carrier review.   |
-| `approved`        | Campaign approved. Numbers attached. US texting works.                |
+| State             | Meaning                                                                   |
+| ----------------- | ------------------------------------------------------------------------- |
+| `awaiting_review` | Profile and brand created at the carrier, not yet submitted.              |
+| `submitting`      | Hail is submitting the brand.                                             |
+| `submitted`       | Brand in vetting, or brand approved and campaign in carrier review.       |
+| `approved`        | Campaign approved. Numbers attached. US texting works.                    |
 | `rejected`        | Brand or campaign refused. `rejection_reason` carries the carrier's text. |
-| `cancelled`       | Customer withdrew or dismissed.                                       |
+| `cancelled`       | Customer withdrew or dismissed.                                           |
 
 ## Carrier plug-ins
 
@@ -127,13 +126,13 @@ at purchase time.
 Carrier fees, read from `costs/sms-registration.json` (new file, same
 shape and refresh job as `costs/sms.json`):
 
-| Item                         | Twilio (2026-08) | Telnyx           |
-| ---------------------------- | ---------------- | ---------------- |
-| Brand, person                | $4.50 once       | from catalog     |
-| Brand, business, with vetting | $46 once        | from catalog     |
-| Campaign vetting             | $15 once         | from catalog     |
-| Campaign, person             | $2 per month     | from catalog     |
-| Campaign, business (mixed)   | $10 per month    | from catalog     |
+| Item                          | Twilio (2026-08) | Telnyx       |
+| ----------------------------- | ---------------- | ------------ |
+| Brand, person                 | $4.50 once       | from catalog |
+| Brand, business, with vetting | $46 once         | from catalog |
+| Campaign vetting              | $15 once         | from catalog |
+| Campaign, person              | $2 per month     | from catalog |
+| Campaign, business (mixed)    | $10 per month    | from catalog |
 
 Hail debits `account_credits` (`kind='debit'`, `channel='sms'`) at
 `create_draft` for brand plus campaign vetting, in the same transaction
@@ -236,9 +235,7 @@ so a crash mid-way is retried on the next pass. Each step checks
 ## Operator prerequisites (before the first customer files)
 
 - Twilio: Hail's primary customer profile must carry business identity
-  "ISV Reseller or Partner" and be approved. Today it is a plain approved
-  business profile; the identity is changed in the Twilio console, Trust
-  Hub. The failed campaign `QE2c6890da8086d771620e9b13fadeba0b` is deleted.
+  "ISV Reseller or Partner" and be approved. The identity is set in the Twilio console, Trust Hub.
 - Telnyx: nothing; brands are created under Hail's account directly.
 
 ## Rollout

@@ -13,7 +13,6 @@ from fastapi.encoders import jsonable_encoder
 from fastapi.exception_handlers import request_validation_exception_handler
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse, Response
-from hailhq.api import access_log
 from hailhq.api.connected_numbers import remove_stale_unverified_numbers
 from hailhq.api.deprecation import DeprecationHeaderMiddleware
 from hailhq.api.number_orders import (
@@ -29,6 +28,7 @@ from hailhq.api.public_verification import register_verification_files
 from hailhq.api.ratelimit import GeneralRateLimitMiddleware
 from hailhq.api.routes import agents as agents_routes
 from hailhq.api.routes import call_flows as call_flows_routes
+from hailhq.api.routes import call_settings as call_settings_routes
 from hailhq.api.routes import calls as calls_routes
 from hailhq.api.routes import contacts as contacts_routes
 from hailhq.api.routes import email_attachments as email_attachments_routes
@@ -40,6 +40,7 @@ from hailhq.api.routes import forward_targets as forward_targets_routes
 from hailhq.api.routes import integrations as integrations_routes
 from hailhq.api.routes import knowledge as knowledge_routes
 from hailhq.api.routes import knowledge_uploads as knowledge_uploads_routes
+from hailhq.api.routes import number_holds as number_holds_routes
 from hailhq.api.routes import numbers as numbers_routes
 from hailhq.api.routes import oauth_callback as oauth_callback_routes
 from hailhq.api.routes import pending_purchases as pending_purchases_routes
@@ -74,7 +75,7 @@ from hailhq.api.sms_registration import drain_audits as drain_sms_audits
 from hailhq.api.usage import write_usage_event
 from hailhq.api.verification_worker import VerificationWorker
 from hailhq.api.welcome_calls import welcome_call_loop
-from hailhq.core import internal_webhook
+from hailhq.core import access_log, internal_webhook
 from hailhq.core.abuse_monitor import AbuseMonitorWorker
 from hailhq.core.billing import has_email_funds
 from hailhq.core.call_legs import fetch_leg_costs
@@ -85,6 +86,7 @@ from hailhq.core.db_size_alert import ses_sender
 from hailhq.core.domain_verification_worker import DomainVerificationWorker
 from hailhq.core.email_attachment_gc import EmailAttachmentGcWorker
 from hailhq.core.http_post import httpx_post
+from hailhq.core.integrations import catalog, nango
 from hailhq.core.knowledge.ingest import KnowledgeIngestWorker
 from hailhq.core.outbound_worker import OutboundForwardWorker
 from hailhq.core.pool import sweep_pool_reservations
@@ -274,6 +276,13 @@ async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
     sms_setup_task = _background_task(_sms_setup_loop(), name="sms-setup")
     leg_cost_task = _background_task(_leg_cost_loop(), name="leg-costs")
     welcome_call_task = _background_task(welcome_call_loop(), name="welcome-calls")
+    # So a search for a tool does not wait for the sign-in service.
+    ready_task = _background_task(
+        nango.keep_ready(
+            [list(i.nango_integrations) for i in catalog.INTEGRATIONS.values()]
+        ),
+        name="integrations-ready",
+    )
 
     webhook_worker: WebhookWorker | None = None
     webhook_task: asyncio.Task | None = None
@@ -386,12 +395,14 @@ async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
         sms_setup_task.cancel()
         leg_cost_task.cancel()
         welcome_call_task.cancel()
+        ready_task.cancel()
         for task in (
             sweeper_task,
             order_reconciler_task,
             sms_setup_task,
             leg_cost_task,
             welcome_call_task,
+            ready_task,
         ):
             try:
                 await task
@@ -587,8 +598,9 @@ _CUSTOMER_ROUTERS = [
     email_inboxes_routes.router,
     forward_targets_routes.router,
     # Before numbers_routes: GET /numbers/{number_id} would capture
-    # /numbers/pending-purchases.
+    # /numbers/pending-purchases and /numbers/hold.
     pending_purchases_routes.router,
+    number_holds_routes.router,
     numbers_routes.router,
     call_flows_routes.router,
     phone_checks_routes.router,
@@ -603,6 +615,7 @@ _CUSTOMER_ROUTERS = [
     knowledge_uploads_routes.router,
     whoami_routes.router,
     providers_routes.router,
+    call_settings_routes.router,
     sms_evidence_routes.router,
     verifications_routes.router,
     sip_connections_routes.router,

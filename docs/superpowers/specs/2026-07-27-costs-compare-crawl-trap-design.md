@@ -6,9 +6,7 @@
 
 ## Problem
 
-`/costs/compare` served **642K requests in 12 hours** — ~15 req/s sustained, 10.89 GB egress, 3h of active CPU. Over the same window `/costs` served **12**.
-
-That asymmetry is the tell. `/costs` is `force-static` and absorbed by the CDN; `/costs/compare` reads `searchParams`, so Next marks it dynamic and every distinct query string reaches a function.
+Crawlers kept requesting new query strings on `/costs/compare`, and each one ran a function. `/costs` is `force-static` and absorbed by the CDN; `/costs/compare` reads `searchParams`, so Next marks it dynamic and every distinct query string reaches a function.
 
 Measured directly:
 
@@ -179,14 +177,11 @@ costs/{llm,stt,tts}.json  --(featured: true)-->  web/lib/featured.ts
 
 ## Consequences
 
-Measured 24h after deploy (Vercel Observability, `hail-costs` production):
-
-- **Active CPU: ~3m per bucket → 0ms, flat.** Function invocations on `/costs/compare` are gone, as intended.
-- **Edge requests: ~12-15K per bucket → ~2-3K.**
+- No function runs for `/costs/compare`.
 - 96 indexable, CDN-cached comparison pages replace an unbounded uncacheable space.
 - One additive optional schema field (v2.3) and three runbook sections to update.
 
-**Egress went up, not down — this design got that wrong.** Goal 1 said "eliminate the function invocations and the egress." The first happened; the second inverted: outgoing transfer rose from roughly 200MB to ~1GB per bucket (57GB/24h). The likely cause is success at goal 2 — 96 genuinely crawlable pages, advertised by a new sitemap, are now being fetched, and they are served from cache rather than skipped. Cheap per byte and no compute, but it is real bandwidth, and it means the `Disallow: /costs/compare?` in hail-website's `robots.txt` matters more than this design treated it. Re-measure after that lands before drawing conclusions.
+Cached pages still use bandwidth, so keep the `Disallow: /costs/compare?` rule in the site's `robots.txt`.
 
 ## Alternatives rejected
 

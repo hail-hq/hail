@@ -7,9 +7,7 @@ customer may allow-list; ``call_tools()`` includes it and ``on_every_call``
 keeps it on.
 
 Not on calls Hail answers: their caller ID can be faked, and a faked
-number would stop the workspace from ever calling the real person. Hail
-does not record the carrier's caller ID check (STIR/SHAKEN) on a call yet;
-once it does, a fully checked caller can get the tool too. Until then the
+number would stop the workspace from ever calling the real person. There the
 prompt line falls back to passing the request on (prompts.TOOL_LINES).
 
 The API writes the suppression row (``POST /internal/agent/opt-out``,

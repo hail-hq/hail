@@ -135,6 +135,7 @@ def test_the_id_method_list_is_the_expected_one() -> None:
         "get_verification",
         "cancel_verification",
         "cancel_pending_purchase",
+        "update_pending_purchase",
         "get_email",
         "get_email_raw",
         "get_email_attachment",
@@ -183,6 +184,7 @@ _TOOL_CASES = [
     ("cancel_verification", "verification_id", {}),
     ("get_verification", "verification_id", {}),
     ("cancel_pending_purchase", "purchase_id", {}),
+    ("update_pending_purchase", "purchase_id", {"clear_agent": True}),
     (
         "create_pending_purchase",
         "quote_id",

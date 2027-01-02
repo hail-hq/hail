@@ -26,6 +26,11 @@ from hailhq.api.deps import Principal, get_current_principal
 from hailhq.api.errors import unprocessable
 from hailhq.api.ratelimit import GENERAL_RATE_LIMITED_RESPONSES
 from hailhq.api.routes.calls import get_livekit_optional
+from hailhq.api.routes.email_inboxes import (
+    agent_email_inboxes,
+    audit_agent_inbox,
+    give_agent_inbox,
+)
 from hailhq.api.routes.numbers import NOT_CONFIGURED
 from hailhq.core import inbound_routing
 from hailhq.core.agent_tools.registry import (
@@ -75,6 +80,7 @@ from hailhq.core.schemas import (
     AgentUpdate,
     HandoverContactOut,
     HttpToolIn,
+    NoEmailInboxReason,
     VoiceConfig,
 )
 from hailhq.core.secret_cipher import SecretKeyMissing
@@ -221,11 +227,16 @@ def _no_secret_key() -> HTTPException:
 
 
 async def _respond(
-    db: AsyncSession, agents: list[Agent], *, http_tool_secret: str | None = None
+    db: AsyncSession,
+    agents: list[Agent],
+    *,
+    http_tool_secret: str | None = None,
+    no_email_inbox_reason: NoEmailInboxReason | None = None,
 ) -> list[AgentResponse]:
     ids = [a.id for a in agents]
     links = await load_handover(db, ids)
     tools = await load_http_tools(db, ids)
+    inboxes = await agent_email_inboxes(db, ids)
     return [
         AgentResponse.model_validate(a).model_copy(
             update={
@@ -234,6 +245,8 @@ async def _respond(
                 ],
                 "http_tools": tools.get(a.id, []),
                 "http_tool_secret": http_tool_secret,
+                "email_inboxes": inboxes.get(a.id, []),
+                "no_email_inbox_reason": no_email_inbox_reason,
             }
         )
         for a in agents
@@ -328,7 +341,12 @@ async def create_agent(
     db: Annotated[AsyncSession, Depends(get_session)],
 ) -> AgentResponse:
     """Create an agent. Route numbers to it with PATCH /numbers/{id}, or
-    place calls with it via ``agent_id`` on POST /calls."""
+    place calls with it via ``agent_id`` on POST /calls.
+
+    An agent with email_enabled true gets its own email inbox, named after
+    the agent, on the workspace's own domain or else its Hail mail address.
+    The response's email_inboxes holds its address; when there is none,
+    no_email_inbox_reason says why."""
     tools = _check_tools(body.tools)
     integration = _check_integration_tools(body.integration_tools) or []
     await _check_http_tools(body.http_tools)
@@ -363,11 +381,18 @@ async def create_agent(
         call_summary_since=datetime.now(timezone.utc) if body.call_summary_to else None,
         status=body.status,
     )
+    if body.email_enabled:
+        # The lock ``give_agent_inbox`` takes, held before any row is written.
+        # A route that takes it first (deleting a contact) then never waits
+        # on a row written here while this request waits on the lock.
+        await org_lock(db, principal.organization_id)
     db.add(agent)
     try:
         await db.flush()
         await replace_handover(db, agent.id, handover)
         secret = await replace_http_tools(db, agent, body.http_tools)
+        # Its own email inbox, so it answers email with no further step.
+        made = await give_agent_inbox(db, agent)
         await db.commit()
     except IntegrityError as exc:
         await db.rollback()
@@ -387,7 +412,12 @@ async def create_agent(
         actor_user_id=actor_user_id,
         actor_kind=actor_kind,
     )
-    return (await _respond(db, [agent], http_tool_secret=secret))[0]
+    await audit_agent_inbox(principal, made)
+    return (
+        await _respond(
+            db, [agent], http_tool_secret=secret, no_email_inbox_reason=made.reason
+        )
+    )[0]
 
 
 @router.get("", response_model=AgentListResponse)

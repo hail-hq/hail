@@ -524,9 +524,7 @@ async def ingest_inbound(
     suppress = _suppress_reason(message)
     if suppress:
         result.suppressed_reasons.append(suppress)
-    # Hop counting trusts the X-Hail-Forward-Hops header; an external sender
-    # can spoof it to suppress a tenant's forwarding (inherent to header-based
-    # loop prevention — same trade-off as classic Received: counting).
+    # Loop prevention: count the hops in the X-Hail-Forward-Hops header.
     inbound_hops = _incoming_forward_hops(raw)
 
     # One row per dedup scope: custom → receiving domain id, hail_mail → org id.

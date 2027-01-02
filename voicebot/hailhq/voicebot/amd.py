@@ -213,6 +213,17 @@ def _try_build(build: Callable[[], LLM | None]) -> LLM | None:
         return None
 
 
+def customer_model(
+    org_cfgs: dict[str, ResolvedLayer] | None, *, llm_override: bool
+) -> bool:
+    """Whether the call talks on the customer's own model: a per-call LLM
+    (``llm_override``), or an org LLM without fallback."""
+    org = (org_cfgs or {}).get("llm")
+    return llm_override or (
+        org is not None and not getattr(org, "fallback_enabled", False)
+    )
+
+
 def build_classifier(
     session: AgentSession,
     *,
@@ -235,7 +246,7 @@ def build_classifier(
     not close the conversation's providers.
     """
     org = (org_cfgs or {}).get("llm")
-    if llm_override or (org is not None and not org.fallback_enabled):
+    if customer_model(org_cfgs, llm_override=llm_override):
         # run_amd skips AMD when this is not a plain LLM.
         return session.llm, []  # type: ignore[return-value]
     return house_classifier(first=(lambda: org_llm(org)) if org is not None else None)
@@ -733,7 +744,7 @@ async def run_amd(
                 )
         if result.category == AMDCategory.MACHINE_UNAVAILABLE:
             # Check the final verdict, including one returned by the audio recheck.
-            # A business welcome was wrongly labelled unavailable on call 70fc43e4.
+            # A business welcome was once wrongly labelled unavailable.
             started = time.monotonic()
             verified = await try_classify_remote_speech(
                 session_llm, result.transcript or ""

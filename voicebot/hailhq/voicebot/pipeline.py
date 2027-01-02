@@ -1667,51 +1667,20 @@ def startup_capability_warnings() -> list[str]:
     return warnings
 
 
-def build_session(
-    llm_cfg: dict[str, Any] | None,
-    vad: agents_vad.VAD,
-    org_cfgs: dict[str, ResolvedLayer] | None = None,
-    voice_id_override: str | None = None,
-    language: str | None = None,
-    *,
-    voice_id_explicit: bool = False,
-    voice_provider: str | None = None,
-) -> AgentSession:
-    """Build the :class:`AgentSession` for one job.
+class Recognizer(NamedTuple):
+    """A call's speech recognition in one language, and how the call then
+    tells that the person finished speaking."""
 
-    ``vad`` is the per-process Silero instance loaded once in
-    :func:`hailhq.voicebot.agent.prewarm`. ``org_cfgs`` is the org's resolved
-    BYO layers (from :func:`resolve_org_configs`); ``voice_id_override`` and
-    ``language`` are the per-call ``voice_config.voice_id`` /
-    ``voice_config.language`` from dispatch metadata. The language pins
-    both STT and TTS. ``voice_id_explicit`` identifies caller-supplied voices
-    when a saved agent voice may belong to a previous workspace provider.
+    stt: agents_stt.STT
+    turn_detection: Any
 
-    STT provider selection is console-BYO-only (no per-call knob): the
-    org's BYO STT row wins (:func:`resolve_stt_provider`), else the call
-    auto-routes by language. Auto-routing only picks speechmatics when a
-    key exists for it (org or house), a deepgram-only self-host keeps
-    working (tenet 4). Turn detection: semantic inference.TurnDetector for its
-    14 languages, "stt" when speechmatics serves the call, "vad" as the
-    floor.
 
-    ``language`` arrives raw from dispatch metadata (a direct LiveKit
-    dispatch can carry any string, bypassing the API's request-validation
-    gate), a code outside :data:`SUPPORTED_LANGUAGES` is degraded to
-    ``None`` (provider defaults / English) rather than raising, so a
-    malformed dispatch never crashes the call.
-    """
-    org_cfgs = org_cfgs or {}
-    org_tts = org_cfgs.get("tts")
-    language = language or (org_tts.params.get("language") if org_tts else None)
-    if language is not None and language not in SUPPORTED_LANGUAGES:
-        logger.warning(
-            "unsupported language %r from dispatch metadata; falling back to "
-            "provider defaults",
-            language,
-        )
-        language = None
-    org_stt = org_cfgs.get("stt")
+def call_recognizer(org_stt: ResolvedLayer | None, language: str | None) -> Recognizer:
+    """Speech recognition for ``language``, at the start of a call
+    (:func:`build_session`) or when the person asks for another language
+    during it (``hailhq.voicebot.language_switch``). Raises
+    ``ProviderKeyError`` when the workspace's own provider does not hear
+    the language and has no fallback."""
     provider = resolve_stt_provider(org_stt.provider if org_stt else None, language)
     if language is not None and provider not in SUPPORTED_LANGUAGES[language].stt:
         # An org BYO STT row can name a provider that doesn't cover this
@@ -1760,9 +1729,60 @@ def build_session(
         provider = "deepgram"
     mode = turn_mode_for(language, provider)
     turn_detection: Any = inference.TurnDetector() if mode == "semantic" else mode
+    return Recognizer(
+        build_stt(org_stt, language, provider, stt_drives_turns=(mode == "stt")),
+        turn_detection,
+    )
+
+
+def build_session(
+    llm_cfg: dict[str, Any] | None,
+    vad: agents_vad.VAD,
+    org_cfgs: dict[str, ResolvedLayer] | None = None,
+    voice_id_override: str | None = None,
+    language: str | None = None,
+    *,
+    voice_id_explicit: bool = False,
+    voice_provider: str | None = None,
+) -> AgentSession:
+    """Build the :class:`AgentSession` for one job.
+
+    ``vad`` is the per-process Silero instance loaded once in
+    :func:`hailhq.voicebot.agent.prewarm`. ``org_cfgs`` is the org's resolved
+    BYO layers (from :func:`resolve_org_configs`); ``voice_id_override`` and
+    ``language`` are the per-call ``voice_config.voice_id`` /
+    ``voice_config.language`` from dispatch metadata. The language pins
+    both STT and TTS. ``voice_id_explicit`` identifies caller-supplied voices
+    when a saved agent voice may belong to a previous workspace provider.
+
+    STT provider selection is console-BYO-only (no per-call knob): the
+    org's BYO STT row wins (:func:`resolve_stt_provider`), else the call
+    auto-routes by language. Auto-routing only picks speechmatics when a
+    key exists for it (org or house), a deepgram-only self-host keeps
+    working (tenet 4). Turn detection: semantic inference.TurnDetector for its
+    14 languages, "stt" when speechmatics serves the call, "vad" as the
+    floor.
+
+    ``language`` arrives raw from dispatch metadata (a direct LiveKit
+    dispatch can carry any string, bypassing the API's request-validation
+    gate), a code outside :data:`SUPPORTED_LANGUAGES` is degraded to
+    ``None`` (provider defaults / English) rather than raising, so a
+    malformed dispatch never crashes the call.
+    """
+    org_cfgs = org_cfgs or {}
+    org_tts = org_cfgs.get("tts")
+    language = language or (org_tts.params.get("language") if org_tts else None)
+    if language is not None and language not in SUPPORTED_LANGUAGES:
+        logger.warning(
+            "unsupported language %r from dispatch metadata; falling back to "
+            "provider defaults",
+            language,
+        )
+        language = None
+    recognizer = call_recognizer(org_cfgs.get("stt"), language)
     session = AgentSession(
         vad=vad,
-        stt=build_stt(org_stt, language, provider, stt_drives_turns=(mode == "stt")),
+        stt=recognizer.stt,
         tts=build_tts(
             org_cfgs.get("tts"),
             voice_id_override,
@@ -1771,7 +1791,7 @@ def build_session(
             voice_provider=voice_provider,
         ),
         llm=build_llm(llm_cfg, org_cfgs.get("llm"), retry_on_chunk_sent=True),
-        turn_handling=turn_handling(turn_detection),
+        turn_handling=turn_handling(recognizer.turn_detection),
     )
     return session
 

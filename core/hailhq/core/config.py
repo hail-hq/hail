@@ -130,7 +130,7 @@ class Settings(BaseSettings):
     # (inbound_calls.py). Set on both sides by scripts/ops/sip_trunks.py.
     # Empty = no check (self-host default). Never stops startup: a value
     # that does not match SIP_SECRET_PATTERN, or no Twilio trunk of its own,
-    # turns the check off with an ERROR log (inbound_calls.py).
+    # means no check, with an ERROR log (inbound_calls.py).
     hail_sip_inbound_secret: str = ""
     # Hail's approved primary customer profile (Trust Hub, business identity
     # "ISV Reseller or Partner"). Customers' 10DLC profiles are assigned to it.
@@ -353,8 +353,8 @@ class Settings(BaseSettings):
     hail_unsubscribe_secret: str = ""
 
     # National Do Not Call registry (donotcall.gov) scrub. Off by default:
-    # there is no live vendor integration today (a real check requires a
-    # paid subscription, a Bucket-1/founder task). See
+    # there is no live vendor integration (a real check requires a
+    # paid subscription). See
     # ``compliance_gate.check_national_dnc`` for the stub this gates.
     hail_national_dnc_enabled: bool = False
 

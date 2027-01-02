@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Awaitable, Callable
 from typing import Any
 
 from fastapi import HTTPException
@@ -13,7 +14,7 @@ from hailhq.core.billing import CALL_META_BILLED, has_funds
 from hailhq.core.handover import country_of
 from hailhq.core.models import Call
 from hailhq.core.plans import PlanUse
-from hailhq.core.schemas import CALL_TRIAL_META
+from hailhq.core.schemas import CALL_TRIAL_META, is_free_talk
 from sqlalchemy.ext.asyncio import AsyncSession
 
 __all__ = [
@@ -40,14 +41,14 @@ FUNDS_RESPONSES: dict[int | str, dict[str, Any]] = {
 
 def call_sends_need_funds(call: Call) -> bool:
     """Whether a text or email sent on or about ``call`` needs funds. A free
-    trial call is not billed, but what its agent sends is. Exempt: calls of
-    the self-hosted shared key and the calls Hail places itself, and a
-    browser trial."""
+    trial call, or a free talk from the browser, is not billed, but what its
+    agent sends is. Exempt: calls of the self-hosted shared key and the calls
+    Hail places itself."""
     meta = call.metadata_ or {}
     return bool(
         meta.get(CALL_META_BILLED)
         or meta.get(CALL_TRIAL_META)
-        or (call.transport == "browser" and not meta.get("browser_trial"))
+        or is_free_talk(call.transport, meta)
     )
 
 
@@ -58,6 +59,7 @@ async def require_funds(
     use: PlanUse,
     *,
     to: str | None = None,
+    explain: Callable[[str], Awaitable[str]] | None = None,
 ) -> None:
     """Raise 402 when the org has no credits. Cloud-only: only shared-key auth
     (``auth_kind == "shared"`` ⇒ HAIL_API_KEY path) lands on the unbilled
@@ -66,15 +68,16 @@ async def require_funds(
     ``api_key_id`` is None on the JWT path too, so it must NOT be used here.
     The 402 is cached under the idempotency key when one was supplied.
     ``use`` (and a text's destination ``to``) let the workspace's plan count
-    (hailhq.core.plans)."""
+    (hailhq.core.plans). ``explain`` may add a next step to the message."""
     if principal.auth_kind == "shared":
         return
     country = country_of(to) if to else None
     if not await has_funds(db, principal.organization_id, use, country=country):
+        detail = await explain(_NO_FUNDS_DETAIL) if explain else _NO_FUNDS_DETAIL
         raise await cache_failure(
             idem,
             HTTPException(
                 status_code=http_status.HTTP_402_PAYMENT_REQUIRED,
-                detail=_NO_FUNDS_DETAIL,
+                detail=detail,
             ),
         )

@@ -66,6 +66,9 @@ class OpeningAudio:
         self._lines: list[_Line] = []
         self._task: asyncio.Task[None] | None = None
         self._claimed = False
+        # Lines whose voice failed while they played: LiveKit does not see
+        # it, since it was handed the audio.
+        self.cut_short: set[str] = set()
 
     def start(self, lines: Callable[[], Awaitable[list[str]]]) -> None:
         if getattr(self._session, "tts", None) is None or self._task is not None:
@@ -158,12 +161,16 @@ class OpeningAudio:
         if sent:
             # A voice that fails mid-line once playing would also cut a
             # normal say short: nothing to redo without repeating words.
+            if line.failed:
+                self.cut_short.add(line.text)
             return
         # The early synthesis ended without audio: say the line anyway.
         task, data = self._synthesize(line.text)
         try:
             async for frame in data.audio_ch:
                 yield frame
+            if data.error is not None:
+                self.cut_short.add(line.text)
         finally:
             await utils.aio.cancel_and_wait(task)
 

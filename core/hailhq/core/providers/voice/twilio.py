@@ -11,14 +11,19 @@ test failures rather than silent breakage.
 from __future__ import annotations
 
 import asyncio
+import contextvars
 import logging
 import re
 import threading
 import time
+from collections.abc import Callable
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from decimal import Decimal
+from typing import TypeVar
 from uuid import UUID
 
+import requests
 from hailhq.core.carrier_offer import (
     FILTERED_FETCH,
     Approval,
@@ -40,6 +45,7 @@ from hailhq.core.providers.voice.base import (
     VoiceProvider,
     gather_leg_costs,
 )
+from requests.adapters import HTTPAdapter
 from twilio.base.exceptions import (
     TwilioException,
     TwilioRestException,
@@ -47,6 +53,8 @@ from twilio.base.exceptions import (
 )
 from twilio.http.http_client import TwilioHttpClient
 from twilio.rest import Client as TwilioClient
+from urllib3.exceptions import TimeoutError as ConnectionTimeout
+from urllib3.util.retry import Retry
 
 logger = logging.getLogger(__name__)
 
@@ -152,6 +160,62 @@ def _order_client() -> TwilioClient:
     )
 
 
+# Number searches only read. They share their open connections: opening one
+# can take longer than the answer itself.
+_SEARCH_TIMEOUT_SECONDS = 6
+# One exact number is the check before a purchase: it gets more time.
+_EXACT_TIMEOUT_SECONDS = 10
+# More than the searches of a few people at once, so nobody waits in line.
+_SEARCHES_AT_ONCE = 32
+
+
+class _RetryDropped(Retry):
+    """Asks once more after a lost connection, never after a timeout: a
+    second wait would double the time a search takes."""
+
+    def increment(self, method=None, url=None, response=None, error=None, *args, **kw):
+        retry = self.new(total=0) if isinstance(error, ConnectionTimeout) else self
+        return super(_RetryDropped, retry).increment(
+            method, url, response, error, *args, **kw
+        )
+
+
+_search_session = requests.Session()
+_search_session.mount(
+    "https://",
+    HTTPAdapter(
+        pool_maxsize=_SEARCHES_AT_ONCE,
+        # Twilio can close an idle connection as it is used: ask once more.
+        max_retries=_RetryDropped(total=1, status=0, redirect=0),
+    ),
+)
+# Their own threads: one city typed starts a dozen requests, more than the
+# shared pool of a small server holds.
+_search_threads = ThreadPoolExecutor(
+    max_workers=_SEARCHES_AT_ONCE, thread_name_prefix="twilio-search"
+)
+T = TypeVar("T")
+
+
+def _search_client(timeout: float = _SEARCH_TIMEOUT_SECONDS) -> TwilioClient:
+    """For reads only: orders use ``_order_client``, which never retries.
+    Only the connections are shared. The SDK's http client keeps its last
+    answer on itself, so one shared by two threads could mix them up."""
+    http = TwilioHttpClient(pool_connections=False, timeout=timeout)
+    http.session = _search_session
+    return TwilioClient(
+        settings.twilio_account_sid, settings.twilio_auth_token, http_client=http
+    )
+
+
+def _in_search_thread(work: Callable[[], T]) -> asyncio.Future[T]:
+    """``asyncio.to_thread`` on the search threads (the trace goes along)."""
+    context = contextvars.copy_context()
+    return asyncio.get_running_loop().run_in_executor(
+        _search_threads, context.run, work
+    )
+
+
 def _order_name(order_ref: UUID) -> str:
     return f"hail-order-{order_ref}"
 
@@ -173,15 +237,18 @@ def _service_refusal(exc: TwilioServiceException) -> CarrierRequestError:
 
 
 async def purchase_ordered_number(
-    e164: str, order_ref: UUID, bundle_sid: str | None
+    e164: str, order_ref: UUID, bundle_sid: str | None, address_sid: str | None = None
 ) -> str:
     """Buy one exact number once; returns its SID. The friendly name lets
-    ``find_ordered_number`` recover an outcome the response never delivered."""
+    ``find_ordered_number`` recover an outcome the response never delivered.
+    ``address_sid``: the address of a number whose rules ask for one."""
 
     def create() -> str:
         kwargs = {"phone_number": e164, "friendly_name": _order_name(order_ref)}
         if bundle_sid:
             kwargs["bundle_sid"] = bundle_sid
+        if address_sid:
+            kwargs["address_sid"] = address_sid
         return _order_client().incoming_phone_numbers.create(**kwargs).sid
 
     try:
@@ -383,6 +450,28 @@ def _inventory_sync(
     return inventory
 
 
+# Address SID -> its country, kept for the process: Twilio never changes the
+# country of an address, so each is read once.
+_address_countries: dict[str, str] = {}
+
+
+def _asks_address(number) -> bool:
+    return number.address_requirements not in (None, "none")
+
+
+def _address_fits(rule: str, address_country: str | None, country: str) -> bool:
+    """Whether an address in ``address_country`` meets a number's address
+    rule, as Twilio names them: ``any`` (an address anywhere), ``local`` (in
+    the number's country) or ``foreign`` (outside it). A rule not known here
+    is met by no address."""
+    if not address_country:
+        return False
+    here = address_country.upper() == country.upper()
+    return (
+        rule == "any" or (rule == "local" and here) or (rule == "foreign" and not here)
+    )
+
+
 def _region(number, country: str) -> str | None:
     # Twilio sometimes puts the country here ("US"), not a state.
     return number.region if number.region and number.region != country else None
@@ -408,7 +497,7 @@ async def twilio_stock(
     def search() -> list[str | None]:
         # A kept price failure: no inventory request, it would be dropped.
         _kept_price(country, kind)
-        api = _order_client()
+        api = _search_client()
         inventory = _inventory_sync(
             api,
             country,
@@ -422,7 +511,7 @@ async def twilio_stock(
             return []
         return [_region(n, country) for n in inventory]
 
-    return await asyncio.to_thread(search)
+    return await _in_search_thread(search)
 
 
 async def twilio_offers(
@@ -444,12 +533,18 @@ async def twilio_offers(
     and was made for this country, type and the approval's subject type."""
     if not settings.twilio_account_sid or not settings.twilio_auth_token:
         return []
+    if e164:
+        city = None  # The exact number is enough (``discover_offers``).
     approvals = approvals or []
 
-    def discover():
-        api = _order_client()
-        inventory = _inventory_sync(
-            api,
+    timeout = _EXACT_TIMEOUT_SECONDS if e164 else _SEARCH_TIMEOUT_SECONDS
+
+    # Three separate Twilio services, asked side by side: one after another
+    # they take over a second. The price and the rules count only when there
+    # are numbers.
+    def find() -> list:
+        return _inventory_sync(
+            _search_client(timeout),
             country,
             kind,
             capabilities,
@@ -461,27 +556,52 @@ async def twilio_offers(
             ends_with=ends_with,
             count=count,
         )
-        if not inventory:
-            return []
+
+    def price() -> int:
         # Quotes always ask for the live price: it is what the customer pays.
-        monthly_cents = _monthly_cents_sync(api, country, kind)
-        if monthly_cents <= 0:
-            return []
-        compliance = api.numbers.v2.regulatory_compliance
+        return _monthly_cents_sync(_search_client(timeout), country, kind)
+
+    def regulations() -> list:
         # Every end-user type: a person and a business each have their own
         # regulation. No hardcoded country exemptions.
-        rules = compliance.regulations.list(
+        return _search_client(
+            timeout
+        ).numbers.v2.regulatory_compliance.regulations.list(
             iso_country=country,
             number_type=kind.replace("_", "-"),
             limit=100,
         )
+
+    # The numbers first: when threads are short, the other two wait behind them
+    # and can still be dropped.
+    asked = [_in_search_thread(f) for f in (find, price, regulations)]
+    for task in asked:
+        # Read when it ends: with no numbers nobody else reads its error.
+        task.add_done_callback(lambda t: t.cancelled() or t.exception())
+    try:
+        inventory = await asked[0]
+        if not inventory:
+            return []
+        monthly_cents = await asked[1]
+        if monthly_cents <= 0:
+            return []
+        all_rules = await asked[2]
+    finally:
+        # Nobody needs what is left: a request still waiting for a thread is
+        # dropped, so it does not hold up other searches.
+        for task in asked:
+            task.cancel()
+
+    def discover() -> list[CarrierOffer]:
+        api = _search_client(timeout)
+        compliance = api.numbers.v2.regulatory_compliance
         # Some countries return a regulation resource with no required fields
         # (US local is one). Presence of a resource alone is not a bundle gate.
-        if any(not isinstance(r.requirements, dict) for r in rules):
+        if any(not isinstance(r.requirements, dict) for r in all_rules):
             raise ValueError("Twilio regulatory requirements unavailable")
         rules = [
             r
-            for r in rules
+            for r in all_rules
             if any(r.requirements.values()) and r.end_user_type in _TWILIO_TO_SUBJECT
         ]
         # Regulation sid -> the subject type it is for.
@@ -504,9 +624,37 @@ async def twilio_offers(
                 if a.verification_id
                 and approved.get(a.verification_id) == a.subject_type
             ]
+        # The country of each approval's address, read only when a number
+        # asks for an address. One Twilio no longer has fits no number.
+        address_country = _address_countries
+        if any(_asks_address(n) for n in inventory):
+            for sid in {a.address_id for a in valid if a.address_id}:
+                if sid in address_country:
+                    continue
+                try:
+                    address_country[sid] = api.addresses(sid).fetch().iso_country
+                except (TwilioRestException, TwilioServiceException) as exc:
+                    # Either error format (``purchase_ordered_number``); the
+                    # newer one can carry its status as text.
+                    if str(exc.status) != "404":
+                        raise
         result = []
         for n in inventory:
-            address_required = n.address_requirements not in (None, "none")
+            address_required = _asks_address(n)
+            # The approvals that buy this number: with an address rule, only
+            # those whose address meets it, and the purchase sends that address.
+            if address_required:
+                buys = [
+                    a
+                    for a in valid
+                    if _address_fits(
+                        n.address_requirements,
+                        address_country.get(a.address_id),
+                        country,
+                    )
+                ]
+            else:
+                buys = [a.model_copy(update={"address_id": None}) for a in valid]
             needs_documents = bool(
                 rules
                 and not valid
@@ -523,7 +671,7 @@ async def twilio_offers(
                 if rules and not valid
                 else []
             )
-            if address_required:
+            if address_required and not buys:
                 labels.append("Verified address for this number")
             result.append(
                 CarrierOffer(
@@ -546,14 +694,14 @@ async def twilio_offers(
                     ),
                     requirements=labels,
                     subject_types=subject_types,
-                    approvals=valid,
+                    approvals=buys or valid,
                     locality=_place_name(n.locality),
                     region=_region(n, country),
                 )
             )
         return result
 
-    return await asyncio.to_thread(discover)
+    return await _in_search_thread(discover)
 
 
 class LazyTwilioVoiceProvider(VoiceProvider):
@@ -674,7 +822,9 @@ async def stock(
 
 async def place_order(number_id: UUID, offer: CarrierOffer) -> str:
     """Twilio buys at once: the result is the owned number's SID."""
-    return await purchase_ordered_number(offer.e164, number_id, offer.verification_id)
+    return await purchase_ordered_number(
+        offer.e164, number_id, offer.verification_id, offer.address_id
+    )
 
 
 async def order_outcome(

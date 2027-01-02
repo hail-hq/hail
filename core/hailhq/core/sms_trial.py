@@ -1,8 +1,10 @@
-"""Trial texting: a workspace can send up to 25 free texts, once, to its own
+"""Trial texting: a workspace can send up to 10 free texts, once, to its own
 verified phone, in any country the carrier reaches. Trial texts and codes
-need no credits and are never billed. The limit counts carrier segments, so
-a long text uses more than one, and what a workspace's trial texts cost has a
-ceiling too (``TRIAL_COST_LIMIT_MICROS``): a text abroad can cost many times
+need no credits and are never billed, also for a workspace that paid: it can
+test while its own number waits for its texting registration. The limit
+counts carrier segments, so a long text uses more than one, and the text of
+the signup test run counts too. What a workspace's trial texts cost has a
+ceiling (``TRIAL_COST_LIMIT_MICROS``): a text abroad can cost many times
 a US one, so an expensive country gets fewer texts. With no ``from`` the
 trial is used only when the workspace has no sender of its own that can text
 that phone; a ``from`` equal to a ready trial number uses a trial text
@@ -37,12 +39,13 @@ from hailhq.core.carrier_routing import sms_route, sms_route_configured
 from hailhq.core.compliance_gate import is_shared_sms_stopped, is_suppressed
 from hailhq.core.config import settings
 from hailhq.core.db import key_lock, org_lock
-from hailhq.core.free_codes import bounded_lock
+from hailhq.core.free_codes import CODE_WAIT, bounded_lock, wait_words
 from hailhq.core.models import (
     CarrierVerification,
     PhoneNumber,
     Sms,
     SmsTrialPhone,
+    WelcomeCall,
 )
 from hailhq.core.phone_checks import is_hail_number
 from hailhq.core.sender_id import resolve_sender
@@ -56,7 +59,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 logger = logging.getLogger(__name__)
 
 # Carrier segments per workspace, ever. A short text is one segment.
-SMS_TRIAL_LIMIT = 25
+SMS_TRIAL_LIMIT = 10
 # What one workspace's trial texts may cost Hail, ever, in millionths of a US
 # dollar at the carrier's highest price for each country.
 TRIAL_COST_LIMIT_MICROS = 2_000_000
@@ -64,8 +67,7 @@ TRIAL_COST_LIMIT_MICROS = 2_000_000
 # texts. Each text keeps the person who set up its trial phone.
 PERSON_COST_LIMIT_MICROS = 2_000_000
 # What trial and code texts outside the US and Canada may cost Hail in any 24
-# hours, from every workspace together. Texts abroad can earn a fraudster money, and
-# many logins get past the limits above. Reaching it pauses those texts until
+# hours, from every workspace together. Reaching it pauses those texts until
 # earlier ones leave the window, and is logged at error level.
 ABROAD_DAY_COST_LIMIT_MICROS = 20_000_000
 _COST_WINDOW = timedelta(hours=24)
@@ -105,8 +107,19 @@ TRIAL_HINT = (
 )
 CODE_TTL = timedelta(minutes=10)
 MAX_CODE_TRIES = 5
-MAX_CODE_SENDS_PER_DAY = 5
 CODE_WINDOW = timedelta(hours=24)
+# Codes one workspace may ask for: a few at once, then the next within
+# ``CODE_WAIT``. The one per day stops a script.
+CODE_SEND_LIMITS: tuple[tuple[timedelta, int], ...] = (
+    (CODE_WAIT, 3),
+    (CODE_WINDOW, 10),
+)
+# Codes one phone may get, from every workspace. Larger, so one workspace
+# cannot use it up and stop the codes of the phone's owner.
+PHONE_CODE_SEND_LIMITS: tuple[tuple[timedelta, int], ...] = (
+    (CODE_WAIT, 5),
+    (CODE_WINDOW, 15),
+)
 # Why a text from the trial number cannot go out (``trial_refusal_reason``).
 TRIAL_NOT_AVAILABLE = "Trial texting is not available."
 TRIAL_WRONG_PHONE = "Trial texts go only to your verified trial phone."
@@ -152,20 +165,15 @@ class PhoneTaken(Exception):
 
 
 class CodeBudgetExceeded(Exception):
-    """The workspace asked for, or the phone got, the most codes allowed in
-    ``CODE_WINDOW``. ``per_phone`` picks which one the copy names."""
+    """The workspace asked for, or the phone got, the most codes one of
+    its limits allows. ``per_phone`` picks which one the copy names."""
 
     def __init__(self, retry_after: timedelta, *, per_phone: bool) -> None:
         if per_phone:
-            msg = (
-                f"This phone got the maximum of {MAX_CODE_SENDS_PER_DAY} codes "
-                "in the last 24 hours. Try again later."
-            )
+            msg = "This phone got many codes in a short time."
         else:
-            msg = (
-                f"Your workspace asked for {MAX_CODE_SENDS_PER_DAY} codes in the "
-                "last 24 hours. Try again later."
-            )
+            msg = "Your workspace asked for many codes in a short time."
+        msg = f"{msg} Try again in {wait_words(retry_after.total_seconds())}."
         super().__init__(msg)
         self.retry_after = retry_after
         self.per_phone = per_phone
@@ -514,6 +522,20 @@ async def is_verified_trial_phone(
     return found.first() is not None
 
 
+def _code_wait(
+    sent: list[datetime], limits: tuple[tuple[timedelta, int], ...], now: datetime
+) -> timedelta | None:
+    """How long until one more code fits every one of ``limits`` after the
+    codes in ``sent``. None: it fits now."""
+    waits = []
+    for window, size in limits:
+        times = sorted(at for at in sent if at > now - window)
+        if len(times) >= size:
+            # The code that must leave the window for one more to fit.
+            waits.append(times[-size] + window - now)
+    return max(waits, default=None)
+
+
 async def start_phone_proof(
     db: AsyncSession,
     organization_id: UUID,
@@ -572,9 +594,11 @@ async def start_phone_proof(
         for e in (row.code_send_log if row is not None else [])
         if datetime.fromisoformat(e["at"]) > cutoff
     ]
-    if len(log) >= MAX_CODE_SENDS_PER_DAY:
-        oldest = min(datetime.fromisoformat(e["at"]) for e in log)
-        raise CodeBudgetExceeded(oldest + CODE_WINDOW - now, per_phone=False)
+    wait = _code_wait(
+        [datetime.fromisoformat(e["at"]) for e in log], CODE_SEND_LIMITS, now
+    )
+    if wait is not None:
+        raise CodeBudgetExceeded(wait, per_phone=False)
 
     # Per-phone cap across all workspaces, counting entries left by a
     # workspace that later switched phone. The lock makes the count and the
@@ -597,10 +621,9 @@ async def start_phone_proof(
             },
         )
     ).all()
-    if len(at_rows) >= MAX_CODE_SENDS_PER_DAY:
-        raise CodeBudgetExceeded(
-            min(r.at for r in at_rows) + CODE_WINDOW - now, per_phone=True
-        )
+    wait = _code_wait([r.at for r in at_rows], PHONE_CODE_SEND_LIMITS, now)
+    if wait is not None:
+        raise CodeBudgetExceeded(wait, per_phone=True)
 
     code = f"{secrets.randbelow(10**6):06d}"
     sent = {"phone": phone, "at": now.isoformat()}
@@ -720,16 +743,32 @@ def trial_metadata(row: SmsTrialPhone | None) -> dict:
 
 
 async def trial_texts_used(db: AsyncSession, organization_id: UUID) -> int:
-    """Trial texts this workspace used: the segments of every trial text it
-    sent. A failed text never reached the phone, so it does not count; one whose send broke off with no answer may have, so it does.
-    """
-    return (
+    """Trial texts this workspace used: the segments of every trial text and
+    of every test run text it sent. A failed text never reached the phone, so
+    it does not count; one whose send broke off with no answer may have, so it
+    does."""
+    sent = (
         await db.execute(
             select(func.coalesce(func.sum(func.greatest(Sms.segment_count, 1)), 0))
             .select_from(Sms)
             .where(Sms.organization_id == organization_id, *_IS_TRIAL_TEXT, _USED)
         )
     ).scalar_one()
+    runs = await _run_texts(db, WelcomeCall.organization_id == organization_id)
+    return sent + sum(segments for _, _, segments in runs)
+
+
+async def _run_texts(db: AsyncSession, *where) -> list[tuple[UUID, str, int]]:
+    """The test run texts that match ``where``: workspace, phone and the
+    segments each reserved (``hailhq.api.welcome_calls``)."""
+    rows = await db.execute(
+        select(
+            WelcomeCall.organization_id,
+            WelcomeCall.phone_e164,
+            WelcomeCall.text_segments,
+        ).where(WelcomeCall.text_segments > 0, or_(*where))
+    )
+    return [(org, phone, segments) for org, phone, segments in rows]
 
 
 async def _trial_spend(db: AsyncSession, *where) -> list[tuple[UUID, str, int, int]]:
@@ -754,17 +793,31 @@ async def _trial_spend(db: AsyncSession, *where) -> list[tuple[UUID, str, int, i
 
 
 async def trial_texts_left(
-    db: AsyncSession, organization_id: UUID, to: str, sender: TrialSender
+    db: AsyncSession,
+    organization_id: UUID,
+    to: str,
+    sender: TrialSender,
+    *,
+    person: UUID | None = None,
 ) -> int:
     """Trial texts (segments) the workspace can still send to ``to``, ever:
     what its count, its cost limit and the cost limit of the person who set
-    up its phone all leave. ``trial_texts_sendable`` adds the pause."""
+    up its phone (``person`` when given) all leave. Test run texts count too.
+    ``trial_texts_sendable`` adds the pause."""
     row = await get_trial_phone(db, organization_id)
+    if person is None and row is not None:
+        person = row.consent_user_id
     mine = [Sms.organization_id == organization_id]
-    if row is not None and row.consent_user_id is not None:
+    runs = [WelcomeCall.organization_id == organization_id]
+    if person is not None:
         # Read from the texts, never from the phones: a phone's person changes.
-        mine.append(_TEXT_PERSON == str(row.consent_user_id))
+        mine.append(_TEXT_PERSON == str(person))
+        runs.append(WelcomeCall.user_id == person)
     spend = await _trial_spend(db, or_(*mine))
+    spend += [
+        (org, phone, n, n * segment_cost_micros(phone, sender.provider))
+        for org, phone, n in await _run_texts(db, *runs)
+    ]
     own = [(n, cost) for org, _, n, cost in spend if org == organization_id]
     room = min(
         TRIAL_COST_LIMIT_MICROS - sum(cost for _, cost in own),
@@ -875,13 +928,23 @@ async def trial_code_fits(db: AsyncSession, to: str, sender: TrialSender) -> boo
 
 
 async def sample_text_fits(
-    db: AsyncSession, to: str, sender: TrialSender, segments: int
+    db: AsyncSession,
+    organization_id: UUID,
+    person: UUID,
+    to: str,
+    sender: TrialSender,
+    segments: int,
 ) -> bool:
-    """Whether the daily cost limit leaves room for a sample text of
-    ``segments`` segments to ``to`` (hailhq.api.welcome_calls). Under the
+    """Whether the workspace's free texts and the daily cost limit leave room
+    for a sample text of ``segments`` segments to ``to``
+    (hailhq.api.welcome_calls). The caller holds ``org_lock``. Under the
     lock trial claims take, held until the caller commits the row that
     reserves them. Raises ``FreeCodesBusy`` as :func:`trial_code_fits`."""
     await bounded_lock(db, _COST_LOCK_KEY)
+    if segments > await trial_texts_left(
+        db, organization_id, to, sender, person=person
+    ):
+        return False
     left = await _day_texts_left(db, to, sender)
     return left is None or left >= segments
 
@@ -905,14 +968,16 @@ async def trial_texts_sendable(
     return left if today is None else min(left, today)
 
 
-async def trial_hint_applies(db: AsyncSession, organization_id: UUID, to: str) -> bool:
+async def trial_hint_applies(
+    db: AsyncSession, organization_id: UUID, to: str, *, segments: int = 1
+) -> bool:
     """True when the trial can still send to ``to`` for this workspace: Hail
-    has a sender for that country and trial texts are left. Refusals add
-    ``TRIAL_HINT`` only then."""
+    has a sender for that country and trial texts are left, enough for one
+    text of ``segments``. Refusals add ``TRIAL_HINT`` only then."""
     sender = await trial_sender_for(db, to)
     if sender is None:
         return False
-    return await trial_texts_sendable(db, organization_id, to, sender) > 0
+    return await trial_texts_sendable(db, organization_id, to, sender) >= segments
 
 
 async def trial_wait_applies(db: AsyncSession, organization_id: UUID, to: str) -> bool:

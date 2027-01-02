@@ -31,6 +31,13 @@ def test_latin_words_lowercase_without_accents() -> None:
     assert terms("Garantía DÉCADE") == ["garantia", "decade"]
 
 
+def test_a_mark_with_no_letter_gives_no_word() -> None:
+    # Postgres refuses an empty lexeme, so one such mark failed the file.
+    for mark in ("\u0303", "\u02dc", "\u00a8", "\u00b4", "\u0301\u0308"):
+        assert terms(f"d {mark} no") == ["d", "no"], hex(ord(mark[0]))
+        assert terms(mark) == [] and query_terms(mark) == []
+
+
 def test_scripts_without_spaces_give_bigrams() -> None:
     assert terms("保修期") == ["保修", "修期"]
     assert terms("ภาษาไทย")[:2] == ["ภา", "าษ"]

@@ -7,17 +7,19 @@ from __future__ import annotations
 import json
 import uuid
 from datetime import datetime, timedelta, timezone
+from unittest.mock import AsyncMock
 
 import pytest
 from hailhq.api import welcome_calls as worker
 from hailhq.api.routes.internal import welcome_calls as welcome_route
-from hailhq.core import prompts, sms_trial
+from hailhq.core import free_tests, prompts, sms_trial
 from hailhq.core import welcome_calls as rules
 from hailhq.core.agent_tools import transfer_call
 from hailhq.core.billing import CALL_META_BILLED
 from hailhq.core.compliance_gate import GateResult
 from hailhq.core.free_codes import FreeCodesBusy
 from hailhq.core.models import (
+    AccountCredit,
     Agent,
     AgentHandoverContact,
     Call,
@@ -448,6 +450,7 @@ async def test_their_agent_calls_them(async_session, livekit_mock) -> None:
         uuid.uuid4(),
         voice_config={"language": "de"},
         ai_disclosure_line="Hallo, hier ist der KI-Assistent der Praxis.",
+        follow_caller_language=True,
     )
     row = await _sample_row(async_session, agent=agent, steps=["agent"])
 
@@ -473,6 +476,8 @@ async def test_their_agent_calls_them(async_session, livekit_mock) -> None:
     assert meta["ai_disclosure"] is True
     assert meta["ai_disclosure_line"] == agent.ai_disclosure_line
     assert meta["org_name"] == "Northgate Dental"
+    # The sample follows the caller's language as the agent's real calls do.
+    assert meta["follow_caller_language"] is True
     # No workspace tools: they act on real systems or bill the workspace.
     assert meta["agent_id"] is None and meta["tools"] == []
     assert meta["handover_targets"] == []
@@ -1051,7 +1056,7 @@ async def test_a_sample_text_hail_should_not_send_is_skipped(
         monkeypatch.setattr(worker, "check_sms_allowed", refuse)
     if case == "day_limit":
 
-        async def full(_db, _to, _sender, _segments):
+        async def full(*_args):
             return False
 
         monkeypatch.setattr(worker, "sample_text_fits", full)
@@ -1269,7 +1274,7 @@ async def test_a_text_and_email_go_out_for_a_phone_proved_within_the_wait(
 
 def _minute_cost(monkeypatch, micros: int | None) -> None:
     """Every pool line's rate for a minute to the phone."""
-    monkeypatch.setattr(worker, "worst_minute_micros", lambda *_args: micros)
+    monkeypatch.setattr(free_tests, "worst_minute_micros", lambda *_args: micros)
 
 
 async def test_a_costly_destination_skips_the_calls_but_keeps_text_and_email(
@@ -1346,7 +1351,7 @@ async def test_only_a_line_within_the_cap_places_the_call(
     costly = await _pool(async_session, SPARE_POOL_E164)
     rates = {cheap.e164: 100_000, costly.e164: 900_000}
     monkeypatch.setattr(
-        worker, "worst_minute_micros", lambda _provider, line, _to: rates[line]
+        free_tests, "worst_minute_micros", lambda _provider, line, _to: rates[line]
     )
     agent = await _agent(async_session, uuid.uuid4())
     row = await _sample_row(async_session, agent=agent, steps=["agent"])
@@ -1527,6 +1532,50 @@ async def test_a_long_sample_text_counts_every_segment(
     assert (await sms_trial._code_phones(async_session)).count(abroad) == 2
 
 
+async def test_the_longest_test_run_text_fits_the_trial_texts(monkeypatch) -> None:
+    """In a script that takes the most segments, as a workspace's first text."""
+
+    async def write(**_kwargs):
+        return {"customer": "\u0e01" * 2000, "reply": "\u0e01" * 2000}
+
+    monkeypatch.setattr(worker, "read_text", write)
+    written = await worker._write_sample("Northgate Dental", "text message")
+    body = worker.sample_text_body(written, shared_number=True, opt_out=True)
+    assert sms_trial.text_segments(body) <= sms_trial.SMS_TRIAL_LIMIT
+
+
+async def test_a_workspace_that_paid_keeps_the_test_run_text(
+    async_session, sms_mock, writer, name_sender
+) -> None:
+    """The text is a trial text. The email is not: its emails are billed."""
+    agent = await _agent(async_session, uuid.uuid4())
+    row = await _sample_row(
+        async_session,
+        agent=agent,
+        steps=[],
+        text_status="scheduled",
+        email_status="scheduled",
+    )
+    async_session.add(
+        AccountCredit(
+            organization_id=row.organization_id,
+            kind="credit",
+            channel="credit",
+            amount_cents=1000,
+            source="test",
+            ref=f"test-{uuid.uuid4()}",
+        )
+    )
+    await async_session.commit()
+    mail = Mailer()
+    while await worker.send_next_sample_message(mail):
+        pass
+    row = await _reload(async_session, row)
+    assert (row.text_status, row.email_status) == ("sent", "skipped")
+    sms_mock.send_sms.assert_awaited_once()
+    assert mail.sent == []
+
+
 async def test_a_sample_text_waits_for_room_for_all_its_segments(
     async_session, sms_mock, name_sender, monkeypatch
 ) -> None:
@@ -1551,7 +1600,7 @@ async def test_a_sample_text_waits_for_room_for_all_its_segments(
 async def test_a_busy_cost_lock_leaves_the_sample_text_for_later(
     async_session, sms_mock, writer, name_sender, monkeypatch
 ) -> None:
-    async def busy(_db, _to, _sender, _segments):
+    async def busy(*_args):
         raise FreeCodesBusy
 
     monkeypatch.setattr(worker, "sample_text_fits", busy)
@@ -1694,7 +1743,7 @@ async def test_a_passed_call_with_no_pass_on_the_agent_call_claims_none(
 
 
 def test_no_text_a_person_reads_or_hears_says_sample() -> None:
-    """The owner calls it a test run: every text a new user reads or hears
+    """The product name is "test run": every text a new user reads or hears
     in it (the text, the email, the errors, what the voices are told to
     say) and the team's email say "test run", never "sample"."""
     written = {"customer": "Can I come in Friday?", "reply": "Yes, 10am works."}
@@ -1882,3 +1931,166 @@ async def test_a_request_that_loses_the_insert_race(
         assert resp.json()["id"] == first.json()["id"]
     else:
         assert first.json()["id"] not in resp.text
+
+
+async def _browser_talk(session, agent: Agent, said: str | None, ago: int) -> Call:
+    """An ended conversation from the browser, ``ago`` minutes back."""
+    at = datetime.now(timezone.utc) - timedelta(minutes=ago)
+    call = Call(
+        organization_id=agent.organization_id,
+        agent_id=agent.id,
+        transport="browser",
+        direction="inbound",
+        status="completed",
+        end_reason="normal_hangup",
+        provider="browser",
+        voice_config={},
+        max_duration_seconds=240,
+        requested_at=at,
+        answered_at=at,
+        ended_at=at + timedelta(seconds=40),
+        created_at=at,
+        metadata_={"browser_trial": True},
+    )
+    session.add(call)
+    await session.flush()
+    if said is not None:
+        session.add(
+            CallEvent(call_id=call.id, kind="user_turn", payload={"text": said})
+        )
+    await session.commit()
+    return call
+
+
+async def test_after_a_browser_talk_only_the_passed_call_rings_at_once(
+    client, async_session, monkeypatch
+) -> None:
+    woken = []
+    monkeypatch.setattr(welcome_route, "ring_soon", lambda: woken.append(True))
+    org = uuid.uuid4()
+    agent = await _agent(async_session, org)
+    sample = _sample(agent.id, handover=True, after_talk=True)
+    resp = await _post(client, _body(organization_id=str(org), sample=sample))
+    assert resp.status_code == 201, resp.text
+    assert resp.json()["steps"] == ["passed"]
+    due = datetime.fromisoformat(resp.json()["due_at"])
+    assert due <= datetime.now(timezone.utc)
+    assert woken == [True]
+
+
+async def test_after_talk_needs_an_agent_that_passes_calls_on(client) -> None:
+    sample = _sample(uuid.uuid4(), handover=False, after_talk=True)
+    assert (await _post(client, _body(sample=sample))).status_code == 422
+
+
+@pytest.mark.parametrize("said", ["Can I move my cleaning to Friday?", None])
+async def test_the_passed_call_goes_on_from_the_browser_talk(
+    async_session, livekit_mock, said
+) -> None:
+    await _pool(async_session)
+    await _pool(async_session, SPARE_POOL_E164)
+    agent = await _agent(async_session, uuid.uuid4())
+    await _handover_to_own_phone(async_session, agent)
+    await _browser_talk(async_session, agent, "An older question.", ago=9)
+    await _browser_talk(async_session, agent, said, ago=3)
+    other = await _agent(async_session, agent.organization_id, name="Night desk")
+    await _browser_talk(async_session, other, "Asked another agent.", ago=2)
+    await _sample_row(async_session, agent=agent, steps=["passed"])
+
+    assert await worker.dial_next(livekit_mock)
+
+    meta = _dispatched(livekit_mock)
+    assert meta[rules.SAMPLE_STEP_META] == "passed"
+    prompt = meta["system_prompt"]
+    assert agent.system_prompt in prompt
+    assert "An older question." not in prompt
+    assert "Asked another agent." not in prompt
+    if said:
+        assert said in prompt
+    else:
+        assert prompt == prompts.sample_caller_instructions(
+            agent.system_prompt, passed=True
+        )
+
+
+async def test_the_passed_call_waits_until_the_browser_talk_is_closed(
+    async_session, livekit_mock
+) -> None:
+    """Its last words and the free seconds it did not use come with the
+    close."""
+    await _pool(async_session)
+    await _pool(async_session, SPARE_POOL_E164)
+    agent = await _agent(async_session, uuid.uuid4())
+    await _handover_to_own_phone(async_session, agent)
+    talk = await _browser_talk(async_session, agent, None, ago=1)
+    talk.status, talk.end_reason, talk.ended_at = "in_progress", None, None
+    await async_session.commit()
+    row = await _sample_row(async_session, agent=agent, steps=["passed"])
+
+    assert await worker.dial_next(livekit_mock)
+    livekit_mock.dispatch_agent.assert_not_awaited()
+    row = await _reload(async_session, row)
+    assert row.status == "scheduled" and row.attempts == 0
+
+    async_session.add(
+        CallEvent(
+            call_id=talk.id, kind="user_turn", payload={"text": "Put me through."}
+        )
+    )
+    talk.status, talk.end_reason = "completed", "normal_hangup"
+    talk.ended_at = datetime.now(timezone.utc)
+    await async_session.commit()
+    await _make_due(async_session, row)
+    assert await worker.dial_next(livekit_mock)
+    assert "Put me through." in _dispatched(livekit_mock)["system_prompt"]
+
+
+async def test_the_passed_call_rings_before_the_text_and_email_are_written(
+    async_session, monkeypatch
+) -> None:
+    """Writing them takes the model seconds, and the person waits for the
+    ring. With no dial soon, they go anyway."""
+    monkeypatch.setattr(worker, "_write_sample", AsyncMock(return_value=None))
+    agent = await _agent(async_session, uuid.uuid4())
+    row = await _sample_row(
+        async_session, agent=agent, steps=["passed"], email_status="scheduled"
+    )
+    mail = AsyncMock()
+    assert not await worker.send_next_sample_message(mail)
+    await async_session.execute(
+        update(WelcomeCall)
+        .where(WelcomeCall.id == row.id)
+        .values(created_at=datetime.now(timezone.utc) - timedelta(minutes=1))
+    )
+    await async_session.commit()
+    assert await worker.send_next_sample_message(mail)
+
+
+async def test_no_model_runs_for_other_rows_while_a_passed_call_waits(
+    async_session, livekit_mock, monkeypatch
+) -> None:
+    """The loop looks for the passed call again only after the texts, emails
+    and summaries of this tick."""
+    message = AsyncMock(return_value=False)
+    summary = AsyncMock(return_value=False)
+    monkeypatch.setattr(worker, "send_next_sample_message", message)
+    monkeypatch.setattr(worker, "send_next_summary", summary)
+    agent = await _agent(async_session, uuid.uuid4())
+    talk = await _browser_talk(async_session, agent, None, ago=1)
+    talk.status, talk.end_reason, talk.ended_at = "in_progress", None, None
+    await async_session.commit()
+    row = await _sample_row(async_session, agent=agent, steps=["passed"])
+
+    await worker.run_once(livekit_mock, None)
+    message.assert_not_awaited()
+    summary.assert_not_awaited()
+
+    await async_session.execute(
+        update(WelcomeCall)
+        .where(WelcomeCall.id == row.id)
+        .values(created_at=datetime.now(timezone.utc) - timedelta(minutes=1))
+    )
+    await async_session.commit()
+    await worker.run_once(livekit_mock, None)
+    message.assert_awaited()
+    summary.assert_awaited()

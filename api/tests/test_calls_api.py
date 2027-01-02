@@ -25,10 +25,10 @@ from hailhq.core.call_limits import (
 )
 from hailhq.core.call_trial import (
     CALL_TRIAL_LIMIT,
-    CALL_TRIAL_SECONDS,
     UNDIALED_PER_HOUR,
 )
 from hailhq.core.config import settings
+from hailhq.core.free_tests import FREE_CALL_SECONDS
 from hailhq.core.models import (
     Agent,
     ApiKey,
@@ -249,7 +249,7 @@ async def test_post_calls_marketing_with_consent_source_succeeds(
 async def test_post_calls_without_a_number_of_its_own_is_refused(
     client: httpx.AsyncClient,
     async_session: AsyncSession,
-    org_and_key: tuple[str, ApiKey, str],
+    free_org_and_key: tuple[str, ApiKey, str],
     livekit_mock: AsyncMock,
     add_phone_number,
     monkeypatch: pytest.MonkeyPatch,
@@ -262,7 +262,7 @@ async def test_post_calls_without_a_number_of_its_own_is_refused(
 
     intent = AsyncMock()
     monkeypatch.setattr(calls_route, "check_send_intent_released", intent)
-    _, _, plain = org_and_key
+    _, _, plain = free_org_and_key
     pool_pn = await add_phone_number(
         async_session, organization_id=None, e164="+14155550100", is_pool=True
     )
@@ -384,7 +384,7 @@ async def test_trial_call_goes_only_to_a_phone_proved_by_code(
     assert call.metadata_["call_trial"] == "dialed"
     assert call.metadata_[CALL_META_FROM_POOL] is True
     assert call.metadata_[CALL_META_BILLED] is False
-    assert call.max_duration_seconds == CALL_TRIAL_SECONDS
+    assert call.max_duration_seconds == FREE_CALL_SECONDS
     await async_session.refresh(pool_pn)
     assert pool_pn.reserved_call_id == call.id
 
@@ -439,7 +439,7 @@ async def test_a_carried_over_phone_check_gives_no_trial_call(
 async def test_trial_calls_end_at_the_limit(
     client: httpx.AsyncClient,
     async_session: AsyncSession,
-    org_and_key: tuple[str, ApiKey, str],
+    free_org_and_key: tuple[str, ApiKey, str],
     livekit_mock: AsyncMock,
     add_phone_number,
 ) -> None:
@@ -448,7 +448,7 @@ async def test_trial_calls_end_at_the_limit(
     failed dial, one answered that then failed, and one that rang unanswered
     do. Then the refusal says the trial is used and where to get a number,
     without offering it again."""
-    org_id, _, plain = org_and_key
+    org_id, _, plain = free_org_and_key
     pool_pn = await add_phone_number(
         async_session, organization_id=None, e164="+14155550100", is_pool=True
     )
@@ -516,7 +516,7 @@ async def test_trial_calls_end_at_the_limit(
     resp = await client.post("/calls", json=_CALL, headers=headers)
     assert resp.status_code == 422, resp.text
     msg = resp.json()["detail"][0]["msg"]
-    assert f"has used its {CALL_TRIAL_LIMIT} free trial calls" in msg
+    assert "has used its free trial calls" in msg
     assert numbers_page() in msg
     # A call to another phone no longer offers the trial either.
     other = await client.post(
@@ -538,7 +538,9 @@ async def test_trial_calls_to_one_phone_share_one_total(
     )
     first_org, _, _ = await insert_org_and_key(async_session, org_slug="first")
     await _past_trial_calls(async_session, first_org, pool_pn, CALL_TRIAL_LIMIT)
-    org_id, _, plain = await insert_org_and_key(async_session, org_slug="second")
+    org_id, _, plain = await insert_org_and_key(
+        async_session, org_slug="second", initial_credit_cents=0
+    )
     await _prove(async_session, org_id)
     resp = await client.post(
         "/calls", json=_CALL, headers={"Authorization": f"Bearer {plain}"}
@@ -552,14 +554,14 @@ async def test_trial_calls_to_one_phone_share_one_total(
 async def test_one_trial_call_at_a_time(
     client: httpx.AsyncClient,
     async_session: AsyncSession,
-    org_and_key: tuple[str, ApiKey, str],
+    free_org_and_key: tuple[str, ApiKey, str],
     livekit_mock: AsyncMock,
     add_phone_number,
 ) -> None:
     """A workspace places one free trial call at a time: the next one gets
     429 until the first ends. A trial call has no one to hand over to and
     keeps its time limit (no extend_call in the voicebot)."""
-    org_id, _, plain = org_and_key
+    org_id, _, plain = free_org_and_key
     await add_phone_number(
         async_session, organization_id=None, e164="+14155550100", is_pool=True
     )
@@ -583,7 +585,7 @@ async def test_one_trial_call_at_a_time(
 async def test_trial_calls_that_keep_failing_wait_an_hour(
     client: httpx.AsyncClient,
     async_session: AsyncSession,
-    org_and_key: tuple[str, ApiKey, str],
+    free_org_and_key: tuple[str, ApiKey, str],
     livekit_mock: AsyncMock,
     add_phone_number,
     reason: str,
@@ -593,7 +595,7 @@ async def test_trial_calls_that_keep_failing_wait_an_hour(
     after UNDIALED_PER_HOUR in an hour, of the workspace or to the phone from
     another workspace, the next one waits: 429, no dispatch.
     Once the hour has passed, a trial call goes out again."""
-    org_id, _, plain = org_and_key
+    org_id, _, plain = free_org_and_key
     pool_pn = await add_phone_number(
         async_session, organization_id=None, e164="+14155550100", is_pool=True
     )
@@ -664,7 +666,7 @@ class _ApiStopped(BaseException):
 async def test_only_a_started_dial_uses_a_trial_call(
     client: httpx.AsyncClient,
     async_session: AsyncSession,
-    org_and_key: tuple[str, ApiKey, str],
+    free_org_and_key: tuple[str, ApiKey, str],
     livekit_mock: AsyncMock,
     add_phone_number,
     outcome: str,
@@ -674,7 +676,7 @@ async def test_only_a_started_dial_uses_a_trial_call(
     handles the end. A failed dial does: it may have rung."""
     from hailhq.core.livekit import WorkerGaveUp
 
-    org_id, _, plain = org_and_key
+    org_id, _, plain = free_org_and_key
     await add_phone_number(
         async_session, organization_id=None, e164="+14155550100", is_pool=True
     )
@@ -715,7 +717,7 @@ async def test_only_a_started_dial_uses_a_trial_call(
 async def test_trial_calls_count_toward_calls_at_once(
     client: httpx.AsyncClient,
     async_session: AsyncSession,
-    org_and_key: tuple[str, ApiKey, str],
+    free_org_and_key: tuple[str, ApiKey, str],
     livekit_mock: AsyncMock,
     add_phone_number,
     monkeypatch: pytest.MonkeyPatch,
@@ -724,7 +726,7 @@ async def test_trial_calls_count_toward_calls_at_once(
     in the check under the workspace lock as well."""
     from hailhq.api.routes import calls as calls_route
 
-    org_id, _, plain = org_and_key
+    org_id, _, plain = free_org_and_key
     await add_phone_number(
         async_session, organization_id=None, e164="+14155550100", is_pool=True
     )
@@ -745,13 +747,13 @@ async def test_trial_calls_count_toward_calls_at_once(
 async def test_get_call_trial_shows_what_is_left(
     client: httpx.AsyncClient,
     async_session: AsyncSession,
-    org_and_key: tuple[str, ApiKey, str],
+    free_org_and_key: tuple[str, ApiKey, str],
     livekit_mock: AsyncMock,
     add_phone_number,
 ) -> None:
     """GET /calls/trial: calls used and left, one going, and only the phones
     a trial call can reach (a carried-over check is not one)."""
-    org_id, _, plain = org_and_key
+    org_id, _, plain = free_org_and_key
     pool_pn = await add_phone_number(
         async_session, organization_id=None, e164="+14155550100", is_pool=True
     )
@@ -786,7 +788,7 @@ async def test_get_call_trial_shows_what_is_left(
 async def test_a_failed_dial_mark_ends_the_call(
     client: httpx.AsyncClient,
     async_session: AsyncSession,
-    org_and_key: tuple[str, ApiKey, str],
+    free_org_and_key: tuple[str, ApiKey, str],
     livekit_mock: AsyncMock,
     add_phone_number,
     monkeypatch: pytest.MonkeyPatch,
@@ -796,7 +798,7 @@ async def test_a_failed_dial_mark_ends_the_call(
     from hailhq.api.routes import calls as calls_route
     from sqlalchemy import text
 
-    org_id, _, plain = org_and_key
+    org_id, _, plain = free_org_and_key
     pool_pn = await add_phone_number(
         async_session, organization_id=None, e164="+14155550100", is_pool=True
     )
@@ -891,8 +893,9 @@ async def test_post_calls_happy_path_201(
     assert dispatch_kwargs["metadata"]["ai_disclosure"] is True
     # A voicemail gets a message by default: the setting, never the prompt.
     assert dispatch_kwargs["metadata"]["leave_voicemail"] is True
-    # A call without an agent follows the caller's language.
-    assert dispatch_kwargs["metadata"]["follow_caller_language"] is True
+    # A call without an agent stays in its language: the workspace has not
+    # turned following on.
+    assert dispatch_kwargs["metadata"]["follow_caller_language"] is False
 
     # Dispatch alone is not audio readiness. The worker arms AMD before the dial.
     assert dispatch_kwargs["metadata"]["await_agent_ready"] is True
@@ -2603,6 +2606,76 @@ async def test_post_calls_twilio_number_without_trunk_fails_before_room(
     livekit_mock.create_room.assert_not_awaited()
     call = (await async_session.execute(select(Call))).scalar_one()
     assert call.end_reason == "carrier_route_failed"
+
+
+@pytest.mark.parametrize(
+    ("call", "agent", "workspace", "follows"),
+    [
+        # Nothing set anywhere: off.
+        (None, None, None, False),
+        # No agent: the workspace decides.
+        (None, None, False, False),
+        (None, None, True, True),
+        # An agent's setting wins over the workspace's.
+        (None, False, True, False),
+        (None, True, False, True),
+        (None, True, None, True),
+        # The call's own value wins over both.
+        (False, True, True, False),
+        (True, False, False, True),
+        (True, None, None, True),
+        # An explicit null is not a value: the agent's, then the workspace's.
+        ("null", True, False, True),
+        ("null", None, True, True),
+    ],
+)
+async def test_post_calls_follow_caller_language_resolves_call_agent_workspace(
+    client: httpx.AsyncClient,
+    async_session: AsyncSession,
+    org_and_key: tuple[str, ApiKey, str],
+    livekit_mock: AsyncMock,
+    add_phone_number,
+    call: bool | str | None,
+    agent: bool | None,
+    workspace: bool | None,
+    follows: bool,
+) -> None:
+    """The voicebot follows the caller's language only when told true: the
+    call's own value, else its agent's setting, else the workspace's, else
+    off."""
+    org_id, _, plain = org_and_key
+    await add_phone_number(async_session, org_id)
+    if workspace is not None:
+        async_session.add(
+            OrganizationCallSettings(
+                organization_id=org_id, follow_caller_language=workspace
+            )
+        )
+    body: dict = {"to": "+14155559999", "recipient_consent": True}
+    if agent is not None:
+        row = Agent(
+            organization_id=org_id,
+            name="Front desk",
+            system_prompt="Book appointments.",
+            follow_caller_language=agent,
+        )
+        async_session.add(row)
+        await async_session.flush()
+        body["agent_id"] = str(row.id)
+    else:
+        body["system_prompt"] = "Book appointments."
+    await async_session.commit()
+    if call == "null":
+        body["follow_caller_language"] = None
+    elif call is not None:
+        body["follow_caller_language"] = call
+
+    resp = await client.post(
+        "/calls", json=body, headers={"Authorization": f"Bearer {plain}"}
+    )
+    assert resp.status_code == 201, resp.text
+    md = livekit_mock.dispatch_agent.await_args.kwargs["metadata"]
+    assert md["follow_caller_language"] is follows
 
 
 async def test_post_calls_with_agent_id_fills_defaults(

@@ -82,8 +82,7 @@ DIAL_DELAY = timedelta(seconds=45)
 MAX_ATTEMPTS = 2
 # Most new welcome calls scheduled in one hour, across every account. Each new
 # account gets one call, so one person with many free accounts could make Hail
-# call many numbers; this caps that. Normal signups run a few a day, far
-# below it. Above the cap the call is refused and the card still saves.
+# call many numbers; this caps that. Above the cap the call is refused and the card still saves.
 HOURLY_CAP = 20
 # After a call that rang out or reached voicemail. A declined or busy call
 # gets no second dial.
@@ -141,7 +140,7 @@ SAMPLE_ANSWERS = ("ai", "phone_first", "phone")
 # sent again.
 MESSAGE_STATUSES = ("scheduled", "sending", "sent", "skipped", "failed")
 # The most a minute of a sample call may cost Hail at the carrier, in
-# millionths of a US dollar (owner decision): a sample rings in every
+# millionths of a US dollar: a sample rings in every
 # country, through a pool line whose rate to that phone is at most this.
 # Above it, or with no known rate, the call steps are skipped and the text
 # and email still go. Welcome calls keep the sold-country rule.
@@ -154,12 +153,18 @@ STEP_GAP = timedelta(seconds=5)
 MAX_RESTARTS = 1
 
 
-def sample_steps(answer: str | None, handover: bool) -> list[str]:
+def sample_steps(
+    answer: str | None, handover: bool, after_talk: bool = False
+) -> list[str]:
     """The call steps of a sample run, in order. The AI answers: their agent
     calls them, then, with handover on, the passed call. Their phone rings
     first: a sample caller, then their agent, who takes a missed call. Only
-    their phone: a sample caller. No calls: none."""
+    their phone: a sample caller. No calls: none. ``after_talk``: they just
+    talked to their agent from the browser and it passed them on, so only the
+    passed call rings."""
     if answer == "ai":
+        if after_talk and handover:
+            return ["passed"]
         return ["agent", "passed"] if handover else ["agent"]
     if answer == "phone_first":
         return ["caller", "agent"]
@@ -208,6 +213,8 @@ def dispatch_metadata(
     org_name: str = CALLER_NAME,
     ai_line: Mapping[str, Any] | None = None,
     handover_targets: list[dict] | None = None,
+    follow_caller_language: bool = False,
+    max_duration_seconds: int = MAX_DURATION_SECONDS,
 ) -> dict[str, Any]:
     """The voicebot dispatch of a welcome call: the keys ``POST /v1/calls``
     sends, set for Hail's own call. ``WELCOME_CALL_META`` tells the voicebot
@@ -216,7 +223,9 @@ def dispatch_metadata(
     A sample's step (``step``) plays the person's setup: their agent's
     opening line, voice and AI line, the business's name in the AI line,
     and, on the ``agent`` step with handover on, their agent's handover
-    people (``transfer_call`` in sample mode never dials). Never the
+    people (``transfer_call`` in sample mode never dials), and whether it
+    follows the person into other languages. Every other call stays in its
+    one language. Never the
     agent's id: its integration, HTTP and knowledge tools act on real
     systems."""
     targets = handover_targets or []
@@ -230,7 +239,7 @@ def dispatch_metadata(
         CALL_META_FROM_POOL: True,
         "await_agent_ready": True,
         "agent_id": None,
-        "max_duration_seconds": MAX_DURATION_SECONDS,
+        "max_duration_seconds": max_duration_seconds,
         "organization_id": str(organization_id),
         "voice_config": voice if voice is not None else voice_config(),
         "voice_id_explicit": bool((voice or {}).get("voice_id")),
@@ -245,6 +254,7 @@ def dispatch_metadata(
         # it ends no_answer, so the redial runs (api welcome_calls).
         "leave_voicemail": False,
         LINE_TELLS_RECORDING: bool((ai_line or {}).get(LINE_TELLS_RECORDING)),
+        "follow_caller_language": follow_caller_language,
         # Only the tools every call keeps: no texts, emails or transfers from
         # the user's workspace. A sample's agent keeps transfer_call, which
         # never dials in a sample.

@@ -24,11 +24,11 @@ cannot cancel it.
 ## Task 1: Explicit menu state
 
 - [x] Add failing behavioral tests for a multi-stage menu, human greeting,
-  voicemail after a menu, classifier failure, cancellation, and multilingual text.
+      voicemail after a menu, classifier failure, cancellation, and multilingual text.
 - [x] Add `PhoneMenu.observe(text)` and bounded speech classification in
-  `voicebot/hailhq/voicebot/ivr.py`.
+      `voicebot/hailhq/voicebot/ivr.py`.
 - [x] Integrate state into the agent turn and TTS hooks; replace the keypress/VAD
-  handoff with a classified handoff, and suppress unspoken transcript entries.
+      handoff with a classified handoff, and suppress unspoken transcript entries.
 - [x] Run targeted voicebot tests against the isolated database.
 
 ## Task 2: False terminal verdict and caller behavior
@@ -36,7 +36,7 @@ cannot cancel it.
 - [x] Add failing coverage for a business greeting incorrectly labelled unavailable.
 - [x] Recheck unavailable verdicts before hangup; preserve explicit voicemail.
 - [x] Keep complete-menu selection and silence instructions on each menu turn.
-  Correct the outbound support-role closing while preserving inbound service rules.
+      Correct the outbound support-role closing while preserving inbound service rules.
 - [x] Run the full voicebot and core suites, formatting, and lint.
 
 ## Review focus
@@ -66,8 +66,8 @@ cannot cancel it.
 
 ## Atlantis regression verification (2026-10-23)
 
-- Call `435dd50f` received an unavailable verdict
-  for its Atlantis business welcome before the reservation menu arrived.
+- A call received an unavailable verdict
+  for its business welcome before the reservation menu arrived.
 - Added a regression through the real `run_amd` verification and entrypoint:
   the exact recorded welcome stays silent and connected, and the later menu
   remains navigable. Covers IVR, uncertain, and failed verification requests.

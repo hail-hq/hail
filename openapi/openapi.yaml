@@ -19,7 +19,16 @@ paths:
         "Create an agent. Route numbers to it with PATCH /numbers/{id},
         or
 
-        place calls with it via ``agent_id`` on POST /calls."
+        place calls with it via ``agent_id`` on POST /calls.
+
+
+        An agent with email_enabled true gets its own email inbox, named after
+
+        the agent, on the workspace's own domain or else its Hail mail address.
+
+        The response's email_inboxes holds its address; when there is none,
+
+        no_email_inbox_reason says why."
       operationId: create_agent_v1_agents_post
       parameters:
         - name: authorization
@@ -405,7 +414,7 @@ paths:
         \ otherwise Hail refuses the call\nwith 403. Hail also refuses a marketing\
         \ call whose instructions show the\nrecipient did not agree to hear from you.\n\
         \nThe call goes out from a phone number of your own: the one `from` names,\n\
-        or your oldest active number that can place calls. A workspace with none\n\
+        or your oldest active number that can place calls. A new workspace with none\n\
         can place a few free trial calls from a Hail number to its own phone,\nonce\
         \ that phone is verified with a code. Other calls are refused with\n422 and\
         \ the page where you get a number."
@@ -584,7 +593,7 @@ paths:
       description: "Read the workspace's free trial calls.
 
 
-        A workspace with no number of its own that can place calls can place a
+        A new workspace with no number of its own that can place calls can place a
 
         few free trial calls from a Hail number, only to a phone it verified
 
@@ -592,9 +601,9 @@ paths:
 
         going, and the phones a trial call can reach. ``available`` is false
 
-        while the workspace has a number of its own (POST /calls uses it, or
+        when POST /calls would not make a trial call, for example because the
 
-        asks for it in ``from``)."
+        workspace has a number of its own."
       operationId: get_call_trial_v1_calls_trial_get
       parameters:
         - name: authorization
@@ -970,7 +979,9 @@ paths:
 
         organization may hold at most 50 unused, unexpired links. For a
 
-        `knowledge_document`, `max_bytes` is the workspace's file limit.
+        `knowledge_document`, `max_bytes` is the largest file this link takes.
+
+        Send a larger one with `POST /v1/knowledge/uploads`.
 
 
         For `sms_evidence` the PUT also answers with `url`, the public link for
@@ -2922,9 +2933,15 @@ paths:
 
         `connect_agent_id` names the agent that answers the number once it is
 
-        bought. The setup saved at signup never goes on that number: it waits
+        bought. `call_flow` says what happens when someone calls it, such as
 
-        for the next one."
+        ringing a phone first: the agent then answers its texts only. With
+
+        either, the setup saved at signup never goes on that number: it waits
+
+        for the next one. Change them with
+
+        PATCH /numbers/pending-purchases/{purchase_id}."
       operationId: create_pending_purchase_v1_numbers_pending_purchases_post
       parameters:
         - name: authorization
@@ -2978,8 +2995,81 @@ paths:
         "422":
           description:
             The number needs no documents, cannot be bought this way, or
-            not for this subject, or the agent is not one of the workspace's.
+            not for this subject, or the agent or the call flow is refused.
   /v1/numbers/pending-purchases/{purchase_id}:
+    patch:
+      tags:
+        - numbers
+      summary: Update Pending Purchase
+      description: "Change who answers a number while Hail waits to buy it.
+
+
+        `connect_agent_id` and `call_flow` mean what they do in
+
+        POST /numbers/pending-purchases. Only the ones you send change, and null
+
+        removes one. This never starts a stopped purchase again. Once the number
+
+        is bought, use PATCH /numbers/{number_id} and
+
+        PUT /numbers/{number_id}/call-flow."
+      operationId: update_pending_purchase_v1_numbers_pending_purchases__purchase_id__patch
+      parameters:
+        - name: purchase_id
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+            title: Purchase Id
+        - name: authorization
+          in: header
+          required: false
+          schema:
+            anyOf:
+              - type: string
+              - type: "null"
+            title: Authorization
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/PendingPurchaseUpdate"
+      responses:
+        "200":
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/PendingPurchase"
+        "429":
+          description:
+            Rate limited. This caller exceeded the general request-rate
+            ceiling. Retry after the Retry-After header (seconds).
+          headers:
+            Retry-After:
+              description: Seconds to wait before retrying.
+              schema:
+                type: integer
+            RateLimit-Limit:
+              description: The request ceiling for the current window.
+              schema:
+                type: integer
+            RateLimit-Remaining:
+              description: Requests remaining in the current window.
+              schema:
+                type: integer
+            RateLimit-Reset:
+              description: Seconds until the current window resets.
+              schema:
+                type: integer
+        "404":
+          description: The pending purchase does not exist, or it stopped.
+        "409":
+          description: The number is bought already.
+        "422":
+          description: The agent or the call flow is refused.
     delete:
       tags:
         - numbers
@@ -3035,6 +3125,248 @@ paths:
           description: The pending purchase does not exist.
         "409":
           description: The number is bought already.
+        "422":
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/HTTPValidationError"
+  /v1/numbers/hold:
+    get:
+      tags:
+        - numbers
+      summary: Get Number Hold
+      description:
+        "The number your workspace has on hold, and how long it still has.
+
+
+        A hold that ended stays here with `active: false` until you hold another
+
+        number or buy this one: the number is back on sale."
+      operationId: get_number_hold_v1_numbers_hold_get
+      parameters:
+        - name: authorization
+          in: header
+          required: false
+          schema:
+            anyOf:
+              - type: string
+              - type: "null"
+            title: Authorization
+      responses:
+        "200":
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/NumberHoldState"
+        "429":
+          description:
+            Rate limited. This caller exceeded the general request-rate
+            ceiling. Retry after the Retry-After header (seconds).
+          headers:
+            Retry-After:
+              description: Seconds to wait before retrying.
+              schema:
+                type: integer
+            RateLimit-Limit:
+              description: The request ceiling for the current window.
+              schema:
+                type: integer
+            RateLimit-Remaining:
+              description: Requests remaining in the current window.
+              schema:
+                type: integer
+            RateLimit-Reset:
+              description: Seconds until the current window resets.
+              schema:
+                type: integer
+        "422":
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/HTTPValidationError"
+    put:
+      tags:
+        - numbers
+      summary: Put Number Hold
+      description:
+        "Keep a quoted number for your workspace for a few minutes before
+        you buy.
+
+
+        While it is on hold, no other workspace sees it in a search or can buy
+
+        it. With `exclusive: true` the carrier keeps it too, so nobody anywhere
+
+        can buy it. A workspace holds one number at a time: another one ends the
+
+        hold before it. Asking again for a number still on hold changes nothing,
+
+        so its time never starts over. Nothing is charged, and you can buy a
+
+        number without a hold: POST /numbers, as usual.
+
+
+        Only a number you can buy now can be held. One that needs a verification
+
+        first waits with POST /numbers/pending-purchases."
+      operationId: put_number_hold_v1_numbers_hold_put
+      parameters:
+        - name: authorization
+          in: header
+          required: false
+          schema:
+            anyOf:
+              - type: string
+              - type: "null"
+            title: Authorization
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/NumberHoldRequest"
+      responses:
+        "200":
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/NumberHoldResponse"
+        "429":
+          description:
+            Rate limited. This caller exceeded the general request-rate
+            ceiling. Retry after the Retry-After header (seconds).
+          headers:
+            Retry-After:
+              description: Seconds to wait before retrying.
+              schema:
+                type: integer
+            RateLimit-Limit:
+              description: The request ceiling for the current window.
+              schema:
+                type: integer
+            RateLimit-Remaining:
+              description: Requests remaining in the current window.
+              schema:
+                type: integer
+            RateLimit-Reset:
+              description: Seconds until the current window resets.
+              schema:
+                type: integer
+        "404":
+          description: The quote does not exist for this organization.
+        "409":
+          description: The quote expired, or the number is taken.
+        "422":
+          description: The number needs a verification first, or our team orders it.
+    delete:
+      tags:
+        - numbers
+      summary: Release Number Hold
+      description: "Give the number on hold back: it is on sale again at once.
+
+
+        With nothing on hold, this does nothing."
+      operationId: release_number_hold_v1_numbers_hold_delete
+      parameters:
+        - name: authorization
+          in: header
+          required: false
+          schema:
+            anyOf:
+              - type: string
+              - type: "null"
+            title: Authorization
+      responses:
+        "204":
+          description: Successful Response
+        "429":
+          description:
+            Rate limited. This caller exceeded the general request-rate
+            ceiling. Retry after the Retry-After header (seconds).
+          headers:
+            Retry-After:
+              description: Seconds to wait before retrying.
+              schema:
+                type: integer
+            RateLimit-Limit:
+              description: The request ceiling for the current window.
+              schema:
+                type: integer
+            RateLimit-Remaining:
+              description: Requests remaining in the current window.
+              schema:
+                type: integer
+            RateLimit-Reset:
+              description: Seconds until the current window resets.
+              schema:
+                type: integer
+        "422":
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/HTTPValidationError"
+  /v1/numbers/hold/extend:
+    post:
+      tags:
+        - numbers
+      summary: Extend Number Hold
+      description: "Keep the number on hold while a payment page is open.
+
+
+        Call it right before you send the buyer to pay. It makes the hold last
+
+        long enough for a checkout, and never shortens it."
+      operationId: extend_number_hold_v1_numbers_hold_extend_post
+      parameters:
+        - name: authorization
+          in: header
+          required: false
+          schema:
+            anyOf:
+              - type: string
+              - type: "null"
+            title: Authorization
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/NumberHoldExtend"
+      responses:
+        "200":
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/NumberHoldResponse"
+        "429":
+          description:
+            Rate limited. This caller exceeded the general request-rate
+            ceiling. Retry after the Retry-After header (seconds).
+          headers:
+            Retry-After:
+              description: Seconds to wait before retrying.
+              schema:
+                type: integer
+            RateLimit-Limit:
+              description: The request ceiling for the current window.
+              schema:
+                type: integer
+            RateLimit-Remaining:
+              description: Requests remaining in the current window.
+              schema:
+                type: integer
+            RateLimit-Reset:
+              description: Seconds until the current window resets.
+              schema:
+                type: integer
+        "409":
+          description: You do not hold this number now.
         "422":
           description: Validation Error
           content:
@@ -3593,6 +3925,25 @@ paths:
           description:
             "Channels the number must support: voice, sms, or both (repeat
             the parameter). Default both. Send the same capabilities to POST /numbers/quotes."
+        - name: stock
+          in: query
+          required: false
+          schema:
+            type: boolean
+            description:
+              "Check that each place has numbers in stock. Default true.
+              With false the answer comes much sooner and a place may have no numbers:
+              POST /numbers/quotes shows if it has. Use it for a city's own name. A
+              nickname (NYC) or a part of a city (Brooklyn) needs the full search, and
+              so does any text that gets an empty list."
+            default: true
+            title: Stock
+          description:
+            "Check that each place has numbers in stock. Default true. With
+            false the answer comes much sooner and a place may have no numbers: POST
+            /numbers/quotes shows if it has. Use it for a city's own name. A nickname
+            (NYC) or a part of a city (Brooklyn) needs the full search, and so does
+            any text that gets an empty list."
         - name: authorization
           in: header
           required: false
@@ -4186,13 +4537,13 @@ paths:
 
         many codes go to one phone, how many one workspace or person sends, and
 
-        how many go out across all workspaces, over an hour and over a day. Past
+        how many go out across all workspaces. Past a limit, the `429` says when
 
-        a limit, the `429` says when to try again, and `Retry-After` gives the
+        to try again, and `Retry-After` gives the wait in seconds. A `429` also
 
-        wait in seconds. A `429` also comes while a code call is still ringing.
+        comes while a code call is still ringing. Confirm the code with
 
-        Confirm the code with `POST /v1/phone-checks/{id}/confirm`.
+        `POST /v1/phone-checks/{id}/confirm`.
 
 
         `last_send` is `unconfirmed` when the carrier did not answer in time:
@@ -5355,11 +5706,11 @@ paths:
 
         confirmed; until then the new phone shows as pending_phone. Asking
 
-        again for the verified phone drops the waiting new phone. A
+        again for the verified phone drops the waiting new phone. Past the limit
 
-        workspace or a phone gets at most 5 codes in 24 hours. Code texts are
+        on codes, the `429` says when to try again. Code texts are free, need no
 
-        free, need no credits and do not count as trial texts. Console sessions only."
+        credits and do not count as trial texts. Console sessions only."
       operationId: start_sms_trial_phone_v1_sms_trial_phone_post
       parameters:
         - name: authorization
@@ -5385,10 +5736,10 @@ paths:
                 $ref: "#/components/schemas/SmsTrialResponse"
         "429":
           description:
-            The workspace asked for, or the phone got, 5 codes in the last
-            24 hours, or too many codes went out. Retry-After gives the wait in seconds.
-            Rate limited. This caller exceeded the general request-rate ceiling. Retry
-            after the Retry-After header (seconds).
+            The workspace asked for, or the phone got, many codes in a
+            short time, or too many codes went out. Retry-After gives the wait in
+            seconds. Rate limited. This caller exceeded the general request-rate ceiling.
+            Retry after the Retry-After header (seconds).
           headers:
             Retry-After:
               description: Seconds to wait before retrying.
@@ -5420,7 +5771,7 @@ paths:
         "502":
           description:
             The carrier did not answer. The code may still arrive and counts
-            toward the 5 codes.
+            toward the limit on codes.
   /v1/sms/trial/phone/confirm:
     post:
       tags:
@@ -6994,9 +7345,12 @@ paths:
 
         send the file, and call `POST /v1/knowledge/uploads/{id}/complete`.
 
-        Sign requests until `expires_at` (15 minutes). Without a browser, use
+        The upload expires at `expires_at` (15 minutes); each signed request
 
-        an upload link (`POST /v1/uploads`) instead."
+        renews that, up to one hour in all (longer for a file over 450 MB). Without
+        a browser, use an upload
+
+        link (`POST /v1/uploads`) instead."
       operationId: create_knowledge_upload
       parameters:
         - name: authorization
@@ -7078,7 +7432,11 @@ paths:
 
         the rest: storage refuses any other size. The URL works for 5 minutes
 
-        at most, never past the upload's `expires_at`."
+        at most. Signing also renews the upload: 15 more minutes, up to one
+
+        hour after it started, longer for a file over 450 MB (all of that time
+
+        at once for a whole-file `PUT` over 25 MB)."
       operationId: sign_knowledge_upload
       parameters:
         - name: upload_id
@@ -7655,6 +8013,131 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/ProviderValidateResult"
+        "429":
+          description:
+            Rate limited. This caller exceeded the general request-rate
+            ceiling. Retry after the Retry-After header (seconds).
+          headers:
+            Retry-After:
+              description: Seconds to wait before retrying.
+              schema:
+                type: integer
+            RateLimit-Limit:
+              description: The request ceiling for the current window.
+              schema:
+                type: integer
+            RateLimit-Remaining:
+              description: Requests remaining in the current window.
+              schema:
+                type: integer
+            RateLimit-Reset:
+              description: Seconds until the current window resets.
+              schema:
+                type: integer
+        "422":
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/HTTPValidationError"
+  /v1/call-settings:
+    get:
+      tags:
+        - call-settings
+      summary: Read Call Settings
+      description:
+        "Read the workspace's call settings: caller language, recording,
+        time
+
+        limit and AI line.
+
+
+        An agent's own setting and a call's own value win over each of these."
+      operationId: get_call_settings
+      parameters:
+        - name: authorization
+          in: header
+          required: false
+          schema:
+            anyOf:
+              - type: string
+              - type: "null"
+            title: Authorization
+      responses:
+        "200":
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/CallSettingsResponse"
+        "429":
+          description:
+            Rate limited. This caller exceeded the general request-rate
+            ceiling. Retry after the Retry-After header (seconds).
+          headers:
+            Retry-After:
+              description: Seconds to wait before retrying.
+              schema:
+                type: integer
+            RateLimit-Limit:
+              description: The request ceiling for the current window.
+              schema:
+                type: integer
+            RateLimit-Remaining:
+              description: Requests remaining in the current window.
+              schema:
+                type: integer
+            RateLimit-Reset:
+              description: Seconds until the current window resets.
+              schema:
+                type: integer
+        "422":
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/HTTPValidationError"
+    patch:
+      tags:
+        - call-settings
+      summary: Update Call Settings
+      description:
+        "Change the workspace's call settings. Only the fields you send
+        change.
+
+
+        Workspace owners and admins only (403 otherwise). An AI line that does
+
+        not tell the person they are talking to an AI is refused (422), and so
+
+        is a new line while the check cannot run (503); nothing is saved then.
+
+        Turning recording on where the server cannot record is refused (409).
+
+        New calls use the new settings; live calls keep theirs."
+      operationId: update_call_settings
+      parameters:
+        - name: authorization
+          in: header
+          required: false
+          schema:
+            anyOf:
+              - type: string
+              - type: "null"
+            title: Authorization
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/CallSettingsUpdate"
+      responses:
+        "200":
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/CallSettingsResponse"
         "429":
           description:
             Rate limited. This caller exceeded the general request-rate
@@ -9929,6 +10412,8 @@ paths:
           description:
             The workspace's plan does not include it, or has no room for
             another connected tool.
+        "502":
+          description: The sign-in service did not answer.
         "503":
           description: Integrations are not set up on this server.
         "422":
@@ -9944,7 +10429,16 @@ paths:
       summary: Create Connection
       description: "Save the connection the sign-in window made. It replaces the
 
-        workspace's earlier connection to the same tool."
+        workspace's earlier connection to the same tool.
+
+
+        A sign-in that covers several accounts answers ``needs_account``: list
+
+        them with GET /integrations/connections/{id}/accounts and pick one with
+
+        PATCH /integrations/connections/{id}. With one account, that one is
+
+        used."
       operationId: createIntegrationConnection
       parameters:
         - name: provider
@@ -10002,7 +10496,11 @@ paths:
         "409":
           description: The connection is saved elsewhere.
         "422":
-          description: The connection is not this workspace's.
+          description:
+            The connection is not this workspace's, or its sign-in covers
+            no account.
+        "502":
+          description: The sign-in service did not answer.
   /v1/integrations/connections:
     get:
       tags:
@@ -10053,7 +10551,143 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/HTTPValidationError"
+  /v1/integrations/connections/{connection_id}/accounts:
+    get:
+      tags:
+        - integrations
+      summary: List Accounts
+      description:
+        "The accounts one sign-in covers, to pick the one your agents work
+        in.
+
+
+        Empty for a tool whose sign-in is always one account."
+      operationId: listIntegrationAccounts
+      parameters:
+        - name: connection_id
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+            title: Connection Id
+        - name: authorization
+          in: header
+          required: false
+          schema:
+            anyOf:
+              - type: string
+              - type: "null"
+            title: Authorization
+      responses:
+        "200":
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/IntegrationAccountListResponse"
+        "429":
+          description:
+            Rate limited. This caller exceeded the general request-rate
+            ceiling. Retry after the Retry-After header (seconds).
+          headers:
+            Retry-After:
+              description: Seconds to wait before retrying.
+              schema:
+                type: integer
+            RateLimit-Limit:
+              description: The request ceiling for the current window.
+              schema:
+                type: integer
+            RateLimit-Remaining:
+              description: Requests remaining in the current window.
+              schema:
+                type: integer
+            RateLimit-Reset:
+              description: Seconds until the current window resets.
+              schema:
+                type: integer
+        "404":
+          description: No such connection in this workspace.
+        "502":
+          description: The list of accounts did not load.
+        "503":
+          description: Integrations are not set up on this server.
+        "422":
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/HTTPValidationError"
   /v1/integrations/connections/{connection_id}:
+    patch:
+      tags:
+        - integrations
+      summary: Update Connection
+      description:
+        Pick the account your agents work in, for a sign-in that covers
+        several.
+      operationId: updateIntegrationConnection
+      parameters:
+        - name: connection_id
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+            title: Connection Id
+        - name: authorization
+          in: header
+          required: false
+          schema:
+            anyOf:
+              - type: string
+              - type: "null"
+            title: Authorization
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/IntegrationConnectionUpdate"
+      responses:
+        "200":
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/IntegrationConnectionResponse"
+        "429":
+          description:
+            Rate limited. This caller exceeded the general request-rate
+            ceiling. Retry after the Retry-After header (seconds).
+          headers:
+            Retry-After:
+              description: Seconds to wait before retrying.
+              schema:
+                type: integer
+            RateLimit-Limit:
+              description: The request ceiling for the current window.
+              schema:
+                type: integer
+            RateLimit-Remaining:
+              description: Requests remaining in the current window.
+              schema:
+                type: integer
+            RateLimit-Reset:
+              description: Seconds until the current window resets.
+              schema:
+                type: integer
+        "404":
+          description: No such connection in this workspace.
+        "409":
+          description: The connection changed meanwhile.
+        "422":
+          description: The account is not part of the sign-in.
+        "502":
+          description: The list of accounts did not load.
+        "503":
+          description: Integrations are not set up on this server.
     delete:
       tags:
         - integrations
@@ -10062,7 +10696,12 @@ paths:
         "Disconnect: the stored sign-in is deleted and agents stop using
         the
 
-        tool's tools."
+        tool's tools.
+
+
+        A tool that lists Hail as an installed app also removes it from the
+
+        account your agents worked in."
       operationId: deleteIntegrationConnection
       parameters:
         - name: connection_id
@@ -10106,6 +10745,8 @@ paths:
                 type: integer
         "404":
           description: No such connection in this workspace.
+        "502":
+          description: The sign-in service did not answer.
         "503":
           description: Integrations are not set up on this server.
         "422":
@@ -10223,10 +10864,11 @@ components:
           type: boolean
           title: Follow Caller Language
           description:
-            Answer in the caller's language when they switch to another
+            "Answer in the caller's language when they switch to another
             one the call can hear and speak (see https://hail.so/docs/languages#calls-in-more-than-one-language).
-            On by default. False keeps every call in the language in voice_config.
-          default: true
+            Off by default: every call stays in the language in voice_config until
+            the person asks for another one."
+          default: false
         ai_disclosure_line:
           anyOf:
             - type: string
@@ -10253,11 +10895,12 @@ components:
           description:
             "Agent tools to allow. Omitted: every tool the organization's
             channels support. Empty list: only the tools every call keeps (end_call,
-            extend_call, send_dtmf and wait_for_other_party, plus reached_voicemail
-            and opt_out_of_calls on calls Hail places, Hail's settings guide when
-            a workspace member is on the line, and search_knowledge when the agent
-            answers from the knowledge base). HTTP tools and integration_tools stay
-            on with any list."
+            extend_call, send_dtmf, switch_language and wait_for_other_party, plus
+            reached_voicemail and opt_out_of_calls on calls Hail places, Hail's settings
+            guide when a workspace member is on the line, send_setup_steps on a free
+            conversation from the browser, and search_knowledge when the agent answers
+            from the knowledge base). HTTP tools and integration_tools stay on with
+            any list."
         max_duration_seconds:
           anyOf:
             - type: integer
@@ -10296,7 +10939,13 @@ components:
         email_enabled:
           type: boolean
           title: Email Enabled
-          description: Answer email on addresses that route email to this agent.
+          description:
+            "Answer email on addresses that route email to this agent.
+            While true, a new agent gets its own email inbox, named after it; false
+            creates none. That email inbox answers anyone: every sender gets a reply,
+            the agent can use its tools for them (the team directory is left out for
+            senders outside the workspace), and each reply is charged. PATCH /email-inboxes/{id}
+            with agent_scope members limits it to the workspace's members."
           default: true
         knowledge:
           type: boolean
@@ -10381,6 +11030,32 @@ components:
         can
 
         place calls with via ``agent_id``."
+    AgentEmailInbox:
+      properties:
+        id:
+          type: string
+          format: uuid
+          title: Id
+          description: The email inbox's id.
+        address:
+          type: string
+          title: Address
+          description: The address people write to.
+        agent_scope:
+          type: string
+          enum:
+            - members
+            - anyone
+          title: Agent Scope
+          description:
+            "Who the agent answers at this address: members (workspace
+            members, and people replying to mail the agent sent) or anyone."
+      type: object
+      required:
+        - id
+        - address
+        - agent_scope
+      title: AgentEmailInbox
     AgentListResponse:
       properties:
         items:
@@ -10440,8 +11115,9 @@ components:
           description:
             Whether calls answer in the caller's language when they switch
             to another one the call can hear and speak (see https://hail.so/docs/languages#calls-in-more-than-one-language).
-            False keeps every call in the language in voice_config.
-          default: true
+            False keeps every call in the language in voice_config until the person
+            asks for another one.
+          default: false
         ai_disclosure_line:
           anyOf:
             - type: string
@@ -10490,6 +11166,26 @@ components:
           title: Email Enabled
           description: Whether the agent answers email.
           default: true
+        email_inboxes:
+          items:
+            $ref: "#/components/schemas/AgentEmailInbox"
+          type: array
+          title: Email Inboxes
+          description: The email inboxes this agent answers, oldest first.
+        no_email_inbox_reason:
+          anyOf:
+            - type: string
+              enum:
+                - email_off
+                - plan_limit
+                - unavailable
+            - type: "null"
+          title: No Email Inbox Reason
+          description:
+            "Only on the response to POST /agents, when the new agent got
+            no email inbox of its own: email_off (created with email_enabled false),
+            plan_limit (the plan allows no more email inboxes), or unavailable (no
+            email inbox could be made now). Null when it got one, listed in email_inboxes."
         knowledge:
           type: boolean
           title: Knowledge
@@ -10625,7 +11321,8 @@ components:
           description:
             Whether calls answer in the caller's language when they switch
             to another one the call can hear and speak (see https://hail.so/docs/languages#calls-in-more-than-one-language).
-            False keeps every call in the language in voice_config.
+            False keeps every call in the language in voice_config until the person
+            asks for another one.
         ai_disclosure_line:
           anyOf:
             - type: string
@@ -10650,11 +11347,12 @@ components:
           title: Tools
           description:
             New allowed tools; null allows every tool. Calls always keep
-            end_call, extend_call, send_dtmf and wait_for_other_party, plus reached_voicemail
-            and opt_out_of_calls on calls Hail places, Hail's settings guide when
-            a workspace member is on the line, and search_knowledge when the agent
-            answers from the knowledge base. HTTP tools and integration_tools stay
-            on with any list.
+            end_call, extend_call, send_dtmf, switch_language and wait_for_other_party,
+            plus reached_voicemail and opt_out_of_calls on calls Hail places, Hail's
+            settings guide when a workspace member is on the line, send_setup_steps
+            on a free conversation from the browser, and search_knowledge when the
+            agent answers from the knowledge base. HTTP tools and integration_tools
+            stay on with any list.
         max_duration_seconds:
           anyOf:
             - type: integer
@@ -10836,8 +11534,8 @@ components:
             "Caller-id phone number, E.164 format. Must be a number owned
             by the organization with the voice capability. Omitted: the organization's
             oldest active number with the voice capability. A number on a connected
-            phone system is used only when from names it. An organization with none
-            can place a few free trial calls from a Hail number to its own phone,
+            phone system is used only when from names it. A new organization with
+            none can place a few free trial calls from a Hail number to its own phone,
             once that phone is verified with a code. Other calls fail with 422, which
             says what to do next."
         system_prompt:
@@ -10903,14 +11601,16 @@ components:
             up without a message."
           default: true
         follow_caller_language:
-          type: boolean
+          anyOf:
+            - type: boolean
+            - type: "null"
           title: Follow Caller Language
           description:
-            Answer in the caller's language when they switch to another
+            "Answer in the caller's language when they switch to another
             one the call can hear and speak (see https://hail.so/docs/languages#calls-in-more-than-one-language).
-            On by default; omitted, the agent's setting. False keeps the call in the
-            language in voice_config.
-          default: true
+            Omitted or null: the agent's setting, else the workspace's (off unless
+            turned on). False keeps the call in the language in voice_config until
+            the person asks for another one."
         voice_config:
           $ref: "#/components/schemas/VoiceConfig"
           description:
@@ -10939,13 +11639,14 @@ components:
           description:
             "Agent tools to allow on this call. Omitted: every tool the
             organization's configured channels support (new channels appear automatically).
-            Empty list: only the tools every call keeps (end_call, extend_call, send_dtmf
-            and wait_for_other_party, plus reached_voicemail and opt_out_of_calls
+            Empty list: only the tools every call keeps (end_call, extend_call, send_dtmf,
+            switch_language and wait_for_other_party, plus reached_voicemail and opt_out_of_calls
             on calls Hail places, Hail's settings guide when a workspace member is
-            on the line, and search_knowledge when the agent answers from the knowledge
-            base). A saved agent's HTTP tools and integration tools (the agent's
-            integration_tools) stay on with any list. Tool names are validated against
-            the server's registry."
+            on the line, send_setup_steps on a free conversation from the browser,
+            and search_knowledge when the agent answers from the knowledge base).
+            A saved agent's HTTP tools and integration tools (the agent's integration_tools)
+            stay on with any list. Tool names are validated against the server's
+            registry."
         context:
           anyOf:
             - type: string
@@ -11189,6 +11890,116 @@ components:
         - answered_at
         - ended_at
       title: CallResponse
+    CallSettingsResponse:
+      properties:
+        follow_caller_language:
+          type: boolean
+          title: Follow Caller Language
+          description:
+            Calls without an agent answer in the caller's language when
+            they switch to another one the call can hear and speak (see https://hail.so/docs/languages#calls-in-more-than-one-language).
+            Off by default. An agent's calls use the agent's own setting.
+        recording_enabled:
+          type: boolean
+          title: Recording Enabled
+          description:
+            Calls are recorded unless an agent or the call says otherwise.
+            Recording is included in the call price.
+        recording_available:
+          type: boolean
+          title: Recording Available
+          description: Whether this server can record calls at all.
+        recording_retention_days:
+          type: integer
+          title: Recording Retention Days
+          description: "Days a recording is kept: 7, 30 or 365."
+        max_duration_seconds:
+          anyOf:
+            - type: integer
+            - type: "null"
+          title: Max Duration Seconds
+          description:
+            "Soft cap per call in seconds (60..3600) for agents without
+            their own limit. Null: the default (default_max_duration_seconds)."
+        default_max_duration_seconds:
+          type: integer
+          title: Default Max Duration Seconds
+          description: The limit a call gets when no one set one.
+        ai_disclosure_line:
+          anyOf:
+            - type: string
+            - type: "null"
+          title: Ai Disclosure Line
+          description:
+            "The workspace AI line. '{org}' is replaced by the organization's
+            name. Null: the built-in line for the call's direction. An agent's own
+            line wins."
+      type: object
+      required:
+        - follow_caller_language
+        - recording_enabled
+        - recording_available
+        - recording_retention_days
+        - max_duration_seconds
+        - default_max_duration_seconds
+        - ai_disclosure_line
+      title: CallSettingsResponse
+      description:
+        "The workspace's call settings (``GET /call-settings``). An agent's
+        own
+
+        setting and a call's own value win over each of them."
+    CallSettingsUpdate:
+      properties:
+        follow_caller_language:
+          anyOf:
+            - type: boolean
+            - type: "null"
+          title: Follow Caller Language
+          description:
+            Whether calls without an agent answer in the caller's language
+            when they switch to another one the call can hear and speak.
+        recording_enabled:
+          anyOf:
+            - type: boolean
+            - type: "null"
+          title: Recording Enabled
+          description: Whether the workspace's calls are recorded.
+        recording_retention_days:
+          anyOf:
+            - type: integer
+              enum:
+                - 7
+                - 30
+                - 365
+            - type: "null"
+          title: Recording Retention Days
+          description: "Days a recording is kept: 7, 30 or 365."
+        max_duration_seconds:
+          anyOf:
+            - type: integer
+              maximum: 3600.0
+              minimum: 60.0
+            - type: "null"
+          title: Max Duration Seconds
+          description:
+            Soft cap per call in seconds (60..3600) for agents without
+            their own limit. Null returns to the default.
+        ai_disclosure_line:
+          anyOf:
+            - type: string
+              maxLength: 300
+            - type: "null"
+          title: Ai Disclosure Line
+          description:
+            "The workspace AI line. '{org}' is replaced by the organization's
+            name. It must tell the person they are talking to an AI: Hail checks it
+            on save and refuses one that does not. Null, empty or only spaces returns
+            to the built-in line."
+      additionalProperties: false
+      type: object
+      title: CallSettingsUpdate
+      description: "``PATCH /call-settings``: only the fields you send change."
     CallTranscriptTurn:
       properties:
         role:
@@ -11239,7 +12050,9 @@ components:
         in_progress:
           type: boolean
           title: In Progress
-          description: True while one of its trial calls is still going.
+          description:
+            True while a trial call must wait for another free call of
+            the workspace to end.
         phones:
           items:
             type: string
@@ -14387,6 +15200,40 @@ components:
         - timeout_seconds
         - wait_message
       title: HttpToolOut
+    IntegrationAccount:
+      properties:
+        id:
+          type: string
+          title: Id
+          description: The tool's own id for the account.
+        name:
+          type: string
+          title: Name
+          description: The account's name in the tool.
+        detail:
+          type: string
+          title: Detail
+          description:
+            What tells apart two accounts with one name, such as the address.
+            Empty when the tool has none.
+      type: object
+      required:
+        - id
+        - name
+        - detail
+      title: IntegrationAccount
+    IntegrationAccountListResponse:
+      properties:
+        items:
+          items:
+            $ref: "#/components/schemas/IntegrationAccount"
+          type: array
+          title: Items
+          description: Accounts the connection's sign-in covers, by name.
+      type: object
+      required:
+        - items
+      title: IntegrationAccountListResponse
     IntegrationCatalogItem:
       properties:
         id:
@@ -14515,6 +15362,21 @@ components:
           description:
             The account you signed in with, as the tool names it (a subdomain
             or an email address). Empty when the tool did not say.
+        account_id:
+          anyOf:
+            - type: string
+            - type: "null"
+          title: Account Id
+          description:
+            The tool's own id for that account, when one sign-in can cover
+            several. Null for other tools, and until you pick an account.
+        needs_account:
+          type: boolean
+          title: Needs Account
+          description:
+            "True when the sign-in covers several accounts and you have
+            not picked the one your agents work in. The tools stay off until you do:
+            PATCH /v1/integrations/connections/{id}."
         tools:
           items:
             type: string
@@ -14535,9 +15397,24 @@ components:
         - provider_name
         - auth_method
         - account
+        - account_id
+        - needs_account
         - tools
         - created_at
       title: IntegrationConnectionResponse
+    IntegrationConnectionUpdate:
+      properties:
+        account_id:
+          type: string
+          maxLength: 255
+          minLength: 1
+          title: Account Id
+          description: Id of the account your agents work in, from GET /v1/integrations/connections/{id}/accounts.
+      additionalProperties: false
+      type: object
+      required:
+        - account_id
+      title: IntegrationConnectionUpdate
     KeptDocumentAnswer:
       properties:
         option:
@@ -15151,6 +16028,88 @@ components:
         - quote_id
         - country_code
       title: NumberAcquireRequest
+    NumberHoldExtend:
+      properties:
+        e164:
+          type: string
+          pattern: ^\+[1-9][0-9]{1,14}$
+          title: E164
+          description: The number you have on hold, E.164 format.
+      additionalProperties: false
+      type: object
+      required:
+        - e164
+      title: NumberHoldExtend
+    NumberHoldRequest:
+      properties:
+        quote_id:
+          type: string
+          format: uuid
+          title: Quote Id
+          description: The quote of the number to hold, from POST /numbers/quotes.
+      additionalProperties: false
+      type: object
+      required:
+        - quote_id
+      title: NumberHoldRequest
+    NumberHoldResponse:
+      properties:
+        e164:
+          type: string
+          title: E164
+          description: The number, E.164 format.
+        country_code:
+          type: string
+          title: Country Code
+          description: ISO 3166-1 alpha-2 country of the number.
+        number_type:
+          type: string
+          title: Number Type
+          description: "The number type: local, mobile, toll_free or national."
+        expires_at:
+          type: string
+          format: date-time
+          title: Expires At
+          description: When the hold ends, or ended. The number is then on sale again.
+        seconds_left:
+          type: integer
+          title: Seconds Left
+          description:
+            Seconds until `expires_at` by the server's clock, 0 once it
+            ended. Count down from this, so a wrong clock on the buyer's device changes
+            nothing.
+        active:
+          type: boolean
+          title: Active
+          description: The number is on hold for you now.
+        exclusive:
+          type: boolean
+          title: Exclusive
+          description:
+            "The carrier keeps the number too, so nobody can buy it anywhere.
+            False: only Hail keeps it from its other workspaces."
+      type: object
+      required:
+        - e164
+        - country_code
+        - number_type
+        - expires_at
+        - seconds_left
+        - active
+        - exclusive
+      title: NumberHoldResponse
+      description: A number kept for your workspace for a few minutes.
+    NumberHoldState:
+      properties:
+        hold:
+          anyOf:
+            - $ref: "#/components/schemas/NumberHoldResponse"
+            - type: "null"
+          description: The hold, or null when you have held no number.
+      type: object
+      required:
+        - hold
+      title: NumberHoldState
     NumberOptionsResponse:
       properties:
         country_code:
@@ -15554,6 +16513,105 @@ components:
         - key
         - label
       title: PaperworkItem
+    PendingCallFlow:
+      properties:
+        nodes:
+          items:
+            $ref: "#/components/schemas/FlowNodeOut"
+          type: array
+          title: Nodes
+          description: The steps of the flow.
+        edges:
+          items:
+            $ref: "#/components/schemas/FlowEdgeIn"
+          type: array
+          maxItems: 256
+          title: Edges
+          description: The arrows between steps.
+        layout:
+          additionalProperties: true
+          type: object
+          title: Layout
+          description: Where the console draws each step. Hail does not read it.
+        show_caller_number:
+          type: boolean
+          title: Show Caller Number
+          description:
+            Show the caller's number on the phones that ring, not the Hail
+            number. When the caller's number cannot be shown (a hidden caller, or
+            the number's carrier does not pass it on), the phones show the Hail number.
+          default: true
+        recording_enabled:
+          type: boolean
+          title: Recording Enabled
+          description:
+            Record the whole call, whatever each agent's own recording
+            choice. The caller and each person who picks up hear a notice first.
+          default: false
+        language:
+          type: string
+          enum:
+            - ar
+            - bg
+            - bn
+            - cs
+            - da
+            - de
+            - el
+            - en
+            - es
+            - fi
+            - fr
+            - gu
+            - he
+            - hi
+            - hr
+            - hu
+            - id
+            - it
+            - ja
+            - kn
+            - ko
+            - mr
+            - ms
+            - nl
+            - "no"
+            - pl
+            - pt
+            - ro
+            - ru
+            - sk
+            - sv
+            - ta
+            - te
+            - th
+            - tl
+            - tr
+            - uk
+            - vi
+            - zh
+          title: Language
+          description:
+            The language of the lines the flow speaks itself, such as the
+            answer check.
+          default: en
+        version:
+          anyOf:
+            - type: integer
+            - type: "null"
+          title: Version
+          description: "Always null: the flow gets a version once it is on the number."
+      additionalProperties: false
+      type: object
+      required:
+        - nodes
+        - edges
+      title: PendingCallFlow
+      description:
+        "The call flow saved for a number Hail buys later. It can be sent
+        back
+
+        as `call_flow`, or to PUT /numbers/{number_id}/call-flow."
     PendingPurchase:
       properties:
         id:
@@ -15577,6 +16635,14 @@ components:
           type: string
           title: Number Type
           description: "The number type: local, mobile, toll_free or national."
+        capabilities:
+          items:
+            type: string
+          type: array
+          title: Capabilities
+          description:
+            "Channels the number supports: ['voice'], ['sms'], or both.
+            One without 'voice' takes no `call_flow`."
         locality:
           anyOf:
             - type: string
@@ -15625,8 +16691,8 @@ components:
           description: "Why Hail stopped: 'unavailable' (no number of that kind
             at that price), 'credits' (credits stayed short), 'expired' (no verification
             can buy it any more: none was filed, or one was refused and not sent again),
-            'owned' (the workspace got the number another way; a purchase that names
-            an agent is 'bought' then), 'failed' (the carrier did not complete
+            'owned' (the workspace got the number another way; a purchase with `connect_agent_id`
+            or `call_flow` is 'bought' then), 'failed' (the carrier did not complete
             the order)."
         number_id:
           anyOf:
@@ -15642,6 +16708,40 @@ components:
             Credits already set aside for it while its verification is
             checked. They pay for it on approval.
           default: 0
+        verification_id:
+          anyOf:
+            - type: string
+              format: uuid
+            - type: "null"
+          title: Verification Id
+          description:
+            "The verification Hail buys it with, while it waits: see it
+            with GET /verifications/{id}. It can be one sent for another number of
+            yours: Hail then buys that number first, and this one after it. When none
+            can buy it and one sent for this number was rejected and can be sent again,
+            that one. It needs documents when this is null or `verification_state`
+            is 'rejected'. Also null once it is bought or stopped."
+        verification_state:
+          anyOf:
+            - type: string
+            - type: "null"
+          title: Verification State
+          description:
+            "The state of `verification_id`: 'draft' (saved on hold until
+            your plan or credit covers it), 'awaiting_review', 'submitting', 'submitted',
+            'approved' or 'rejected'. Null when `verification_id` is."
+        buys_after:
+          anyOf:
+            - type: string
+              format: date-time
+            - type: "null"
+          title: Buys After
+          description:
+            "When no documents were sent for this number, Hail waits 24
+            hours for them: the earliest time `verification_id` buys it, once approved.
+            A 'draft' one waits for a plan or credit first. It can take longer when
+            another number uses that verification first. Null when there is no such
+            wait, or it is over."
         connect_agent_id:
           anyOf:
             - type: string
@@ -15649,11 +16749,25 @@ components:
             - type: "null"
           title: Connect Agent Id
           description:
-            "The agent Hail connects to the number once it is bought. Null
-            when none was named, when that agent was deleted, and once Hail is done
-            with both calls and texts: the agent answers them, the number was routed
-            or released first, or calls were still not set up a week after the purchase.
-            The number shows the agents it has."
+            "The agent Hail connects to the number once it is bought: to
+            its calls and texts, or to its texts only with a `call_flow`. Null when
+            none was named, when that agent was deleted, and once Hail is done with
+            what it answers: the agent answers it, the number was routed or released
+            first, or calls were still not set up a week after the purchase. The number
+            shows the agents it has."
+        call_flow:
+          anyOf:
+            - $ref: "#/components/schemas/PendingCallFlow"
+            - type: "null"
+          description:
+            "The call flow Hail puts on the number once it is bought, in
+            the shape PUT /numbers/{number_id}/call-flow takes. An agent that was
+            deleted or a person who left the workspace is left out, and no longer
+            rings or answers. Null when none was saved, when nobody in it is left,
+            and once Hail is done with calls: the flow is on the number, calls were
+            routed or the number released first, or they were still not set up a week
+            after the purchase. GET /numbers/{number_id}/call-flow shows the flow
+            the number has."
         created_at:
           type: string
           format: date-time
@@ -15709,12 +16823,27 @@ components:
           title: Connect Agent Id
           description:
             "The agent that answers the number once Hail buys it: its calls
-            and its texts, whichever the number has. Both turn on for the agent. Asking
-            again for the same waiting number with another agent changes it, null
-            removes it, and leaving it out keeps the saved one. A stopped purchase
-            you ask for again starts with no agent unless you name one. The setup
-            saved at signup never goes on this number. If you buy the number yourself
-            first, the purchase ends as bought and the agent goes on that number."
+            and its texts, whichever the number has. With `call_flow`, that takes
+            the calls and this agent answers the texts. What the agent answers turns
+            on for it. Asking again for the same waiting number with another agent
+            changes it, null removes it, and leaving it out keeps the saved one. A
+            stopped purchase you ask for again starts with no agent unless you name
+            one. The setup saved at signup never goes on this number. If you buy the
+            number yourself first, the purchase ends as bought and the agent goes
+            on that number."
+        call_flow:
+          anyOf:
+            - $ref: "#/components/schemas/FlowIn"
+            - type: "null"
+          description:
+            "What happens when someone calls the number once Hail buys
+            it, as in PUT /numbers/{number_id}/call-flow: an agent answers, a person's
+            phone rings, or both. Its `version` is not used. Without `connect_agent_id`,
+            the number's texts get no agent. Asking again with another flow changes
+            it, null removes it, and leaving it out keeps the saved one. As with `connect_agent_id`,
+            a stopped purchase you ask for again starts with none, the setup saved
+            at signup never goes on this number, and the flow goes on the number if
+            you buy it yourself first."
       additionalProperties: false
       type: object
       required:
@@ -15735,6 +16864,34 @@ components:
       required:
         - items
       title: PendingPurchaseList
+    PendingPurchaseUpdate:
+      properties:
+        connect_agent_id:
+          anyOf:
+            - type: string
+              format: uuid
+            - type: "null"
+          title: Connect Agent Id
+          description:
+            The agent that answers the number's calls and texts, or its
+            texts only while a `call_flow` is saved. Null removes it, and leaving
+            it out keeps the saved one.
+        call_flow:
+          anyOf:
+            - $ref: "#/components/schemas/FlowIn"
+            - type: "null"
+          description:
+            What happens when someone calls the number, as in PUT /numbers/{number_id}/call-flow.
+            Its `version` is not used. Null removes it, and leaving it out keeps the
+            saved one.
+      additionalProperties: false
+      type: object
+      title: PendingPurchaseUpdate
+      description:
+        "Who answers a number Hail buys once its verification is approved.
+        Only
+
+        the fields you send change."
     PhoneCheckConfirm:
       properties:
         code:

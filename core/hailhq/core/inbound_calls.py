@@ -14,10 +14,8 @@ voicebot reads the SIP participant's attributes and calls
 * a Twilio call without the shared secret (``HAIL_SIP_INBOUND_SECRET``) or
   with a wrong one, on any trunk: dropped, no row and no webhook (logged at
   WARNING), so a forged call never fills a customer's call log. Checked
-  before the trunk: a real call on the shared trunk carries no secret
-  either, so it cannot be told from a forged one (only a hint to move the
-  number). A malformed secret, or no Twilio trunk of its own, turns the
-  check off with an ERROR log: it never stops a service. A connected
+  before the trunk. The check needs a valid secret and a Twilio trunk of its
+  own; without both it does not run, and an ERROR log says so. A connected
   (``pbx``) number needs no header: LiveKit checks the digest login of its
   connection's own inbound trunk, the only trunk its calls are accepted on;
 * known number on the wrong trunk, or without voice: ``Call`` failed with
@@ -60,22 +58,14 @@ from hailhq.core.billing import (
     has_funds,
 )
 from hailhq.core.call_allowance import (
-    available_cents,
-    cap_seconds,
-    fees_from_plan,
+    fit_to_funds,
     hold,
-    hold_parts,
-    hold_until,
-    paid_minutes,
-    plan_minutes_left,
-    plan_split,
-    shorter_limit,
 )
 from hailhq.core.call_end_reasons import CallEndReason
 from hailhq.core.call_limits import default_call_limit_seconds
 from hailhq.core.carrier_routing import PBX, inbound_trunk
 from hailhq.core.compliance_gate import check_channel_suspended
-from hailhq.core.config import SELF_HOSTED_ORG_ID, SIP_SECRET_PATTERN, settings
+from hailhq.core.config import SIP_SECRET_PATTERN, settings
 from hailhq.core.db import org_lock, session_scope
 from hailhq.core.disclosure import custom_line_metadata
 from hailhq.core.flow_runtime import (
@@ -134,8 +124,10 @@ __all__ = [
     "CheckArrived",
     "Rejected",
     "SipAttributes",
+    "agent_metadata",
     "finish_check",
     "open_inbound_call",
+    "organization_name",
 ]
 
 # Twilio sends HAIL_SIP_INBOUND_SECRET in this header (set in the Elastic SIP
@@ -414,7 +406,7 @@ async def open_inbound_call(
     # The caller is already connected and hearing silence: look the name up
     # while the checks and the Call row are written, as POST /calls does.
     org_id = number.organization_id
-    org_name = asyncio.create_task(_organization_name(org_id))
+    org_name = asyncio.create_task(organization_name(org_id))
     try:
         return await _answer_or_refuse(db, number, org_id, attrs, org_name)
     finally:
@@ -607,7 +599,7 @@ def _active_secret() -> str:
     return ""
 
 
-async def _organization_name(org_id: UUID) -> str | None:
+async def organization_name(org_id: UUID) -> str | None:
     """The org's display name from the mirrored ``organizations`` table, in
     its own session so it runs beside the answer checks. Each inbound call is
     a fresh voicebot process, so the hail.so lookup's cache never helps here;
@@ -666,28 +658,7 @@ async def _plan_cap(
     if quote is None:
         logger.warning("inbound call price unknown for org %s; no credits", org_id)
         return None
-    per_minute, per_call = quote.cents_per_minute, quote.cents_per_call
-    await org_lock(db, org_id)
-    now = datetime.now(timezone.utc)
-    plan_left = (
-        await plan_minutes_left(db, org_id, now=now)
-        if quote.plan_minutes_per_minute > 0 or quote.plan_minutes_per_call > 0
-        else Decimal(0)
-    )
-    # The per-call fee first: from the plan when its minutes cover it.
-    fee_paid, plan_left, fee_plan = fees_from_plan(
-        plan_left, [(per_call, quote.plan_minutes_per_call)]
-    )
-    fee = per_call - fee_paid
-    minutes, on_plan = plan_split(
-        await available_cents(db, org_id, now=now), plan_left, quote, fee
-    )
-    if minutes < 1:
-        return None
-    seconds = shorter_limit(max_duration, cap_seconds(minutes))
-    cents, plan = hold_parts(quote, fee, paid_minutes(seconds), on_plan)
-    until = hold_until(now, seconds)
-    return seconds, (cents, until, per_minute, per_call, plan + fee_plan)
+    return await fit_to_funds(db, org_id, quote, max_duration)
 
 
 async def _live_agent(db: AsyncSession, org_id: UUID, node: SnapNode) -> Agent | None:
@@ -712,7 +683,7 @@ def _ring_meta(ring: SnapNode) -> dict[str, Any]:
     }
 
 
-def _agent_metadata(
+def agent_metadata(
     agent: Agent,
     workspace: OrganizationCallSettings | None,
     org_name: str | None,
@@ -802,13 +773,12 @@ async def start_agent_step(
         turned_on = recording_call_metadata(
             workspace,
             override=agent.recording_enabled,
-            self_hosted=org_id == SELF_HOSTED_ORG_ID,
         )
         if turned_on["recording_enabled"]:
             meta.update(turned_on)
             call.metadata_ = meta
     await db.commit()
-    block = _agent_metadata(agent, workspace, None, [])
+    block = agent_metadata(agent, workspace, None, [])
     for key in _SNAPSHOT_KEYS:
         block.pop(key, None)
     block["max_duration_seconds"] = left
@@ -846,7 +816,7 @@ async def _agent_blocks(
             if can_hand_over
             else []
         )
-        blocks[node.key] = _agent_metadata(agent, workspace, org_name, targets, ring)
+        blocks[node.key] = agent_metadata(agent, workspace, org_name, targets, ring)
     return blocks
 
 
@@ -909,9 +879,6 @@ async def _answer_or_refuse(
     recording_meta = recording_call_metadata(
         workspace,
         override=record,
-        # Same rule as outbound: only the shared-key sentinel org is
-        # self-hosted, never every org on a deploy that sets the key.
-        self_hosted=org_id == SELF_HOSTED_ORG_ID,
     )
     # The first step's agent answers from documents: the call is priced
     # higher from its start (CALL_META_DOCUMENTS).
@@ -1029,6 +996,9 @@ async def _answer_or_refuse(
         "first_message": None,
         "ai_disclosure": False,
         **custom_line_metadata(workspace),
+        # No agent yet: the workspace's switch. An agent step's block
+        # replaces it with the agent's own setting.
+        "follow_caller_language": bool(workspace and workspace.follow_caller_language),
         "tools": [],
         "handover_targets": [],
         "handover_max_duration_seconds": handover_limit(None),

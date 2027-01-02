@@ -65,3 +65,16 @@ async def test_an_odd_error_body_is_still_a_refusal(monkeypatch, status, errors,
 def test_only_numeric_codes_are_kept():
     error = CarrierRequestError(400, codes=("21649", "private\x00text", "1" * 11))
     assert error.codes == ("21649",)
+
+
+@pytest.mark.parametrize("address,sent", [("AD1", {"address_sid": "AD1"}), (None, {})])
+async def test_the_purchase_sends_the_address_a_number_asks_for(
+    monkeypatch, address, sent
+):
+    client = Mock()
+    client.incoming_phone_numbers.create.return_value.sid = "PN1"
+    monkeypatch.setattr(twilio, "_order_client", lambda: client)
+    assert await twilio.purchase_ordered_number("+15550100", uuid4(), "BU1", address)
+    kwargs = client.incoming_phone_numbers.create.call_args.kwargs
+    assert kwargs["bundle_sid"] == "BU1"
+    assert {k: v for k, v in kwargs.items() if k == "address_sid"} == sent

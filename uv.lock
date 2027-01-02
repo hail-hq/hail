@@ -221,6 +221,15 @@ bedrock = [
 ]
 
 [[package]]
+name = "anyascii"
+version = "0.3.3"
+source = { registry = "https://pypi.org/simple" }
+sdist = { url = "https://files.pythonhosted.org/packages/db/ba/edebda727008390936da4a9bf677c19cd63b32d51e864656d2cbd1028e25/anyascii-0.3.3.tar.gz", hash = "sha256:c94e9dd9d47b3d9494eca305fef9447d00b4bf1a32aff85aa746fa3ec7fb95c3", size = 264680, upload-time = "2025-06-29T03:33:30.427Z" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/c2/76/783b75a21ce3563b8709050de030ae253853b147bd52e141edc1025aa268/anyascii-0.3.3-py3-none-any.whl", hash = "sha256:f5ab5e53c8781a36b5a40e1296a0eeda2f48c649ef10c3921c1381b1d00dee7a", size = 345090, upload-time = "2025-06-29T03:33:28.356Z" },
+]
+
+[[package]]
 name = "anyio"
 version = "4.13.0"
 source = { registry = "https://pypi.org/simple" }
@@ -1085,7 +1094,7 @@ wheels = [
 
 [[package]]
 name = "hail-sdk"
-version = "0.47.0"
+version = "0.51.2"
 source = { editable = "sdk" }
 dependencies = [
     { name = "httpx" },
@@ -1176,6 +1185,7 @@ source = { editable = "core" }
 dependencies = [
     { name = "aiohttp" },
     { name = "anthropic", extra = ["bedrock"] },
+    { name = "anyascii" },
     { name = "boto3" },
     { name = "cryptography" },
     { name = "defusedxml" },
@@ -1218,6 +1228,7 @@ knowledge = [
 requires-dist = [
     { name = "aiohttp", specifier = ">=3.13.5" },
     { name = "anthropic", extras = ["bedrock"], specifier = ">=1.15" },
+    { name = "anyascii", specifier = ">=0.3.2" },
     { name = "boto3", specifier = ">=1.34" },
     { name = "cryptography", specifier = ">=42" },
     { name = "defusedxml", specifier = ">=0.7.1" },
@@ -1253,7 +1264,7 @@ provides-extras = ["knowledge", "dev"]
 
 [[package]]
 name = "hailhq-mcp"
-version = "0.23.0"
+version = "0.27.2"
 source = { editable = "mcp" }
 dependencies = [
     { name = "fastapi" },

@@ -10,7 +10,7 @@
 
 **Working repo:** a local clone of the `r13i/nango` fork (a fork of `NangoHQ/nango`). All tasks run there. The design spec and submission tracker live in the separate `hail` repo and are **not** touched by this plan.
 
-**Design source:** `hail` repo → `docs/superpowers/specs/2026-07-15-nango-connector-design.md`. Copy source: `hail` repo → `docs/submissions/nango.md`.
+**Design source:** `hail` repo → `docs/superpowers/specs/2026-07-15-nango-connector-design.md`. Copy source: the listing notes.
 
 ## Global Constraints
 
@@ -215,7 +215,7 @@ Expected: the DCR response's `grant_types` (on stderr) includes `refresh_token`;
 
 - [ ] **Step 5: Record the throwaway client for cleanup**
 
-Append the `client_id` printed above to the follow-up note in the `hail` repo's `docs/submissions/nango.md` "Testing side effects" list (DCR returns no `registration_access_token`, so it can't self-delete). This is a note only — no code change.
+DCR returns no `registration_access_token`, so a test client cannot delete itself: keep the `client_id` printed above.
 
 - [ ] **Step 6: Commit**
 
@@ -438,7 +438,7 @@ Expected: refresh token present.
 
 - [ ] **Step 5: Record results**
 
-Note pass/fail for each of Steps 2–4 in `hail` repo → `docs/submissions/nango.md` under Notes, and flip the `- [ ]` "Confirm a refresh_token actually comes back" TODO there to done if Step 4 passed. Note only — no nango-repo change.
+Steps 2–4 must all pass, including the refresh token in Step 4.
 
 ---
 

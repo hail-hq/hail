@@ -123,8 +123,8 @@ async def test_get_trial_off(client, org_and_key, async_session):
         "pending_phone": None,
         "code_expires_at": None,
         "texts_used": 0,
-        "texts_limit": 25,
-        "texts_left": 25,
+        "texts_limit": 10,
+        "texts_left": 10,
         "own_sender": None,
     }
 
@@ -138,8 +138,8 @@ async def test_get_trial_counts_sent_trial_texts(
     await seed_trial_texts(async_session, org_id, 2, status="failed")
 
     body = (await jwt_client.get("/v1/sms/trial")).json()
-    assert body["texts_used"] == 3 and body["texts_left"] == 22
-    assert body["texts_limit"] == 25
+    assert body["texts_used"] == 3 and body["texts_left"] == 7
+    assert body["texts_limit"] == 10
 
 
 async def test_code_needs_no_credits(client, async_session, sms_mock):
@@ -269,11 +269,11 @@ async def test_code_text_is_not_an_sms_row_and_not_billed(
         assert (await s.execute(select(func.count()).select_from(Sms))).scalar() == 0
         usage = (await s.execute(select(func.count()).select_from(UsageEvent))).scalar()
         assert usage == 0
-    assert resp.json()["texts_used"] == 0 and resp.json()["texts_left"] == 25
+    assert resp.json()["texts_used"] == 0 and resp.json()["texts_left"] == 10
 
 
 @pytest.mark.parametrize(
-    "case", ["no_sender", "too_short", "hail_number", "taken", "sixth_code"]
+    "case", ["no_sender", "too_short", "hail_number", "taken", "too_many_codes"]
 )
 async def test_start_maps_errors(
     jwt_client, async_session, monkeypatch, sms_mock, case
@@ -292,7 +292,7 @@ async def test_start_maps_errors(
         )
         await verify_trial_phone(async_session, other_org, PHONE)
     else:
-        for _ in range(5):
+        for _ in range(3):
             ok = await jwt_client.post("/v1/sms/trial/phone", json=START)
             assert ok.status_code == 200, ok.text
     sends = sms_mock.send_sms.call_count
@@ -317,8 +317,10 @@ async def test_start_maps_errors(
     else:
         assert resp.status_code == 429, resp.text
         assert int(resp.headers["Retry-After"]) > 0
-        assert resp.json()["detail"] == (
-            "Your workspace asked for 5 codes in the last 24 hours. Try again later."
+        assert re.fullmatch(
+            r"Your workspace asked for many codes in a short time\. "
+            r"Try again in \d+ seconds\.",
+            resp.json()["detail"],
         )
     assert sms_mock.send_sms.call_count == sends
 
@@ -394,7 +396,7 @@ async def test_send_error_counts_toward_the_codes_and_keeps_the_code(
     jwt_client, org_and_key, async_session, monkeypatch, sms_mock, session_factory
 ):
     """A raised send (timeout, connection reset) may still have reached the
-    phone, so it uses one of the 5 codes and that code still works."""
+    phone, so it uses up a code of the limit and that code still works."""
     org_id = org_and_key[0]
     await seed_sms_trial(async_session)
     sent: list[str] = []
@@ -404,17 +406,17 @@ async def test_send_error_counts_toward_the_codes_and_keeps_the_code(
         raise RuntimeError("read timeout")
 
     sms_mock.send_sms.side_effect = _timeout
-    for n in range(1, 6):
+    for n in range(1, 4):
         resp = await jwt_client.post("/v1/sms/trial/phone", json=START)
         assert resp.status_code == 502, resp.text
         assert resp.json()["detail"] == "The code was not sent. Try again."
         assert len((await _row(session_factory, org_id)).code_send_log) == n
     audits = await _audit(session_factory, org_id, "sms.trial.code_sent")
-    assert len(audits) == 5 and audits[0].payload == {"phone": PHONE}
+    assert len(audits) == 3 and audits[0].payload == {"phone": PHONE}
 
     resp = await jwt_client.post("/v1/sms/trial/phone", json=START)
     assert resp.status_code == 429, resp.text
-    assert len(sent) == 5
+    assert len(sent) == 3
 
     code = re.search(r"code is (\d{6})", sent[-1])[1]
     resp = await jwt_client.post("/v1/sms/trial/phone/confirm", json={"code": code})
@@ -929,6 +931,23 @@ async def test_own_sender_id_abroad_comes_before_the_trial(
     await add_phone_number(async_session, org_id, e164="+14155550123")
     status = (await jwt_client.get("/v1/sms/trial")).json()
     assert status["own_sender"] == "Northgate"
+
+
+async def test_a_refusal_offers_no_trial_when_the_own_sender_id_sends(
+    client, free_org_and_key, async_session, sms_mock, carrier_ready
+):
+    org_id, _, plain = free_org_and_key
+    await seed_sms_trial(async_session)
+    await verify_trial_phone(async_session, org_id, UK_PHONE)
+    async_session.add(
+        SmsSenderIdentity(organization_id=org_id, custom_sender_id="Northgate")
+    )
+    await async_session.commit()
+    resp = await client.post(
+        "/v1/sms", json=UK_TEXT, headers={"Authorization": f"Bearer {plain}"}
+    )
+    assert resp.status_code == 402, resp.text
+    assert sms_trial.TRIAL_HINT not in resp.json()["detail"]
 
 
 async def test_code_abroad_waits_when_the_daily_cost_is_reached(

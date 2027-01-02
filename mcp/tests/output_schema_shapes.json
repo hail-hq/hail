@@ -908,6 +908,28 @@
      "email_enabled": {
       "type": "boolean"
      },
+     "email_inboxes": {
+      "items": {
+       "properties": {
+        "address": {
+         "type": "string"
+        },
+        "agent_scope": {
+         "enum": [
+          "members",
+          "anyone"
+         ],
+         "type": "string"
+        },
+        "id": {
+         "format": "uuid",
+         "type": "string"
+        }
+       },
+       "type": "object"
+      },
+      "type": "array"
+     },
      "first_message": {
       "anyOf": [
        {
@@ -980,6 +1002,21 @@
      },
      "name": {
       "type": "string"
+     },
+     "no_email_inbox_reason": {
+      "anyOf": [
+       {
+        "enum": [
+         "email_off",
+         "plan_limit",
+         "unavailable"
+        ],
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ]
      },
      "organization_id": {
       "format": "uuid",
@@ -1219,6 +1256,201 @@
      "agreed_cents": {
       "type": "integer"
      },
+     "buys_after": {
+      "anyOf": [
+       {
+        "format": "date-time",
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ]
+     },
+     "call_flow": {
+      "anyOf": [
+       {
+        "properties": {
+         "edges": {
+          "items": {
+           "properties": {
+            "from_key": {
+             "maxLength": 64,
+             "type": "string"
+            },
+            "kind": {
+             "enum": [
+              "next",
+              "handover",
+              "no_answer",
+              "failed"
+             ],
+             "type": "string"
+            },
+            "to_key": {
+             "maxLength": 64,
+             "type": "string"
+            }
+           },
+           "type": "object"
+          },
+          "maxItems": 256,
+          "type": "array"
+         },
+         "language": {
+          "enum": [
+           "ar",
+           "bg",
+           "bn",
+           "cs",
+           "da",
+           "de",
+           "el",
+           "en",
+           "es",
+           "fi",
+           "fr",
+           "gu",
+           "he",
+           "hi",
+           "hr",
+           "hu",
+           "id",
+           "it",
+           "ja",
+           "kn",
+           "ko",
+           "mr",
+           "ms",
+           "nl",
+           "no",
+           "pl",
+           "pt",
+           "ro",
+           "ru",
+           "sk",
+           "sv",
+           "ta",
+           "te",
+           "th",
+           "tl",
+           "tr",
+           "uk",
+           "vi",
+           "zh"
+          ],
+          "type": "string"
+         },
+         "layout": {
+          "additionalProperties": true,
+          "type": "object"
+         },
+         "nodes": {
+          "items": {
+           "properties": {
+            "agent_id": {
+             "anyOf": [
+              {
+               "format": "uuid",
+               "type": "string"
+              },
+              {
+               "type": "null"
+              }
+             ]
+            },
+            "agent_paused": {
+             "type": "boolean"
+            },
+            "answer_check": {
+             "anyOf": [
+              {
+               "enum": [
+                "press_1",
+                "detect"
+               ],
+               "type": "string"
+              },
+              {
+               "type": "null"
+              }
+             ]
+            },
+            "key": {
+             "maxLength": 64,
+             "minLength": 1,
+             "type": "string"
+            },
+            "kind": {
+             "enum": [
+              "start",
+              "agent",
+              "ring",
+              "end"
+             ],
+             "type": "string"
+            },
+            "needs_targets": {
+             "type": "boolean"
+            },
+            "ring_seconds": {
+             "anyOf": [
+              {
+               "type": "integer"
+              },
+              {
+               "type": "null"
+              }
+             ]
+            },
+            "skipped_targets": {
+             "items": {
+              "type": "string"
+             },
+             "type": "array"
+            },
+            "targets": {
+             "items": {
+              "type": "string"
+             },
+             "maxItems": 32,
+             "type": "array"
+            }
+           },
+           "type": "object"
+          },
+          "type": "array"
+         },
+         "recording_enabled": {
+          "type": "boolean"
+         },
+         "show_caller_number": {
+          "type": "boolean"
+         },
+         "version": {
+          "anyOf": [
+           {
+            "type": "integer"
+           },
+           {
+            "type": "null"
+           }
+          ]
+         }
+        },
+        "type": "object"
+       },
+       {
+        "type": "null"
+       }
+      ]
+     },
+     "capabilities": {
+      "items": {
+       "type": "string"
+      },
+      "type": "array"
+     },
      "connect_agent_id": {
       "anyOf": [
        {
@@ -1325,6 +1557,27 @@
        "business"
       ],
       "type": "string"
+     },
+     "verification_id": {
+      "anyOf": [
+       {
+        "format": "uuid",
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ]
+     },
+     "verification_state": {
+      "anyOf": [
+       {
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ]
      }
     },
     "type": "object"
@@ -1607,6 +1860,28 @@
      "email_enabled": {
       "type": "boolean"
      },
+     "email_inboxes": {
+      "items": {
+       "properties": {
+        "address": {
+         "type": "string"
+        },
+        "agent_scope": {
+         "enum": [
+          "members",
+          "anyone"
+         ],
+         "type": "string"
+        },
+        "id": {
+         "format": "uuid",
+         "type": "string"
+        }
+       },
+       "type": "object"
+      },
+      "type": "array"
+     },
      "first_message": {
       "anyOf": [
        {
@@ -1679,6 +1954,21 @@
      },
      "name": {
       "type": "string"
+     },
+     "no_email_inbox_reason": {
+      "anyOf": [
+       {
+        "enum": [
+         "email_off",
+         "plan_limit",
+         "unavailable"
+        ],
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ]
      },
      "organization_id": {
       "format": "uuid",
@@ -2116,6 +2406,62 @@
       "type": "boolean"
      },
      "version": {
+      "type": "integer"
+     }
+    },
+    "type": "object"
+   },
+   {
+    "properties": {
+     "error": {
+      "type": "string"
+     }
+    },
+    "required": [
+     "error"
+    ],
+    "type": "object"
+   }
+  ],
+  "type": "object"
+ },
+ "get_call_settings": {
+  "anyOf": [
+   {
+    "properties": {
+     "ai_disclosure_line": {
+      "anyOf": [
+       {
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ]
+     },
+     "default_max_duration_seconds": {
+      "type": "integer"
+     },
+     "follow_caller_language": {
+      "type": "boolean"
+     },
+     "max_duration_seconds": {
+      "anyOf": [
+       {
+        "type": "integer"
+       },
+       {
+        "type": "null"
+       }
+      ]
+     },
+     "recording_available": {
+      "type": "boolean"
+     },
+     "recording_enabled": {
+      "type": "boolean"
+     },
+     "recording_retention_days": {
       "type": "integer"
      }
     },
@@ -3732,6 +4078,28 @@
         "email_enabled": {
          "type": "boolean"
         },
+        "email_inboxes": {
+         "items": {
+          "properties": {
+           "address": {
+            "type": "string"
+           },
+           "agent_scope": {
+            "enum": [
+             "members",
+             "anyone"
+            ],
+            "type": "string"
+           },
+           "id": {
+            "format": "uuid",
+            "type": "string"
+           }
+          },
+          "type": "object"
+         },
+         "type": "array"
+        },
         "first_message": {
          "anyOf": [
           {
@@ -3804,6 +4172,21 @@
         },
         "name": {
          "type": "string"
+        },
+        "no_email_inbox_reason": {
+         "anyOf": [
+          {
+           "enum": [
+            "email_off",
+            "plan_limit",
+            "unavailable"
+           ],
+           "type": "string"
+          },
+          {
+           "type": "null"
+          }
+         ]
         },
         "organization_id": {
          "format": "uuid",
@@ -4994,6 +5377,201 @@
         "agreed_cents": {
          "type": "integer"
         },
+        "buys_after": {
+         "anyOf": [
+          {
+           "format": "date-time",
+           "type": "string"
+          },
+          {
+           "type": "null"
+          }
+         ]
+        },
+        "call_flow": {
+         "anyOf": [
+          {
+           "properties": {
+            "edges": {
+             "items": {
+              "properties": {
+               "from_key": {
+                "maxLength": 64,
+                "type": "string"
+               },
+               "kind": {
+                "enum": [
+                 "next",
+                 "handover",
+                 "no_answer",
+                 "failed"
+                ],
+                "type": "string"
+               },
+               "to_key": {
+                "maxLength": 64,
+                "type": "string"
+               }
+              },
+              "type": "object"
+             },
+             "maxItems": 256,
+             "type": "array"
+            },
+            "language": {
+             "enum": [
+              "ar",
+              "bg",
+              "bn",
+              "cs",
+              "da",
+              "de",
+              "el",
+              "en",
+              "es",
+              "fi",
+              "fr",
+              "gu",
+              "he",
+              "hi",
+              "hr",
+              "hu",
+              "id",
+              "it",
+              "ja",
+              "kn",
+              "ko",
+              "mr",
+              "ms",
+              "nl",
+              "no",
+              "pl",
+              "pt",
+              "ro",
+              "ru",
+              "sk",
+              "sv",
+              "ta",
+              "te",
+              "th",
+              "tl",
+              "tr",
+              "uk",
+              "vi",
+              "zh"
+             ],
+             "type": "string"
+            },
+            "layout": {
+             "additionalProperties": true,
+             "type": "object"
+            },
+            "nodes": {
+             "items": {
+              "properties": {
+               "agent_id": {
+                "anyOf": [
+                 {
+                  "format": "uuid",
+                  "type": "string"
+                 },
+                 {
+                  "type": "null"
+                 }
+                ]
+               },
+               "agent_paused": {
+                "type": "boolean"
+               },
+               "answer_check": {
+                "anyOf": [
+                 {
+                  "enum": [
+                   "press_1",
+                   "detect"
+                  ],
+                  "type": "string"
+                 },
+                 {
+                  "type": "null"
+                 }
+                ]
+               },
+               "key": {
+                "maxLength": 64,
+                "minLength": 1,
+                "type": "string"
+               },
+               "kind": {
+                "enum": [
+                 "start",
+                 "agent",
+                 "ring",
+                 "end"
+                ],
+                "type": "string"
+               },
+               "needs_targets": {
+                "type": "boolean"
+               },
+               "ring_seconds": {
+                "anyOf": [
+                 {
+                  "type": "integer"
+                 },
+                 {
+                  "type": "null"
+                 }
+                ]
+               },
+               "skipped_targets": {
+                "items": {
+                 "type": "string"
+                },
+                "type": "array"
+               },
+               "targets": {
+                "items": {
+                 "type": "string"
+                },
+                "maxItems": 32,
+                "type": "array"
+               }
+              },
+              "type": "object"
+             },
+             "type": "array"
+            },
+            "recording_enabled": {
+             "type": "boolean"
+            },
+            "show_caller_number": {
+             "type": "boolean"
+            },
+            "version": {
+             "anyOf": [
+              {
+               "type": "integer"
+              },
+              {
+               "type": "null"
+              }
+             ]
+            }
+           },
+           "type": "object"
+          },
+          {
+           "type": "null"
+          }
+         ]
+        },
+        "capabilities": {
+         "items": {
+          "type": "string"
+         },
+         "type": "array"
+        },
         "connect_agent_id": {
          "anyOf": [
           {
@@ -5094,6 +5672,27 @@
           "business"
          ],
          "type": "string"
+        },
+        "verification_id": {
+         "anyOf": [
+          {
+           "format": "uuid",
+           "type": "string"
+          },
+          {
+           "type": "null"
+          }
+         ]
+        },
+        "verification_state": {
+         "anyOf": [
+          {
+           "type": "string"
+          },
+          {
+           "type": "null"
+          }
+         ]
         }
        },
        "type": "object"
@@ -7757,6 +8356,28 @@
      "email_enabled": {
       "type": "boolean"
      },
+     "email_inboxes": {
+      "items": {
+       "properties": {
+        "address": {
+         "type": "string"
+        },
+        "agent_scope": {
+         "enum": [
+          "members",
+          "anyone"
+         ],
+         "type": "string"
+        },
+        "id": {
+         "format": "uuid",
+         "type": "string"
+        }
+       },
+       "type": "object"
+      },
+      "type": "array"
+     },
      "first_message": {
       "anyOf": [
        {
@@ -7830,6 +8451,21 @@
      "name": {
       "type": "string"
      },
+     "no_email_inbox_reason": {
+      "anyOf": [
+       {
+        "enum": [
+         "email_off",
+         "plan_limit",
+         "unavailable"
+        ],
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ]
+     },
      "organization_id": {
       "format": "uuid",
       "type": "string"
@@ -7867,6 +8503,62 @@
      },
      "voice_enabled": {
       "type": "boolean"
+     }
+    },
+    "type": "object"
+   },
+   {
+    "properties": {
+     "error": {
+      "type": "string"
+     }
+    },
+    "required": [
+     "error"
+    ],
+    "type": "object"
+   }
+  ],
+  "type": "object"
+ },
+ "update_call_settings": {
+  "anyOf": [
+   {
+    "properties": {
+     "ai_disclosure_line": {
+      "anyOf": [
+       {
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ]
+     },
+     "default_max_duration_seconds": {
+      "type": "integer"
+     },
+     "follow_caller_language": {
+      "type": "boolean"
+     },
+     "max_duration_seconds": {
+      "anyOf": [
+       {
+        "type": "integer"
+       },
+       {
+        "type": "null"
+       }
+      ]
+     },
+     "recording_available": {
+      "type": "boolean"
+     },
+     "recording_enabled": {
+      "type": "boolean"
+     },
+     "recording_retention_days": {
+      "type": "integer"
      }
     },
     "type": "object"
@@ -7924,6 +8616,347 @@
      },
      "name": {
       "type": "string"
+     }
+    },
+    "type": "object"
+   },
+   {
+    "properties": {
+     "error": {
+      "type": "string"
+     }
+    },
+    "required": [
+     "error"
+    ],
+    "type": "object"
+   }
+  ],
+  "type": "object"
+ },
+ "update_pending_purchase": {
+  "anyOf": [
+   {
+    "properties": {
+     "agreed_cents": {
+      "type": "integer"
+     },
+     "buys_after": {
+      "anyOf": [
+       {
+        "format": "date-time",
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ]
+     },
+     "call_flow": {
+      "anyOf": [
+       {
+        "properties": {
+         "edges": {
+          "items": {
+           "properties": {
+            "from_key": {
+             "maxLength": 64,
+             "type": "string"
+            },
+            "kind": {
+             "enum": [
+              "next",
+              "handover",
+              "no_answer",
+              "failed"
+             ],
+             "type": "string"
+            },
+            "to_key": {
+             "maxLength": 64,
+             "type": "string"
+            }
+           },
+           "type": "object"
+          },
+          "maxItems": 256,
+          "type": "array"
+         },
+         "language": {
+          "enum": [
+           "ar",
+           "bg",
+           "bn",
+           "cs",
+           "da",
+           "de",
+           "el",
+           "en",
+           "es",
+           "fi",
+           "fr",
+           "gu",
+           "he",
+           "hi",
+           "hr",
+           "hu",
+           "id",
+           "it",
+           "ja",
+           "kn",
+           "ko",
+           "mr",
+           "ms",
+           "nl",
+           "no",
+           "pl",
+           "pt",
+           "ro",
+           "ru",
+           "sk",
+           "sv",
+           "ta",
+           "te",
+           "th",
+           "tl",
+           "tr",
+           "uk",
+           "vi",
+           "zh"
+          ],
+          "type": "string"
+         },
+         "layout": {
+          "additionalProperties": true,
+          "type": "object"
+         },
+         "nodes": {
+          "items": {
+           "properties": {
+            "agent_id": {
+             "anyOf": [
+              {
+               "format": "uuid",
+               "type": "string"
+              },
+              {
+               "type": "null"
+              }
+             ]
+            },
+            "agent_paused": {
+             "type": "boolean"
+            },
+            "answer_check": {
+             "anyOf": [
+              {
+               "enum": [
+                "press_1",
+                "detect"
+               ],
+               "type": "string"
+              },
+              {
+               "type": "null"
+              }
+             ]
+            },
+            "key": {
+             "maxLength": 64,
+             "minLength": 1,
+             "type": "string"
+            },
+            "kind": {
+             "enum": [
+              "start",
+              "agent",
+              "ring",
+              "end"
+             ],
+             "type": "string"
+            },
+            "needs_targets": {
+             "type": "boolean"
+            },
+            "ring_seconds": {
+             "anyOf": [
+              {
+               "type": "integer"
+              },
+              {
+               "type": "null"
+              }
+             ]
+            },
+            "skipped_targets": {
+             "items": {
+              "type": "string"
+             },
+             "type": "array"
+            },
+            "targets": {
+             "items": {
+              "type": "string"
+             },
+             "maxItems": 32,
+             "type": "array"
+            }
+           },
+           "type": "object"
+          },
+          "type": "array"
+         },
+         "recording_enabled": {
+          "type": "boolean"
+         },
+         "show_caller_number": {
+          "type": "boolean"
+         },
+         "version": {
+          "anyOf": [
+           {
+            "type": "integer"
+           },
+           {
+            "type": "null"
+           }
+          ]
+         }
+        },
+        "type": "object"
+       },
+       {
+        "type": "null"
+       }
+      ]
+     },
+     "capabilities": {
+      "items": {
+       "type": "string"
+      },
+      "type": "array"
+     },
+     "connect_agent_id": {
+      "anyOf": [
+       {
+        "format": "uuid",
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ]
+     },
+     "country_code": {
+      "type": "string"
+     },
+     "created_at": {
+      "format": "date-time",
+      "type": "string"
+     },
+     "e164": {
+      "anyOf": [
+       {
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ]
+     },
+     "id": {
+      "format": "uuid",
+      "type": "string"
+     },
+     "locality": {
+      "anyOf": [
+       {
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ]
+     },
+     "number_id": {
+      "anyOf": [
+       {
+        "format": "uuid",
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ]
+     },
+     "number_type": {
+      "type": "string"
+     },
+     "region": {
+      "anyOf": [
+       {
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ]
+     },
+     "set_aside_cents": {
+      "type": "integer"
+     },
+     "state": {
+      "enum": [
+       "waiting",
+       "bought",
+       "stopped"
+      ],
+      "type": "string"
+     },
+     "stopped_reason": {
+      "anyOf": [
+       {
+        "enum": [
+         "unavailable",
+         "credits",
+         "expired",
+         "owned",
+         "failed"
+        ],
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ]
+     },
+     "subject_type": {
+      "enum": [
+       "person",
+       "business"
+      ],
+      "type": "string"
+     },
+     "verification_id": {
+      "anyOf": [
+       {
+        "format": "uuid",
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ]
+     },
+     "verification_state": {
+      "anyOf": [
+       {
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ]
      }
     },
     "type": "object"

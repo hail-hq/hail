@@ -17,7 +17,7 @@ reserved and unspecified, 6to4 2002::/16 and local-use NAT64
 are judged on the IPv4 address they wrap.
 A host that does not resolve is refused too, and so are ``localhost`` and
 ``*.localhost`` (RFC 6761), before any lookup. No operator allowlist for
-``base_url`` (decision 2026-07-08); webhooks have
+``base_url``; webhooks have
 ``HAIL_WEBHOOK_ALLOW_PRIVATE_NETWORKS``.
 
 The host is read with httpx's own URL parser (``connect_target``), so the
@@ -37,9 +37,7 @@ resolver check in ``agent_tools/http_tool.py``, which judges every address
 aiohttp is about to connect to.
 
 Webhook deliveries connect to an address ``assert_public_host`` returned,
-so a DNS rebind after the check cannot move them. ``assert_public_https_url``
-callers (the LLM ``base_url``) still let httpx resolve the host again when it
-connects, so a rebind between the two lookups is possible there.
+so a DNS rebind after the check cannot move them.
 """
 
 from __future__ import annotations

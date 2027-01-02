@@ -1,5 +1,5 @@
 """Calls that follow the caller into other languages: the agent's
-``follow_caller_language`` setting (on by default), which recognizers and
+``follow_caller_language`` setting (off by default), which recognizers and
 voices can follow, the voice for each reply's text, and the opening."""
 
 from __future__ import annotations
@@ -601,7 +601,7 @@ def test_the_voice_waits_past_the_names_of_a_first_sentence() -> None:
     assert langs.text_language(head, ("en", "es"), "en") == "es"
 
 
-# The setting: on by default, off keeps the call in one language.
+# The setting: off by default, on follows the caller into other languages.
 
 
 def _session(stt: Any = None) -> Any:
@@ -618,6 +618,9 @@ def _follow(
     voices = voices or langs.CallVoices(
         "en", session.tts, lambda code: SimpleNamespace(lang=code)
     )
+    # On unless the test says otherwise: most tests here are about how a call
+    # that follows behaves.
+    metadata = {"follow_caller_language": True, **metadata}
     also = agent_mod.follow_caller_language(
         session, uuid.uuid4(), metadata, voices, speaks
     )
@@ -630,32 +633,41 @@ _OTHERS = tuple(c for c in SUPPORTED_LANGUAGES if c != "en")
 @pytest.mark.parametrize(
     "metadata",
     [
-        {},
         {"follow_caller_language": True},
         # A call on the workspace's own model follows too: nothing reads its
         # instructions.
         {"follow_caller_language": True, "llm": {"base_url": "https://x"}},
     ],
 )
-def test_a_call_follows_the_caller_by_default(metadata: dict[str, Any]) -> None:
-    """On unless the setting is off, whatever the instructions say: every
-    language a voice of the call speaks, with recognition on ``multi``
-    before the session starts."""
+def test_a_call_with_the_setting_on_follows_the_caller(
+    metadata: dict[str, Any],
+) -> None:
+    """On, whatever the instructions say: every language a voice of the
+    call speaks, with recognition on ``multi`` before the session starts."""
     also, voices, stt = _follow({"system_prompt": "Be kind.", **metadata})
     assert also == _OTHERS
     assert voices.allowed == ("en", *_OTHERS)
     assert stt._opts.language == langs.MULTI
 
 
-def test_the_setting_off_keeps_the_call_in_its_language() -> None:
-    """Off: recognition, voice and greeting stay in the configured language,
-    as before the setting existed."""
-    also, voices, stt = _follow(
-        {
-            "follow_caller_language": False,
-            "first_message": "Hola Sam, gracias por llamar. ¿En qué puedo ayudarte?",
-        }
+@pytest.mark.parametrize("value", [False, None, "true", 1])
+def test_the_setting_off_keeps_the_call_in_its_language(value: Any) -> None:
+    """Off, missing or anything but true: recognition, voice and greeting
+    stay in the configured language. Recognition in one language hears it
+    better than one listening for every language."""
+    metadata: dict[str, Any] = {
+        "first_message": "Hola Sam, gracias por llamar. ¿En qué puedo ayudarte?"
+    }
+    session = _session()
+    voices = langs.CallVoices(
+        "en", session.tts, lambda code: SimpleNamespace(lang=code)
     )
+    if value is not None:
+        metadata["follow_caller_language"] = value
+    also = agent_mod.follow_caller_language(
+        session, uuid.uuid4(), metadata, voices, lambda _code: True
+    )
+    stt = session.stt
     assert also == ()
     assert voices.allowed == ("en",) and voices.opening is None
     assert stt._opts.language == "en"
@@ -680,7 +692,11 @@ def test_recognition_that_cannot_hear_many_languages_keeps_one(stt: Any) -> None
     session = SimpleNamespace(stt=stt, tts=_cartesia())
     voices = langs.CallVoices("en", session.tts, lambda c: SimpleNamespace(lang=c))
     also = agent_mod.follow_caller_language(
-        session, uuid.uuid4(), {}, voices, lambda _code: True
+        session,
+        uuid.uuid4(),
+        {"follow_caller_language": True},
+        voices,
+        lambda _code: True,
     )
     assert also == () and voices.allowed == ("en",)
 

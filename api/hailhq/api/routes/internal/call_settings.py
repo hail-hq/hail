@@ -1,10 +1,12 @@
-"""Effective call limits for the authenticated console backend, and the
-save of the workspace AI line (checked like an agent's line)."""
+"""Effective call limits for the authenticated console backend, the save
+of the workspace AI line (checked like an agent's line), and the workspace
+switch that lets calls without an agent follow the caller's language."""
 
 from typing import Annotated
 from uuid import UUID
 
-from fastapi import APIRouter, Depends
+from fastapi import APIRouter, Depends, HTTPException
+from fastapi import status as http_status
 from hailhq.api.routes.agents import checked_ai_line, flag_to_store
 from hailhq.api.routes.internal.auth import verify_internal_request
 from hailhq.core.call_limits import default_call_limit_seconds
@@ -20,7 +22,7 @@ from hailhq.core.disclosure import (
 from hailhq.core.models import OrganizationCallSettings
 from hailhq.core.schemas import _AGENT_LINE_MAX, blank_to_none
 from pydantic import BaseModel, Field, field_validator
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -52,6 +54,10 @@ async def get_call_settings(
         "max_duration_seconds": seconds or default,
         "default_max_duration_seconds": default,
         "uses_default": seconds is None,
+        # Calls without an agent answer in the caller's language when they
+        # speak another one. Off unless the workspace turned it on; an
+        # agent's calls use the agent's own setting.
+        "follow_caller_language": bool(override and override.follow_caller_language),
         # Workspace AI line template ('{org}' = the organization name); null
         # means the built-in line for the call's direction. An inbound agent
         # with a first message and no custom line says the shorter
@@ -126,3 +132,59 @@ async def put_ai_disclosure_line(
     )
     await db.commit()
     return {"ai_disclosure_line": line}
+
+
+def check_recording_available(values: dict) -> None:
+    """409 when ``values`` turn recording on where this server cannot
+    record."""
+    if values.get("recording_enabled") and not settings.hail_recording_enabled:
+        raise HTTPException(
+            status_code=http_status.HTTP_409_CONFLICT,
+            detail=(
+                "Recording is turned off on this server. Its admin turns it "
+                "on with HAIL_RECORDING_ENABLED."
+            ),
+        )
+
+
+async def save_call_settings(
+    db: AsyncSession, organization_id: UUID, values: dict
+) -> None:
+    """Upsert the given workspace call settings and commit; columns not in
+    ``values`` keep their saved value. Saving ``recording_enabled`` marks
+    the recording choice as made (``recording_confirmed_at``), as the
+    console does. Turning recording on where this server cannot record is
+    refused (409) and saves nothing."""
+    check_recording_available(values)
+    values = dict(values)
+    if "recording_enabled" in values:
+        values["recording_confirmed_at"] = func.now()
+    if not values:
+        return
+    await db.execute(
+        pg_insert(OrganizationCallSettings)
+        .values(organization_id=organization_id, **values)
+        .on_conflict_do_update(
+            index_elements=[OrganizationCallSettings.organization_id],
+            set_=values,
+        )
+    )
+    await db.commit()
+
+
+class FollowCallerLanguageIn(BaseModel):
+    follow_caller_language: bool
+
+
+@router.put("/orgs/{organization_id}/call-settings/follow-caller-language")
+async def put_follow_caller_language(
+    organization_id: UUID,
+    body: FollowCallerLanguageIn,
+    db: Annotated[AsyncSession, Depends(get_session)],
+) -> dict:
+    """Save whether the workspace's calls without an agent answer in the
+    caller's language when they speak another one. A call's own value and
+    an agent's setting still win."""
+    values = {"follow_caller_language": body.follow_caller_language}
+    await save_call_settings(db, organization_id, values)
+    return values

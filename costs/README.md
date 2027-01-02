@@ -1,6 +1,6 @@
 # Model Costs
 
-Public, validated cost and capability data for AI model providers — LLMs, speech-to-text, text-to-speech, and telephony (phone-number COGS and A2P 10DLC fees).
+Public, validated cost and capability data for AI model providers — LLMs, speech-to-text, text-to-speech, and telephony (phone-number prices and A2P 10DLC fees).
 
 The JSON files in this directory are the source of truth. Each row is validated against a JSON Schema in [`schema/`](./schema/) on every pull request. Schema version is `2`.
 

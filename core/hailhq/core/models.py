@@ -74,6 +74,12 @@ class OrganizationCallSettings(Base):
     ai_disclosure_line_tells_recording: Mapped[bool | None] = mapped_column(
         Boolean, nullable=True
     )
+    # Calls without an agent answer in the caller's language when they speak
+    # another one (the voicebot's call_languages). Off by default; a call's
+    # own value wins, and an agent's calls use the agent's setting.
+    follow_caller_language: Mapped[bool] = mapped_column(
+        Boolean, server_default=text("FALSE"), nullable=False
+    )
     __table_args__ = (
         CheckConstraint(
             "max_duration_seconds IS NULL OR max_duration_seconds BETWEEN 60 AND 3600"
@@ -567,9 +573,10 @@ class Agent(Base):
         Boolean, nullable=True
     )
     # Calls answer in the caller's language when they speak another one
-    # (the voicebot's call_languages). On by default.
+    # (the voicebot's call_languages). Off by default: calls stay in the
+    # language in voice_config.
     follow_caller_language: Mapped[bool] = mapped_column(
-        Boolean, server_default=text("TRUE"), nullable=False
+        Boolean, server_default=text("FALSE"), nullable=False
     )
     # Same shape as schemas.VoiceConfig.
     voice_config: Mapped[dict] = mapped_column(
@@ -1435,6 +1442,10 @@ class IntegrationConnection(Base):
     # The tool's account, as the customer knows it (a subdomain or an
     # email address).
     account: Mapped[str] = mapped_column(Text, nullable=False)
+    # The tool's own id for that account, for a tool whose sign-in can cover
+    # several (``catalog.Integration.many_accounts``). NULL there: none
+    # picked yet, so its tools do not run.
+    account_id: Mapped[str | None] = mapped_column(Text)
     created_at: Mapped[datetime] = mapped_column(
         TS, server_default=text("now()"), nullable=False
     )
@@ -1454,12 +1465,16 @@ class IntegrationConnection(Base):
             name="integration_connections_nango_uq",
         ),
         CheckConstraint(
-            "provider IN ('zendesk', 'google_calendar', 'outlook_calendar')",
+            "provider IN ('zendesk', 'google_calendar', 'outlook_calendar', "
+            "'highlevel')",
             name="integration_connections_provider_check",
         ),
         CheckConstraint(
             "auth_method IN ('oauth', 'api_token')",
             name="integration_connections_auth_method_check",
+        ),
+        CheckConstraint(
+            "account_id <> ''", name="integration_connections_account_id_check"
         ),
     )
 
@@ -3446,10 +3461,20 @@ class NumberOffer(Base):
             " AND buy_agent_owes <@ ARRAY['voice','sms']::text[]))",
             name="number_offers_buy_connect_agent_check",
         ),
+        CheckConstraint(
+            "buy_call_flow IS NULL OR (jsonb_typeof(buy_call_flow) = 'object'"
+            " AND COALESCE('voice' = ANY (buy_agent_owes), FALSE))",
+            name="number_offers_buy_call_flow_check",
+        ),
         Index(
             "ix_number_offers_buy_connect_agent",
             "buy_connect_agent_id",
             postgresql_where=text("buy_connect_agent_id IS NOT NULL"),
+        ),
+        Index(
+            "ix_number_offers_buy_call_flow",
+            "number_id",
+            postgresql_where=text("buy_call_flow IS NOT NULL"),
         ),
     )
     id: Mapped[uuid.UUID] = mapped_column(
@@ -3477,16 +3502,58 @@ class NumberOffer(Base):
     buy_agreed_cents: Mapped[int | None] = mapped_column(Integer, nullable=True)
     buy_stopped_at: Mapped[datetime | None] = mapped_column(TS, nullable=True)
     buy_stopped_reason: Mapped[str | None] = mapped_column(Text, nullable=True)
-    # NULL: the purchase named no agent. Else what its number still owes that
-    # agent ("voice", "sms"), empty once done (hailhq.api.number_setup). Stays
-    # after the agent is connected or deleted: the onboarding setup never goes
-    # on that number.
+    # NULL: the purchase named nobody to answer its number. Else the channels
+    # ("voice", "sms") that number still owes the agent or the call flow
+    # below, empty once done (hailhq.api.number_setup). Stays after that, and
+    # after the agent is deleted: the onboarding setup never goes on that
+    # number.
     buy_agent_owes: Mapped[list[str] | None] = mapped_column(ARRAY(Text), nullable=True)
-    # That agent, until nothing is owed.
+    # The agent, until it is owed nothing. With a call flow it is owed texts
+    # only.
     buy_connect_agent_id: Mapped[uuid.UUID | None] = mapped_column(
         UUID(as_uuid=True),
         ForeignKey("agents.id", ondelete="SET NULL"),
         nullable=True,
+    )
+    # The call flow (a :class:`~hailhq.core.schemas.FlowIn` body, no version)
+    # that takes the calls, while they are owed.
+    buy_call_flow: Mapped[dict | None] = mapped_column(
+        JSONB(none_as_null=True), nullable=True
+    )
+
+
+class NumberHold(Base):
+    """The number a workspace keeps in its cart, one row per workspace
+    (hailhq.core.number_holds). Until ``expires_at`` no other workspace is
+    offered it or can buy it. The row stays after that, so the page can say
+    the number went back on sale. ``reservation_id``: the carrier's own
+    reservation, which keeps the number until ``reserved_until`` also from
+    buyers outside Hail. ``organization_id`` carries no FK: organizations
+    live in the website DB. No unique index on ``e164``: an ended hold keeps
+    its row while another workspace holds the number. Writers take the
+    number's lock instead."""
+
+    __tablename__ = "number_holds"
+    __table_args__ = (
+        Index("ix_number_holds_e164", "e164"),
+        CheckConstraint(
+            "(reservation_id IS NULL) = (reserved_until IS NULL)",
+            name="number_holds_reservation_check",
+        ),
+    )
+
+    organization_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), primary_key=True
+    )
+    e164: Mapped[str] = mapped_column(Text, nullable=False)
+    country_code: Mapped[str] = mapped_column(Text, nullable=False)
+    number_type: Mapped[str] = mapped_column(Text, nullable=False)
+    provider: Mapped[str] = mapped_column(Text, nullable=False)
+    expires_at: Mapped[datetime] = mapped_column(TS, nullable=False)
+    reservation_id: Mapped[str | None] = mapped_column(Text, nullable=True)
+    reserved_until: Mapped[datetime | None] = mapped_column(TS, nullable=True)
+    created_at: Mapped[datetime] = mapped_column(
+        TS, server_default=text("now()"), nullable=False
     )
 
 
@@ -3724,7 +3791,7 @@ class OrganizationKnowledge(Base):
         Integer, server_default=text("10"), nullable=False
     )
     max_file_bytes: Mapped[int] = mapped_column(
-        Integer, server_default=text("20971520"), nullable=False
+        Integer, server_default=text("104857600"), nullable=False
     )
     max_pieces: Mapped[int] = mapped_column(
         Integer, server_default=text("1000"), nullable=False
@@ -3759,10 +3826,9 @@ class OrganizationKnowledge(Base):
             "max_documents BETWEEN 1 AND 1000",
             name="organization_knowledge_documents_check",
         ),
-        # The upload body is read into memory (routes/uploads.py), so a file
-        # stays at most 25 MB, like an email attachment.
+        # At most ``KNOWLEDGE_MAX_FILE_BYTES``.
         CheckConstraint(
-            "max_file_bytes BETWEEN 1 AND 26214400",
+            "max_file_bytes BETWEEN 1 AND 104857600",
             name="organization_knowledge_file_bytes_check",
         ),
         CheckConstraint(

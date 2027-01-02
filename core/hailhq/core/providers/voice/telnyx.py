@@ -4,6 +4,7 @@ and call costs."""
 import asyncio
 import logging
 import re
+from datetime import datetime, timezone
 from decimal import Decimal
 from typing import Any, Literal
 from uuid import UUID
@@ -51,6 +52,10 @@ class NumberQuote(BaseModel):
     currency: str = Field(pattern=r"^[A-Z]{3}$")
     locality: str | None = None
     region: str | None = None
+    # The number is in a range that is not the listing country's own: a +1
+    # toll-free number, or +590, which Guadeloupe and Saint Barthelemy share.
+    # Its rules can differ from the country's.
+    other_range: bool = False
 
 
 # Telnyx error code -> detail prefix that means "no stock", not an outage.
@@ -59,6 +64,34 @@ _EMPTY_INVENTORY = {
     "10015": "No coverage found in the specified country",
     "10031": "No numbers found for the given filters",
 }
+
+
+# Lookups of single numbers' own rules at once for the whole process, so a few
+# people listing shared ranges (Canadian toll-free) at once stay under Telnyx's
+# limit (50 requests a second). One per event loop.
+_OWN_RULES_AT_ONCE = 20
+_own_rules: tuple[asyncio.AbstractEventLoop, asyncio.Semaphore] | None = None
+
+
+def _own_rules_slots() -> asyncio.Semaphore:
+    global _own_rules
+    loop = asyncio.get_running_loop()
+    if _own_rules is None or _own_rules[0] is not loop:
+        _own_rules = (loop, asyncio.Semaphore(_OWN_RULES_AT_ONCE))
+    return _own_rules[1]
+
+
+def _own_range(e164: str, country: str) -> bool:
+    """Whether the number is in a range only this country uses. A +1 area
+    code belongs to one country (toll-free counts as the US). Any other
+    calling code that countries share counts as its main country's: Telnyx
+    lists +590 numbers under Saint Barthelemy and gives them Guadeloupe's
+    rules."""
+    number = phonenumbers.parse(e164, None)
+    code = number.country_code
+    return phonenumbers.region_code_for_number(number) == country and (
+        code == 1 or phonenumbers.region_code_for_country_code(code) == country
+    )
 
 
 def _no_stock(error: object) -> bool:
@@ -83,6 +116,63 @@ class TelnyxNumberDiscovery:
         self._client = client
 
     async def search(
+        self,
+        country_code: str,
+        number_type: NumberType,
+        capabilities: list[str],
+        limit: int = 20,
+        *,
+        e164: str | None = None,
+        city: str | None = None,
+        **filters: str | None,
+    ) -> list[NumberQuote]:
+        """Numbers in stock. For one exact number (``e164``), ``city`` is
+        where a search found it: a hint, not a filter."""
+        if not e164:
+            return await self._search(
+                country_code, number_type, capabilities, limit, city=city, **filters
+            )
+        found = await self._search(
+            country_code, number_type, capabilities, limit, e164=e164
+        )
+        if found:
+            return found
+        # In some countries Telnyx answers a search by digits with other
+        # numbers, or with none, while the number is still in its lists. Look
+        # there before calling it gone. A failure is raised: it does not say
+        # the number is gone. A refused filter (a place Telnyx cannot read) is
+        # no failure: it is refused every time, and would block the purchase
+        # for good. The other searches then decide.
+        national = phonenumbers.national_significant_number(
+            phonenumbers.parse(e164, None)
+        )
+        lists = await asyncio.gather(
+            self._search(country_code, number_type, capabilities, 100, city=city),
+            self._search(
+                country_code, number_type, capabilities, 100, area_code=national[:5]
+            ),
+            return_exceptions=True,
+        )
+        for numbers in lists:
+            if not isinstance(numbers, BaseException):
+                for quote in numbers:
+                    if quote.e164 == e164:
+                        return [quote]
+        for numbers in lists:
+            if not isinstance(numbers, BaseException):
+                continue
+            if not (
+                isinstance(numbers, httpx.HTTPStatusError)
+                and numbers.response.status_code in (400, 422)
+            ):
+                raise numbers
+            logger.warning(
+                "Telnyx refused a list search for an exact number: status=%s",
+                numbers.response.status_code,
+            )
+        return []
+
+    async def _search(
         self,
         country_code: str,
         number_type: NumberType,
@@ -215,6 +305,11 @@ class TelnyxNumberDiscovery:
                 for r in item.get("region_information") or []
                 if isinstance(r, dict)
             }
+            filed_under = {
+                r.get("region_name")
+                for r in item.get("region_information") or []
+                if isinstance(r, dict) and r.get("region_type") == "country_code"
+            }
             quotes.append(
                 NumberQuote(
                     e164=item["phone_number"],
@@ -229,9 +324,27 @@ class TelnyxNumberDiscovery:
                     locality=(where.get("location") or "").split(",")[0].title()
                     or None,
                     region=where.get("state"),
+                    other_range=bool(filed_under - {country_code})
+                    or not _own_range(item["phone_number"], country_code),
                 )
             )
         return quotes
+
+
+def _can_route(capabilities: list[str]) -> bool:
+    """Whether this deployment can carry what was asked on Telnyx: voice
+    needs the SIP trunk, sms needs the webhook key."""
+    if not settings.telnyx_api_key:
+        return False
+    if "voice" in capabilities and not all(
+        (
+            settings.telnyx_connection_id,
+            settings.livekit_telnyx_sip_outbound_trunk_id,
+            settings.telnyx_sip_username,
+        )
+    ):
+        return False
+    return "sms" not in capabilities or bool(settings.telnyx_public_key)
 
 
 async def _priced_quotes(
@@ -250,17 +363,7 @@ async def _priced_quotes(
     """Telnyx's numbers for this search with their monthly price in cents,
     from the inventory request alone: no rules lookups. Empty when this
     deployment cannot route what was asked."""
-    if not settings.telnyx_api_key:
-        return []
-    if "voice" in capabilities and not all(
-        (
-            settings.telnyx_connection_id,
-            settings.livekit_telnyx_sip_outbound_trunk_id,
-            settings.telnyx_sip_username,
-        )
-    ):
-        return []
-    if "sms" in capabilities and not settings.telnyx_public_key:
+    if not _can_route(capabilities):
         return []
     quotes = await TelnyxNumberDiscovery(settings.telnyx_api_key, client).search(
         country,
@@ -357,28 +460,40 @@ async def telnyx_offers(
     # person's approved group must not make the offer ready.
     company_only = business_only("telnyx", country, kind)
     # Store only what was requested and what this deployment can route: voice
-    # needs the SIP trunk, sms needs the webhook key (``_priced_quotes``).
+    # needs the SIP trunk, sms needs the webhook key (``_can_route``).
     routable = {"voice", "sms"}
-    priced = await _priced_quotes(
-        country,
-        kind,
-        capabilities,
-        client,
-        e164=e164,
-        area_code=area_code,
-        city=city,
-        region=region,
-        contains=contains,
-        ends_with=ends_with,
-        count=count,
-    )
-    if not priced:
+    if not _can_route(capabilities):
         return []
     api = TelnyxClient(client=client)
-    # Approved group id -> the requirement ids it answers.
-    approved: dict[str, set[str]] = {}
-    if approvals:
-        groups = (
+
+    async def rules_asked(number: str | None) -> list[dict]:
+        # A list asks once, by country and type: Telnyx gives each number of
+        # the country's own ranges the same rules. One exact number (the check
+        # before a purchase) asks for its own, and so does a listed number of
+        # another country's range. Telnyx refuses (400) a phone number
+        # together with a requirement group, so this asks for every rule, and
+        # they are compared below with what each approved group answers.
+        about = (
+            {"filter[phone_number]": number}
+            if number
+            else {
+                "filter[country_code]": country,
+                "filter[phone_number_type]": kind,
+            }
+        )
+        return (
+            await api.request(
+                "GET",
+                "/regulatory_requirements",
+                params={**about, "filter[action]": "ordering"},
+                retry_rate_limit=True,
+            )
+        )["data"]
+
+    async def groups_asked() -> list[dict]:
+        if not approvals:
+            return []
+        return (
             await api.request(
                 "GET",
                 "/requirement_groups",
@@ -389,119 +504,129 @@ async def telnyx_offers(
                     "filter[status]": "approved",
                     "filter[customer_reference]": f"hail-{org}",
                 },
+                retry_rate_limit=True,
             )
         )["data"]
-        approved = {
-            g["id"]: {
-                r["requirement_id"] for r in g.get("regulatory_requirements") or []
-            }
-            for g in groups
-            if g.get("customer_reference") == f"hail-{org}"
-            and g.get("status") == "approved"
-            and g.get("country_code") == country
-            and g.get("phone_number_type") == kind
-            and g.get("action") == "ordering"
-        }
-    # A plain look (no count) keeps one offer, as before.
-    wanted = count or 1
-    # One rules lookup per number, only for as many numbers as are still
-    # wanted; a skipped number falls to the next. A few at a time, so a
-    # longer list is not one lookup after another. The cap is per number
-    # type: a search of every type runs four of these at once.
-    at_once = asyncio.Semaphore(3)
+
+    # Side by side: none needs another's answer. With no numbers, or a failed
+    # number search, nothing waits for the other two: they are stopped, so
+    # none is left running.
+    asked_beside = [
+        asyncio.create_task(rules_asked(e164)),
+        asyncio.create_task(groups_asked()),
+    ]
+    try:
+        priced = await _priced_quotes(
+            country,
+            kind,
+            capabilities,
+            client,
+            e164=e164,
+            area_code=area_code,
+            city=city,
+            region=region,
+            contains=contains,
+            ends_with=ends_with,
+            count=count,
+        )
+        if not priced:
+            return []
+        rules, groups = await asyncio.gather(*asked_beside, return_exceptions=True)
+    finally:
+        for task in asked_beside:
+            task.cancel()
+        await asyncio.gather(*asked_beside, return_exceptions=True)
+    if isinstance(groups, BaseException):
+        raise groups
+    # Approved group id -> the requirement ids it answers.
+    approved: dict[str, set[str]] = {
+        g["id"]: {r["requirement_id"] for r in g.get("regulatory_requirements") or []}
+        for g in groups
+        if g.get("customer_reference") == f"hail-{org}"
+        and g.get("status") == "approved"
+        and g.get("country_code") == country
+        and g.get("phone_number_type") == kind
+        and g.get("action") == "ordering"
+    }
 
     async def rules_for(q: NumberQuote) -> list[dict]:
-        # Telnyx refuses (400) a phone number together with a requirement
-        # group, so this asks for every rule of the number. The caller
-        # compares them with what each approved group answers.
-        params = {"filter[phone_number]": q.e164, "filter[action]": "ordering"}
-        async with at_once:
-            return (
-                await api.request("GET", "/regulatory_requirements", params=params)
-            )["data"]
+        # The country's rules do not hold for a number of another country's
+        # range. The check before a purchase already asked for the number's own.
+        # A failed answer counts only for a number that needs it.
+        if e164 or not q.other_range:
+            if isinstance(rules, BaseException):
+                raise rules
+            return rules
+        async with _own_rules_slots():
+            return await rules_asked(q.e164)
 
-    def offers_from_rules(batch, all_rules) -> list[CarrierOffer]:
-        out = []
-        for (q, monthly_cents), rules in zip(batch, all_rules):
-            # An empty answer is Telnyx saying this number has no ordering rules
-            # (US and CA local, for example): the offer is ready. A non-empty
-            # answer that names another country or type is unknown coverage, not
+    def offer(
+        q: NumberQuote, monthly_cents: int, asked: list[dict]
+    ) -> CarrierOffer | None:
+        # An empty answer is Telnyx saying the number has no ordering rules (US
+        # and CA local, for example): the offer is ready. A non-empty answer
+        # that names another country or type is unknown coverage, not an
+        # exemption.
+        matched = [
+            r
+            for r in asked
+            if r.get("country_code") == country
+            and r.get("phone_number_type") == kind
+            and r.get("action") == "ordering"
+        ]
+        if asked and not matched:
+            return None
+        requirements = [r for rule in matched for r in rule["regulatory_requirements"]]
+        subjects = sorted(subject_types_for(requirements))
+        if company_only:
+            # subject_types_for always allows a business.
+            subjects = ["business"]
+            # No rules would sell a company-only number to anyone: unknown, not
             # an exemption.
-            matched = [
-                r
-                for r in rules
-                if r.get("country_code") == country
-                and r.get("phone_number_type") == kind
-                and r.get("action") == "ordering"
-            ]
-            if rules and not matched:
-                continue
-            requirements = [
-                r for rule in matched for r in rule["regulatory_requirements"]
-            ]
-            subjects = sorted(subject_types_for(requirements))
-            if company_only:
-                # subject_types_for always allows a business.
-                subjects = ["business"]
-                # No rules would sell a company-only number to anyone:
-                # unknown, not an exemption.
-                if not requirements:
-                    continue
-            needed = {r.get("id") for r in requirements}
-            # A group can miss a rule this number has: then it does not count.
-            valid = [
-                a
-                for a in approvals
-                if a.subject_type in subjects
-                and a.verification_id in approved
-                and needed <= approved[a.verification_id]
-            ]
-            ready = not requirements or bool(valid)
-            labels = [
-                r.get("name") or r.get("field_type") or "Verification"
-                for r in requirements
-            ]
-            out.append(
-                CarrierOffer(
-                    provider="telnyx",
-                    e164=q.e164,
-                    country_code=country,
-                    number_type=kind,
-                    capabilities=sorted(
-                        set(q.capabilities) & set(capabilities) & routable
-                    ),
-                    **monthly_price("telnyx", monthly_cents, capabilities),
-                    setup_cents=cents(q.upfront_cost),
-                    readiness="ready" if ready else "verification_required",
-                    regulatory_friction=(
-                        "none"
-                        if ready
-                        else (
-                            "documents"
-                            if any(
-                                r.get("field_type") == "document" for r in requirements
-                            )
-                            else (
-                                "information"
-                                if all(
-                                    r.get("field_type") in {"textual", "address"}
-                                    for r in requirements
-                                )
-                                else "unknown"
-                            )
-                        )
-                    ),
-                    requirements=[] if ready else labels,
-                    subject_types=subjects if requirements else [],
-                    approvals=valid if requirements else [],
-                    locality=q.locality,
-                    region=q.region,
-                )
-            )
-        return out
+            if not requirements:
+                return None
+        needed = {r.get("id") for r in requirements}
+        # A group can miss a rule this number has: then it does not count.
+        valid = [
+            a
+            for a in approvals
+            if a.subject_type in subjects
+            and a.verification_id in approved
+            and needed <= approved[a.verification_id]
+        ]
+        ready = not requirements or bool(valid)
+        labels = [
+            r.get("name") or r.get("field_type") or "Verification" for r in requirements
+        ]
+        if ready:
+            friction = "none"
+        elif any(r.get("field_type") == "document" for r in requirements):
+            friction = "documents"
+        elif all(r.get("field_type") in {"textual", "address"} for r in requirements):
+            friction = "information"
+        else:
+            friction = "unknown"
+        return CarrierOffer(
+            provider="telnyx",
+            e164=q.e164,
+            country_code=country,
+            number_type=kind,
+            capabilities=sorted(set(q.capabilities) & set(capabilities) & routable),
+            **monthly_price("telnyx", monthly_cents, capabilities),
+            setup_cents=cents(q.upfront_cost),
+            readiness="ready" if ready else "verification_required",
+            regulatory_friction=friction,
+            requirements=[] if ready else labels,
+            subject_types=subjects if requirements else [],
+            approvals=valid if requirements else [],
+            locality=q.locality,
+            region=q.region,
+        )
 
-    # A plain look of an org with an approved group goes on past a number the
-    # group does not cover: the next one may be ready.
+    # A plain look (no count) keeps one offer. A skipped number falls to the
+    # next, and a plain look of an org with an approved group goes on past a
+    # number the group does not cover: the next one may be ready.
+    wanted = count or 1
     seek_ready = count is None and bool(approved)
     results: list[CarrierOffer] = []
     while priced and (
@@ -510,15 +635,15 @@ async def telnyx_offers(
     ):
         size = max(wanted - len(results), 1)
         batch, priced = priced[:size], priced[size:]
-        # Every lookup finishes before a failure is raised: none is left
-        # running after this carrier is marked unavailable.
-        all_rules = await asyncio.gather(
+        # Every lookup finishes before a failure is raised: none is left running.
+        batch_rules = await asyncio.gather(
             *(rules_for(q) for q, _ in batch), return_exceptions=True
         )
-        for outcome in all_rules:
-            if isinstance(outcome, BaseException):
-                raise outcome
-        results.extend(offers_from_rules(batch, all_rules))
+        for (q, monthly_cents), asked in zip(batch, batch_rules):
+            if isinstance(asked, BaseException):
+                raise asked
+            if found := offer(q, monthly_cents, asked):
+                results.append(found)
     if seek_ready:
         # A stable sort: with none ready, the first number stays.
         results.sort(key=lambda o: o.readiness != "ready")
@@ -545,6 +670,74 @@ async def place_number_order(
     except httpx.HTTPStatusError as exc:
         raise _order_rejection(exc) from None
     return order["id"]
+
+
+# A reservation only adds to a hold Hail keeps itself, and a person waits for
+# the answer: a slow one is given up.
+_RESERVE_TIMEOUT = 6.0
+
+
+def _reservation(body: dict) -> tuple[str, datetime]:
+    """The reservation's id and its end. ``ValueError`` when Telnyx did not
+    reserve the number."""
+    data = body["data"]
+    numbers = data.get("phone_numbers") or []
+    if len(numbers) != 1 or numbers[0].get("status") != "success":
+        raise ValueError("Telnyx did not reserve the number")
+    return data["id"], datetime.fromisoformat(numbers[0]["expired_at"])
+
+
+async def reserve_number(e164: str) -> tuple[str, datetime]:
+    """Reserve one number for Hail's account (30 minutes). It stays in this
+    account's searches, and an order takes it as usual. Telnyx has no way to
+    end a reservation early, and refuses a second one for the same number:
+    then the one this account still has is the answer.
+    https://developers.telnyx.com/docs/numbers/phone-numbers/number-reservations
+    """
+    try:
+        return _reservation(
+            await TelnyxClient().request(
+                "POST",
+                "/number_reservations",
+                json={"phone_numbers": [{"phone_number": e164}]},
+                timeout=_RESERVE_TIMEOUT,
+            )
+        )
+    except (httpx.HTTPStatusError, ValueError):
+        if (kept := await _own_reservation(e164)) is None:
+            raise
+        return kept
+
+
+async def _own_reservation(e164: str) -> tuple[str, datetime] | None:
+    """The reservation of ``e164`` this account has now, the longest one."""
+    body = await TelnyxClient().request(
+        "GET",
+        "/number_reservations",
+        params={"filter[phone_numbers.phone_number]": e164},
+        timeout=_RESERVE_TIMEOUT,
+    )
+    now = datetime.now(timezone.utc)
+    found = [
+        (r["id"], until)
+        for r in body["data"]
+        for n in r.get("phone_numbers") or []
+        if n.get("phone_number") == e164
+        and n.get("status") == "success"
+        and (until := datetime.fromisoformat(n["expired_at"])) > now
+    ]
+    return max(found, key=lambda f: f[1], default=None)
+
+
+async def extend_reservation(reservation_id: str) -> tuple[str, datetime]:
+    """Add 30 minutes to the end of a reservation."""
+    return _reservation(
+        await TelnyxClient().request(
+            "POST",
+            f"/number_reservations/{path_id(reservation_id)}/actions/extend",
+            timeout=_RESERVE_TIMEOUT,
+        )
+    )
 
 
 def _order_rejection(exc: httpx.HTTPStatusError) -> CarrierRequestError:

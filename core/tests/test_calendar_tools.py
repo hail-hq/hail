@@ -14,6 +14,7 @@ from hailhq.core.integrations import calendar, catalog, nango
 from hailhq.core.integrations.store import (
     Person,
     Where,
+    has_coming_booking,
     message_bookings,
     note_booking,
 )
@@ -94,7 +95,7 @@ def setup(monkeypatch: pytest.MonkeyPatch):
                 notes.append((start, minutes))
 
         async def noted(_db, _where, _provider):
-            return list(notes)
+            return list(notes) if _provider == provider else []
 
         monkeypatch.setattr(cal_tools, "note_booking", note)
         monkeypatch.setattr(cal_tools, "message_bookings", noted)
@@ -493,6 +494,160 @@ async def test_a_booking_the_calendar_cannot_confirm_is_not_forgotten(setup) -> 
     assert await cal_tools.booked_note(where) == cal_tools.MAYBE_BOOKED
 
 
+async def test_an_earlier_booking_is_not_told_as_saved_when_nobody_can_check(
+    setup,
+) -> None:
+    """The note is kept before the request, so the calendar may have refused it."""
+    where = Where(ORG, "sms", CALL)
+    setup("google_calendar", lambda *_: nango.NangoError(502, "bad gateway"))
+    await cal_tools.note_booking(None, where, "google_calendar", _tomorrow_at(10), 30)
+    note = await cal_tools.booked_note(where, earlier=True)
+    assert note == cal_tools.EARLIER_MAYBE_BOOKED
+    assert "tried to book" in note and "booking is saved" not in note
+
+
+async def test_a_change_of_an_earlier_booking_is_not_a_second_one(setup) -> None:
+    """No tool moves an event: booking the new time would leave both."""
+    setup("google_calendar", FakeGoogle())
+    _, book = _reply_run()
+    ask = {"start": _tomorrow_at(10).isoformat(), "reason": "Cleaning"}
+    assert (await book(None, ask)).startswith("Booked: ")
+    note = await cal_tools.booked_note(Where(ORG, "sms", CALL), earlier=True)
+    assert note is not None
+    assert "change or cancel it, do not book again" in note
+
+
+async def test_a_booking_the_team_moved_is_told_at_its_new_time(setup) -> None:
+    google = FakeGoogle()
+    setup("google_calendar", google)
+    _, book = _reply_run()
+    ask = {"start": _tomorrow_at(10).isoformat(), "reason": "Cleaning"}
+    assert (await book(None, ask)).startswith("Booked: ")
+    [event] = google.events.values()
+    event["start"] = {"dateTime": _tomorrow_at(14).isoformat()}
+    event["end"] = {"dateTime": _tomorrow_at(15).isoformat()}
+    note = await cal_tools.booked_note(Where(ORG, "sms", CALL), earlier=True)
+    assert note is not None
+    assert "at 14:00" in note and "60 minutes" in note
+    assert "at 10:00" not in note
+
+
+async def test_a_booking_made_an_all_day_event_keeps_its_time(setup) -> None:
+    google = FakeGoogle()
+    setup("google_calendar", google)
+    _, book = _reply_run()
+    ask = {"start": _tomorrow_at(10).isoformat(), "reason": "Cleaning"}
+    assert (await book(None, ask)).startswith("Booked: ")
+    [event] = google.events.values()
+    event["start"] = event["end"] = {"date": f"{_tomorrow_at(10):%Y-%m-%d}"}
+    note = await cal_tools.booked_note(Where(ORG, "sms", CALL), earlier=True)
+    assert note is not None and "at 10:00" in note
+
+
+async def test_a_cancelled_earlier_booking_is_named_by_its_time(setup) -> None:
+    google = FakeGoogle()
+    setup("google_calendar", google)
+    _, book = _reply_run()
+    ask = {"start": _tomorrow_at(10).isoformat(), "reason": "Cleaning"}
+    assert (await book(None, ask)).startswith("Booked: ")
+    [event] = google.events.values()
+    event["status"] = "cancelled"
+    note = await cal_tools.booked_note(Where(ORG, "sms", CALL), earlier=True)
+    assert note is not None
+    assert "not in the calendar at that time" in note and "at 10:00" in note
+
+
+async def test_one_of_two_earlier_bookings_cancelled_is_told_as_gone(setup) -> None:
+    google = FakeGoogle()
+    setup("google_calendar", google)
+    _, book = _reply_run()
+    for hour in (10, 14):
+        ask = {"start": _tomorrow_at(hour).isoformat(), "reason": "Cleaning"}
+        assert (await book(None, ask)).startswith("Booked: ")
+    list(google.events.values())[1]["status"] = "cancelled"
+    note = await cal_tools.booked_note(Where(ORG, "sms", CALL), earlier=True)
+    assert note is not None
+    saved, gone = note.split("\n")
+    assert "you booked" in saved and "at 10:00" in saved and "14:00" not in saved
+    assert "not in the calendar" in gone and "at 14:00" in gone
+
+
+async def test_an_earlier_booking_already_over_is_not_told(setup) -> None:
+    google = FakeGoogle()
+    setup("google_calendar", google)
+    _, book = _reply_run()
+    for hour in (10, 14):
+        ask = {"start": _tomorrow_at(hour).isoformat(), "reason": "Cleaning"}
+        assert (await book(None, ask)).startswith("Booked: ")
+    # The team moved one to a time already over.
+    over = _tomorrow_at(9) - timedelta(days=3)
+    event = list(google.events.values())[1]
+    event["start"] = {"dateTime": over.isoformat()}
+    event["end"] = {"dateTime": (over + timedelta(minutes=30)).isoformat()}
+    note = await cal_tools.booked_note(Where(ORG, "sms", CALL), earlier=True)
+    assert note is not None and "at 10:00" in note
+    assert "09:00" not in note and "14:00" not in note
+
+
+async def test_a_booking_moved_to_another_day_with_no_time_is_told_there(setup) -> None:
+    google = FakeGoogle()
+    setup("google_calendar", google)
+    _, book = _reply_run()
+    ask = {"start": _tomorrow_at(10).isoformat(), "reason": "Cleaning"}
+    assert (await book(None, ask)).startswith("Booked: ")
+    [event] = google.events.values()
+    day = _tomorrow_at(10) + timedelta(days=3)
+    event["start"] = event["end"] = {"date": f"{day:%Y-%m-%d}"}
+    note = await cal_tools.booked_note(Where(ORG, "sms", CALL), earlier=True)
+    assert note is not None
+    assert f"{day:%A %Y-%m-%d}, with no time set" in note and "10:00" not in note
+
+
+async def test_an_earlier_booking_on_a_disconnected_calendar_is_not_gone(
+    setup, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Nobody asked the calendar: the booking may well be in it."""
+    where = Where(ORG, "sms", CALL)
+    setup("google_calendar", FakeGoogle())
+    await cal_tools.note_booking(None, where, "google_calendar", _tomorrow_at(10), 30)
+
+    async def none(_db, _org, _provider):
+        return None
+
+    monkeypatch.setattr(cal_tools, "usable_connection", none)
+    note = await cal_tools.booked_note(where, earlier=True)
+    assert note == cal_tools.EARLIER_MAYBE_BOOKED
+
+
+async def test_an_outlook_booking_the_team_moved_is_told_at_its_new_time(
+    setup, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    where = Where(ORG, "sms", CALL)
+    start = _tomorrow_at(10)
+    event = {
+        "start": {"dateTime": calendar._graph_time(start + timedelta(minutes=15))},
+        "end": {"dateTime": calendar._graph_time(start + timedelta(minutes=75))},
+        "transactionId": calendar.event_id(
+            calendar.booking_key("sms", CALL, start, 30)
+        ),
+    }
+    setup("outlook_calendar", lambda *_: {"value": [event]})
+
+    async def noted(_db, _where, provider):
+        return [(start, 30)] if provider == "outlook_calendar" else []
+
+    monkeypatch.setattr(cal_tools, "message_bookings", noted)
+    note = await cal_tools.booked_note(where, earlier=True)
+    assert note is not None
+    assert "at 10:15" in note and "60 minutes" in note
+    midnight = calendar._parse(f"{start:%Y-%m-%d}T00:00:00", graph=True)
+    event["start"] = {"dateTime": calendar._graph_time(midnight)}
+    event["end"] = {"dateTime": calendar._graph_time(midnight + timedelta(days=1))}
+    event["isAllDay"] = True
+    note = await cal_tools.booked_note(where, earlier=True)
+    assert note is not None and "at 10:00" in note
+
+
 async def test_a_booked_note_uses_the_calendars_zone_without_a_number(setup) -> None:
     """An agent with no phone number booked in the calendar's own zone: the
     retried reply reads the time back in that zone, never in UTC."""
@@ -566,6 +721,47 @@ async def test_bookings_are_noted_on_the_message(async_session) -> None:
     assert await message_bookings(async_session, other, "google_calendar") == []
     await async_session.refresh(sms)
     assert sms.metadata_["kept"] == "yes"
+
+
+def test_a_key_that_is_not_a_booking_note_is_skipped() -> None:
+    coming = _tomorrow_at(10).astimezone(timezone.utc).isoformat()
+    sms = Sms(
+        direction="inbound",
+        metadata_={
+            "calendar_booking:google_calendar:not-a-time": "30",
+            "calendar_booking:google_calendar:2030-01-01T10:00:00": "30",
+        },
+    )
+    assert has_coming_booking(sms) is False
+    sms.metadata_["calendar_booking:google_calendar:" + coming] = "30"
+    assert has_coming_booking(sms) is True
+
+
+async def test_a_message_note_that_cannot_be_read_is_skipped(async_session) -> None:
+    org = uuid.uuid4()
+    ten = _tomorrow_at(10).astimezone(timezone.utc)
+    sms = Sms(
+        organization_id=org,
+        provider="twilio",
+        from_e164="+12125550100",
+        to_e164="+12125550199",
+        direction="inbound",
+        status="received",
+        body="Book me tomorrow",
+        metadata_={
+            "calendar_booking:google_calendar:not-a-time": "30",
+            "calendar_booking:google_calendar:2030-01-01T10:00:00": "30",
+            "calendar_booking:google_calendar:" + ten.isoformat(): "x",
+        },
+    )
+    async_session.add(sms)
+    await async_session.commit()
+    where = Where(org, "sms", sms.id)
+    assert await message_bookings(async_session, where, "google_calendar") == []
+    await note_booking(async_session, where, "google_calendar", ten, 30)
+    assert await message_bookings(async_session, where, "google_calendar") == [
+        (ten, 30)
+    ]
 
 
 async def test_a_crossed_retry_is_one_booking(setup) -> None:

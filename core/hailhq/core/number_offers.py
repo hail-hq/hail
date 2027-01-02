@@ -203,7 +203,9 @@ async def discover_offers(
     carriers whose lookup failed. ``approvals`` is the org's approved Hail
     verifications per carrier (``approved_handles``). ``contains`` and
     ``ends_with`` are national digits every offer must have; ``count`` is the
-    most offers each carrier returns (None: its usual few)."""
+    most offers each carrier returns (None: its usual few). With ``e164``,
+    ``city`` is the number's own place (its offer's ``locality``): it helps a
+    carrier find that number again, and filters nothing."""
     asked = [
         p
         for p in PROVIDERS
@@ -260,7 +262,9 @@ async def discover_offers(
     kept = []
     for o in offers:
         key = (o.provider, o.e164)
-        if not _has_state(country, city, region, o.region) or (o.e164 and key in seen):
+        if o.e164 and key in seen:
+            continue
+        if not e164 and not _has_state(country, city, region, o.region):
             continue
         seen.add(key)
         kept.append(o)

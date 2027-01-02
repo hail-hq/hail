@@ -68,7 +68,7 @@ stores amounts only, never prices.
 - Yearly plans get a row for each month too.
 - Upgrade mid-month: the billing site raises the current row's included amounts. Used amounts stay.
 - Periods of one workspace must not overlap. hail reads the row with `period_start <= now < period_end` whose plan is on.
-- `text_countries` holds only countries whose text costs are known and whose price keeps the markup rule. Today that is `{US}`.
+- `text_countries` holds only countries included in plan texts. Today that is `{US}`.
 
 ### "Paid from plan" ledger rows (`account_credits`)
 

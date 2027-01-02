@@ -20,6 +20,9 @@ Exposes the following tools to the calling agent:
   address a ``from_``-less send goes out as
 * ``whoami`` — the org/user behind the session (its ``email`` is what an
   agent passes as ``reply_to``)
+* ``get_call_settings`` — the workspace's call settings (caller language,
+  recording, time limit, AI line)
+* ``update_call_settings`` — change them; ``clear_fields`` returns to defaults
 * ``send_sms`` — send an outbound SMS
 * ``get_sms`` — fetch the current state of one SMS
 * ``list_sms`` — page through recent SMS messages
@@ -53,6 +56,7 @@ Exposes the following tools to the calling agent:
 * ``create_pending_purchase`` — buy a quoted number once its registration is
   approved (spends money then; needs ``confirm_total_cents``)
 * ``list_pending_purchases`` — the purchases waiting for an approval, and their results
+* ``update_pending_purchase`` — change who answers the number of a waiting one
 * ``cancel_pending_purchase`` — stop one, so the number is not bought
 * ``list_numbers`` — page through the workspace's numbers
 * ``get_number`` — fetch one number
@@ -530,6 +534,50 @@ async def list_email_domains(
 async def whoami(*, client: HailClient) -> dict[str, Any]:
     try:
         return await client.whoami()
+    except ValidationError as exc:
+        return {"error": _validation_error_message(exc)}
+    except HailAPIError as exc:
+        return _format_api_error(exc)
+
+
+async def get_call_settings(*, client: HailClient) -> dict[str, Any]:
+    try:
+        return await client.get_call_settings()
+    except ValidationError as exc:
+        return {"error": _validation_error_message(exc)}
+    except HailAPIError as exc:
+        return _format_api_error(exc)
+
+
+# Workspace call settings update_call_settings can return to their default
+# (sent to the API as null).
+ClearableCallSetting = Literal["max_duration_seconds", "ai_disclosure_line"]
+_CLEARABLE_CALL_SETTINGS = get_args(ClearableCallSetting)
+
+
+async def update_call_settings(
+    *,
+    client: HailClient,
+    clear_fields: list[str] | None = None,
+    **fields: Any,
+) -> dict[str, Any]:
+    """``fields`` holds only the values to set; ``clear_fields`` the nulls."""
+    fields = {k: v for k, v in fields.items() if v is not None}
+    clear = list(clear_fields or [])
+    bad = [f for f in clear if f not in _CLEARABLE_CALL_SETTINGS]
+    if bad:
+        return {
+            "error": f"cannot clear {', '.join(bad)}. "
+            f"clear_fields accepts only: {', '.join(_CLEARABLE_CALL_SETTINGS)}"
+        }
+    both = [f for f in clear if f in fields]
+    if both:
+        return {"error": f"cannot both set and clear: {', '.join(both)}"}
+    body = {**fields, **{f: None for f in clear}}
+    if not body:
+        return {"error": "nothing to change: give at least one setting"}
+    try:
+        return await client.update_call_settings(**body)
     except ValidationError as exc:
         return {"error": _validation_error_message(exc)}
     except HailAPIError as exc:
@@ -1070,6 +1118,7 @@ async def create_pending_purchase(
     subject_type: str,
     confirm_total_cents: int,
     connect_agent_id: str | None = None,
+    call_flow: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     quote_id_ = _as_uuid(quote_id)
     if quote_id_ is None:
@@ -1085,6 +1134,7 @@ async def create_pending_purchase(
             subject_type=subject_type,
             expected_total_cents=confirm_total_cents,
             connect_agent_id=agent_id_,
+            call_flow=call_flow,
         )
     except ValidationError as exc:
         return {"error": _validation_error_message(exc)}
@@ -1104,6 +1154,40 @@ async def create_pending_purchase(
 async def list_pending_purchases(*, client: HailClient) -> dict[str, Any]:
     try:
         return await client.list_pending_purchases()
+    except HailAPIError as exc:
+        return _format_api_error(exc)
+    except httpx.TransportError:
+        return {"error": _TRANSPORT_ERROR}
+
+
+async def update_pending_purchase(
+    *,
+    client: HailClient,
+    purchase_id: str,
+    connect_agent_id: str | None = None,
+    call_flow: dict[str, Any] | None = None,
+    clear_agent: bool = False,
+    clear_call_flow: bool = False,
+) -> dict[str, Any]:
+    purchase_id_ = _as_uuid(purchase_id)
+    if purchase_id_ is None:
+        return _not_uuid("purchase_id")
+    if connect_agent_id is not None and _as_uuid(connect_agent_id) is None:
+        return _not_uuid("connect_agent_id")
+    if clear_agent and connect_agent_id is not None:
+        return {"error": "use connect_agent_id or clear_agent, not both"}
+    if clear_call_flow and call_flow is not None:
+        return {"error": "use call_flow or clear_call_flow, not both"}
+    try:
+        return await client.update_pending_purchase(
+            purchase_id_,
+            connect_agent_id=connect_agent_id,
+            call_flow=call_flow,
+            clear_agent=clear_agent,
+            clear_call_flow=clear_call_flow,
+        )
+    except ValidationError as exc:
+        return {"error": _validation_error_message(exc)}
     except HailAPIError as exc:
         return _format_api_error(exc)
     except httpx.TransportError:
@@ -1914,8 +1998,9 @@ _AGENT_AI_DISCLOSURE = _d("Speak the AI disclosure line first on every call.")
 _AGENT_FOLLOW_LANGUAGE = _d(
     "Answer in the caller's language when they switch to another one the "
     "call can hear and speak (see "
-    "https://hail.so/docs/languages#calls-in-more-than-one-language). On by "
-    "default. False keeps every call in the agent's language."
+    "https://hail.so/docs/languages#calls-in-more-than-one-language). Off by "
+    "default: every call stays in the agent's language until the person asks "
+    "for another one."
 )
 _AGENT_RECORDING = _d(
     "Recording preference for this agent's calls, overriding the workspace setting."
@@ -1948,7 +2033,15 @@ _AGENT_SMS_ENABLED = _d(
     "Putting the agent on a number's texts turns this on."
 )
 _AGENT_EMAIL_ENABLED = _d(
-    "Whether this agent replies to mail on addresses routed to it."
+    "Whether this agent replies to mail on addresses routed to it. A new "
+    "agent with this on gets its own email inbox, named after it: the "
+    "result's ``email_inboxes`` holds its address, or "
+    "``no_email_inbox_reason`` says why there is none. That email inbox "
+    "answers anyone: every sender gets a reply, the agent can use its tools "
+    "for them (the team directory is left out for senders outside the "
+    "workspace), and each reply is charged. ``update_email_inbox`` with "
+    "``agent_scope`` ``members`` limits it to the workspace's members. "
+    "False creates none."
 )
 _AGENT_KNOWLEDGE = _d(
     "Whether this agent answers calls, texts and email from the workspace's "
@@ -2131,7 +2224,7 @@ def register_tools(
                 "switch to another one the call can hear and speak (see "
                 "https://hail.so/docs/languages#calls-in-more-than-one-language), "
                 "overriding the agent's setting. Omitted: the agent's setting, "
-                "else on."
+                "else the workspace's (off unless turned on)."
             ),
         ] = None,
         metadata: Annotated[
@@ -2168,7 +2261,7 @@ def register_tools(
         """Start an outbound AI phone call.
 
         With ``from_`` omitted, Hail uses the oldest active workspace number with
-        voice capability. A workspace with none can place a few free trial calls
+        voice capability. A new workspace with none can place a few free trial calls
         from a Hail number to its own phone, once that phone is verified with a
         code. Other calls return an ``error`` naming the console Numbers page.
         Numbers come from ``quote_numbers``, then ``acquire_number``.
@@ -2913,7 +3006,7 @@ def register_tools(
         system_prompt: Annotated[str, _AGENT_PROMPT],
         first_message: Annotated[str | None, _AGENT_FIRST_MESSAGE] = None,
         ai_disclosure: Annotated[bool, _AGENT_AI_DISCLOSURE] = True,
-        follow_caller_language: Annotated[bool, _AGENT_FOLLOW_LANGUAGE] = True,
+        follow_caller_language: Annotated[bool, _AGENT_FOLLOW_LANGUAGE] = False,
         recording_enabled: Annotated[bool | None, _AGENT_RECORDING] = None,
         ai_disclosure_line: Annotated[str | None, _AGENT_DISCLOSURE_LINE] = None,
         language: Annotated[Language | None, _AGENT_LANGUAGE] = None,
@@ -2961,8 +3054,8 @@ def register_tools(
             fields["knowledge"] = False
         if not leave_voicemail:
             fields["leave_voicemail"] = False
-        if not follow_caller_language:
-            fields["follow_caller_language"] = False
+        if follow_caller_language:
+            fields["follow_caller_language"] = True
         if recording_enabled is not None:
             fields["recording_enabled"] = recording_enabled
         if first_message is not None:
@@ -4007,7 +4100,18 @@ def register_tools(
             _d(
                 "Agent ID, from ``list_agents``: the agent that answers the "
                 "number's calls and texts once Hail buys it. Both turn on for "
-                "that agent. Asking again with another agent changes it."
+                "that agent. Asking again with another agent changes it. With "
+                "``call_flow``, this agent answers the texts only."
+            ),
+        ] = None,
+        call_flow: Annotated[
+            dict | None,
+            _d(
+                "What happens when someone calls the number once Hail buys it, "
+                "for a person's phone that rings first or alone: an object with "
+                "the ``nodes`` and ``edges`` of ``set_call_flow``, and its "
+                "``show_caller_number``, ``recording_enabled`` and ``language`` "
+                "if wanted. Asking again with another flow changes it."
             ),
         ] = None,
     ) -> dict[str, Any]:
@@ -4036,6 +4140,7 @@ def register_tools(
                     subject_type=subject_type,
                     confirm_total_cents=confirm_total_cents,
                     connect_agent_id=connect_agent_id,
+                    call_flow=call_flow,
                 )
         except RuntimeError as exc:
             return {"error": str(exc)}
@@ -4058,11 +4163,77 @@ def register_tools(
         ``stopped`` (``stopped_reason`` says why). Bought and stopped purchases leave
         the list after some days. ``agreed_cents`` is the most Hail pays for setup and
         the first month. ``set_aside_cents`` is credit a filed registration already
-        holds for it.
+        holds for it. ``verification_id`` and ``verification_state`` are the
+        registration that buys it, which another waiting number may use first, or the
+        ``rejected`` one sent for it when none can. ``buys_after`` is the earliest time that
+        registration buys it, once approved, when none was sent for this number.
+        A waiting purchase needs documents when ``verification_id`` is null or
+        ``verification_state`` is ``rejected``. A ``draft``
+        registration is saved on hold: the workspace needs a plan or credit before it
+        goes in review.
         Returns ``items`` or an error."""
         try:
             async with _client_for(ctx, mode=mode, singleton=singleton) as client:
                 return await list_pending_purchases(client=client)
+        except RuntimeError as exc:
+            return {"error": str(exc)}
+
+    @mcp_app.tool(
+        name="update_pending_purchase",
+        title="Change who answers a number bought on approval",
+        annotations=ToolAnnotations(
+            title="Change who answers a number bought on approval",
+            readOnlyHint=False,
+            destructiveHint=True,
+            idempotentHint=True,
+            openWorldHint=False,
+        ),
+    )
+    async def update_pending_purchase_tool(
+        ctx: Context,
+        purchase_id: Annotated[
+            str, _d("Purchase ID, from ``list_pending_purchases``.")
+        ],
+        connect_agent_id: Annotated[
+            str | None,
+            _d(
+                "Agent ID, from ``list_agents``: the agent that answers the "
+                "number's calls and texts, or its texts only while a "
+                "``call_flow`` is saved. Omitted: the saved one stays."
+            ),
+        ] = None,
+        call_flow: Annotated[
+            dict | None,
+            _d(
+                "What happens when someone calls the number: an object with the "
+                "``nodes`` and ``edges`` of ``set_call_flow``, as in "
+                "``create_pending_purchase``. It replaces the saved one. "
+                "Omitted: the saved one stays."
+            ),
+        ] = None,
+        clear_agent: Annotated[bool, _d("``true`` removes the saved agent.")] = False,
+        clear_call_flow: Annotated[
+            bool, _d("``true`` removes the saved call flow.")
+        ] = False,
+    ) -> dict[str, Any]:
+        """Change who answers a number while its purchase waits for an approval.
+
+        Only the values sent change. The purchase itself stays as it is, and a
+        stopped one is not started again: it returns 404. A number that is
+        bought already returns 409; ``route_number`` and ``set_call_flow``
+        change that one.
+        Returns the purchase with ``connect_agent_id`` and ``call_flow`` as
+        saved, or an error."""
+        try:
+            async with _client_for(ctx, mode=mode, singleton=singleton) as client:
+                return await update_pending_purchase(
+                    client=client,
+                    purchase_id=purchase_id,
+                    connect_agent_id=connect_agent_id,
+                    call_flow=call_flow,
+                    clear_agent=clear_agent,
+                    clear_call_flow=clear_call_flow,
+                )
         except RuntimeError as exc:
             return {"error": str(exc)}
 
@@ -4936,6 +5107,103 @@ def register_tools(
                 return await whoami(client=client)
         except RuntimeError as exc:
             return {"error": str(exc)}
+
+    @mcp_app.tool(
+        name="get_call_settings",
+        title="Get the workspace call settings",
+        annotations=ToolAnnotations(
+            title="Get the workspace call settings",
+            readOnlyHint=True,
+            destructiveHint=False,
+            idempotentHint=True,
+            openWorldHint=False,
+        ),
+    )
+    async def get_call_settings_tool(ctx: Context) -> dict[str, Any]:
+        """Read the workspace's call settings.
+
+        Returns ``follow_caller_language`` (calls without an agent answer in
+        the caller's language when they switch), ``recording_enabled``,
+        ``recording_available``, ``recording_retention_days``,
+        ``max_duration_seconds`` (null: ``default_max_duration_seconds``)
+        and ``ai_disclosure_line`` (null: the built-in line). An agent's own
+        setting and a call's own value win over each of them."""
+        try:
+            async with _client_for(ctx, mode=mode, singleton=singleton) as client:
+                return await get_call_settings(client=client)
+        except HailAPIError as exc:
+            return _format_api_error(exc)
+
+    @mcp_app.tool(
+        name="update_call_settings",
+        title="Change the workspace call settings",
+        annotations=ToolAnnotations(
+            title="Change the workspace call settings",
+            readOnlyHint=False,
+            destructiveHint=True,
+            idempotentHint=True,
+            openWorldHint=False,
+        ),
+    )
+    async def update_call_settings_tool(
+        ctx: Context,
+        follow_caller_language: Annotated[
+            bool | None,
+            _d(
+                "Whether calls without an agent answer in the caller's "
+                "language when they switch to another one the call can hear "
+                "and speak (see "
+                "https://hail.so/docs/languages#calls-in-more-than-one-language). "
+                "Off by default."
+            ),
+        ] = None,
+        recording_enabled: Annotated[
+            bool | None, _d("Whether the workspace's calls are recorded.")
+        ] = None,
+        recording_retention_days: Annotated[
+            Literal[7, 30, 365] | None, _d("Days a recording is kept.")
+        ] = None,
+        max_duration_seconds: Annotated[
+            int | None,
+            Field(ge=60, le=3600),
+            _d(
+                "Soft cap per call in seconds (60..3600) for agents without "
+                "their own limit."
+            ),
+        ] = None,
+        ai_disclosure_line: Annotated[
+            str | None,
+            _d(
+                "The workspace AI line; ``{org}`` is the organization's name. "
+                "It must tell the person they are talking to an AI, or the "
+                "save is refused."
+            ),
+        ] = None,
+        clear_fields: Annotated[
+            list[ClearableCallSetting] | None,
+            _d("Settings returned to their default. Omitted: nothing is reset."),
+        ] = None,
+    ) -> dict[str, Any]:
+        """Change the workspace's call settings. Omitted fields keep their values.
+
+        An agent's own setting and a call's own value win over each of
+        these. New calls use the new settings; live calls keep theirs.
+        Workspace owners and admins only. A refused AI line saves nothing.
+
+        Returns the updated settings, or ``{"error": "<message>"}``."""
+        try:
+            async with _client_for(ctx, mode=mode, singleton=singleton) as client:
+                return await update_call_settings(
+                    client=client,
+                    clear_fields=clear_fields,
+                    follow_caller_language=follow_caller_language,
+                    recording_enabled=recording_enabled,
+                    recording_retention_days=recording_retention_days,
+                    max_duration_seconds=max_duration_seconds,
+                    ai_disclosure_line=ai_disclosure_line,
+                )
+        except HailAPIError as exc:
+            return _format_api_error(exc)
 
     @mcp_app.tool(
         name="create_contact",

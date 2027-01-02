@@ -70,7 +70,7 @@ REFUSED = {
     "in_call": {"ok": False, "spoken": _SPOKEN_SMS_UNCONFIGURED},
     "email_run": {"ok": False, "spoken": _SPOKEN_SMS_UNCONFIGURED},
     "handover": {"sms": "blocked:us_registration"},
-    "browser": {"ok": False, "spoken": _SPOKEN_NOT_ALLOWED},
+    "browser": {"ok": False, "spoken": _SPOKEN_SMS_UNCONFIGURED},
 }
 SENT = {
     "in_call": {"ok": True, "spoken": _SPOKEN_SMS_SENT},
@@ -83,9 +83,6 @@ SENT = {
 @pytest.fixture(autouse=True)
 def _config(monkeypatch):
     monkeypatch.setattr(settings, "hail_internal_secret", SECRET)
-    # Browser conversations text only when the carrier is configured.
-    monkeypatch.setattr(settings, "twilio_account_sid", "ACtest")
-    monkeypatch.setattr(settings, "twilio_auth_token", "test-secret")
 
 
 async def _post(client, path: str, payload: dict) -> dict:
@@ -267,10 +264,11 @@ async def _handover(
     return lambda client: _post(client, "/internal/agent/handover-sms", payload)
 
 
-async def _browser(s, org, to, *, registered, demo=False, body="hi"):
-    """A console browser conversation texting ``to`` from the workspace's own
-    number (unregistered unless ``registered``)."""
-    number = await _number(s, org, registered=registered)
+async def _browser(s, org, to, *, registered, free=False, body="hi"):
+    """A conversation from the browser with the person whose confirmed phone
+    is ``to``. The workspace has no text number unless ``registered``."""
+    if registered:
+        await _number(s, org, registered=True)
     s.add(_credit(org))
     call = Call(
         organization_id=org,
@@ -281,9 +279,8 @@ async def _browser(s, org, to, *, registered, demo=False, body="hi"):
         max_duration_seconds=300,
         voice_config={},
         metadata_={
-            "browser_trial": demo,
+            "browser_trial": free,
             "browser_contacts": {"sms": to},
-            "browser_sms_number_id": str(number.id),
         },
     )
     s.add(call)
@@ -327,7 +324,7 @@ async def _outbound(s, org) -> list[Sms]:
         "not_verified_phone",
         "pending_phone",
         "other_workspace_phone",
-        "cap_used_25",
+        "cap_used",
         "feature_off",
     ],
 )
@@ -344,9 +341,9 @@ async def test_agent_trial_refused(
         await verify_trial_phone(async_session, org, PHONE, status="pending")
     elif case == "other_workspace_phone":
         await verify_trial_phone(async_session, uuid.uuid4(), PHONE)
-    elif case == "cap_used_25":
+    elif case == "cap_used":
         await verify_trial_phone(async_session, org, PHONE)
-        await seed_trial_texts(async_session, org, 25)
+        await seed_trial_texts(async_session, org, SMS_TRIAL_LIMIT)
     elif case == "feature_off":
         await verify_trial_phone(async_session, org, PHONE)
         await set_sms_trial(async_session, ready=False)
@@ -355,14 +352,6 @@ async def test_agent_trial_refused(
     assert await send(client) == REFUSED[site]
     sms_mock.send_sms.assert_not_awaited()
     assert await _outbound(async_session, org) == []
-    if site == "browser":
-        # Nothing commits on a refusal: the request session's rollback drops
-        # the test-text reservation, so it does not use one of the three.
-        await async_session.rollback()
-        call = (
-            await async_session.execute(select(Call).where(Call.organization_id == org))
-        ).scalar_one()
-        assert "browser_actions" not in call.metadata_
 
 
 @pytest.mark.parametrize("site", SITES)
@@ -394,11 +383,11 @@ async def _spend_credits(s, org, site) -> None:
     """The workspace has no credits; its plan still covers calls and emails,
     not US texts."""
     await s.execute(delete(AccountCredit).where(AccountCredit.organization_id == org))
-    if site in ("in_call", "handover"):
+    if site in ("in_call", "handover", "browser"):
         await s.execute(
             update(Call)
             .where(Call.organization_id == org)
-            .values(metadata_={CALL_META_BILLED: True})
+            .values(metadata_=Call.metadata_.op("||")({CALL_META_BILLED: True}))
         )
     await s.commit()
 
@@ -457,7 +446,7 @@ async def test_no_credits_and_no_trial_texts_left_skips_the_intent_check(
     await seed_sms_trial(async_session)
     org = uuid.uuid4()
     await verify_trial_phone(async_session, org, PHONE)
-    await seed_trial_texts(async_session, org, 25)
+    await seed_trial_texts(async_session, org, SMS_TRIAL_LIMIT)
     send = await SETUP[site](async_session, org, PHONE, registered=False)
     await _spend_credits(async_session, org, site)
 
@@ -468,25 +457,6 @@ async def test_no_credits_and_no_trial_texts_left_skips_the_intent_check(
     )
     intent.assert_not_awaited()
     sms_mock.send_sms.assert_not_awaited()
-
-
-async def test_browser_text_over_the_trial_texts_left_is_refused(
-    client, async_session, sms_mock
-):
-    """70 characters outside the GSM alphabet, wrapped, need two segments."""
-    await seed_sms_trial(async_session)
-    org = uuid.uuid4()
-    await verify_trial_phone(async_session, org, PHONE)
-    await seed_trial_texts(async_session, org, 24)
-    send = await _browser(async_session, org, PHONE, registered=False, body="ж" * 70)
-
-    room = 70 - len(TRIAL_PREFIX) - len(TRIAL_FOOTER)
-    assert await send(client) == {
-        "ok": False,
-        "spoken": f"Keep this text to {room} characters. Nothing was sent.",
-    }
-    sms_mock.send_sms.assert_not_awaited()
-    assert await _outbound(async_session, org) == []
 
 
 @pytest.mark.parametrize("site", SITES)
@@ -517,8 +487,7 @@ async def test_long_body_refused(client, async_session, sms_mock, monkeypatch, s
 
     assert await send(client) == {
         "ok": False,
-        "spoken": f"Keep this text to {MAX_TRIAL_CHARS} characters. "
-        "Nothing was sent.",
+        "spoken": f"Keep this text to {MAX_TRIAL_CHARS} characters. Nothing was sent.",
     }
     sms_mock.send_sms.assert_not_awaited()
     assert await _outbound(async_session, org) == []
@@ -650,7 +619,7 @@ async def test_handover_number_that_cannot_reach_texts_the_verified_phone(
     assert sms_mock.send_sms.await_args.kwargs["from_e164"] == TRIAL_E164
 
 
-@pytest.mark.parametrize("case", ["not_verified_phone", "cap_used_25", "feature_off"])
+@pytest.mark.parametrize("case", ["not_verified_phone", "cap_used", "feature_off"])
 async def test_handover_voice_only_number_still_skips_other_contacts(
     client, async_session, sms_mock, monkeypatch, case
 ):
@@ -660,8 +629,8 @@ async def test_handover_voice_only_number_still_skips_other_contacts(
     await async_session.commit()
     await verify_trial_phone(async_session, org, PHONE)
     to = OTHER_PHONE if case == "not_verified_phone" else PHONE
-    if case == "cap_used_25":
-        await seed_trial_texts(async_session, org, 25)
+    if case == "cap_used":
+        await seed_trial_texts(async_session, org, SMS_TRIAL_LIMIT)
     if case == "feature_off":
         await set_sms_trial(async_session, ready=False)
     send = await _handover(
@@ -670,7 +639,7 @@ async def test_handover_voice_only_number_still_skips_other_contacts(
 
     assert await send(client) == {"sms": "skipped:number_cannot_text"}
     sms_mock.send_sms.assert_not_awaited()
-    if case != "cap_used_25":
+    if case != "cap_used":
         # Returned before the gates: the send caps logged nothing.
         logs = (
             (
@@ -684,17 +653,16 @@ async def test_handover_voice_only_number_still_skips_other_contacts(
         assert logs == []
 
 
-async def test_browser_demo_call_never_uses_trial(
+async def test_a_free_browser_talk_texts_through_the_trial(
     client, async_session, sms_mock, monkeypatch
 ):
-    """The hail.so demo keeps its own sender rules."""
     await seed_sms_trial(async_session)
     org = uuid.uuid4()
     await verify_trial_phone(async_session, org, PHONE)
-    send = await _browser(async_session, org, PHONE, registered=False, demo=True)
+    send = await _browser(async_session, org, PHONE, registered=False, free=True)
 
-    assert await send(client) == {"ok": False, "spoken": _SPOKEN_NOT_ALLOWED}
-    sms_mock.send_sms.assert_not_awaited()
+    assert await send(client) == SENT["browser"]
+    sms_mock.send_sms.assert_awaited_once()
 
 
 async def _reply_setup(s, org, sender: str, *, funded: bool = True):

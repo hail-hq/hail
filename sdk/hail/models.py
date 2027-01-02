@@ -113,7 +113,7 @@ class CallCreate(BaseModel):
     # setting, else on.
     leave_voicemail: bool | None = None
     # Answer in the caller's language when they speak another one. None:
-    # the saved agent's setting, else on.
+    # the saved agent's setting, else the workspace's (off unless turned on).
     follow_caller_language: bool | None = None
     voice_config: VoiceConfig = Field(default_factory=VoiceConfig)
     metadata: dict[str, Any] = Field(default_factory=dict)
@@ -372,37 +372,6 @@ class NumberQuotesResponse(BaseModel):
     expires_at: datetime
 
 
-class PendingPurchase(BaseModel):
-    """A number Hail buys once its verification is approved."""
-
-    # The quote_id it was made from.
-    id: UUID
-    # The number picked. When it is gone by approval, Hail buys the closest
-    # one of the same type at no more than ``agreed_cents``.
-    e164: str | None = None
-    country_code: str
-    number_type: str
-    locality: str | None = None
-    region: str | None = None
-    subject_type: Literal["person", "business"]
-    # Setup and first month as quoted: the most Hail pays.
-    agreed_cents: int
-    # Plain strings: a newer server may add a value.
-    state: str
-    stopped_reason: str | None = None
-    # Credit a filed verification already set aside for it.
-    set_aside_cents: int = 0
-    # The number, once bought.
-    number_id: UUID | None = None
-    # The agent that answers it once bought. None: none named, or done.
-    connect_agent_id: UUID | None = None
-    created_at: datetime
-
-
-class PendingPurchaseList(BaseModel):
-    items: list[PendingPurchase]
-
-
 class PhoneNumberResponse(BaseModel):
     """Shape returned by the ``/numbers`` endpoints.
 
@@ -540,6 +509,68 @@ class FlowOut(BaseModel):
     version: int
 
 
+class PendingCallFlow(BaseModel):
+    """The call flow saved for a number Hail buys later. Send it back as
+    ``call_flow``."""
+
+    nodes: list[FlowNodeOut]
+    edges: list[FlowEdgeOut]
+    layout: dict[str, Any] | None = None
+    show_caller_number: bool = True
+    recording_enabled: bool = False
+    language: str = "en"
+    # None: the flow gets a version once it is on the number.
+    version: int | None = None
+
+
+class PendingPurchase(BaseModel):
+    """A number Hail buys once its verification is approved."""
+
+    # The quote_id it was made from.
+    id: UUID
+    # The number picked. When it is gone by approval, Hail buys the closest
+    # one of the same type at no more than ``agreed_cents``.
+    e164: str | None = None
+    country_code: str
+    number_type: str
+    # Channels: "voice", "sms" or both. One without "voice" takes no call flow.
+    capabilities: list[str] = []
+    locality: str | None = None
+    region: str | None = None
+    subject_type: Literal["person", "business"]
+    # Setup and first month as quoted: the most Hail pays.
+    agreed_cents: int
+    # Plain strings: a newer server may add a value.
+    state: str
+    stopped_reason: str | None = None
+    # Credit a filed verification already set aside for it.
+    set_aside_cents: int = 0
+    # The verification that buys it while it waits, also one another waiting
+    # number uses first, or the rejected one sent for it that can be sent
+    # again. A waiting one needs documents when this is None or the state
+    # is "rejected".
+    verification_id: UUID | None = None
+    # "draft" is saved on hold until a plan or credit covers it.
+    verification_state: str | None = None
+    # Set while Hail still waits for documents of its own: the earliest time
+    # that verification buys it, once approved (a draft waits for a plan or
+    # credit first).
+    buys_after: datetime | None = None
+    # The number, once bought.
+    number_id: UUID | None = None
+    # The agent that answers it once bought: its texts only, with a
+    # ``call_flow``. None: none named, or done.
+    connect_agent_id: UUID | None = None
+    # What happens when someone calls it once bought. None: none saved, nobody
+    # in it is left, or done.
+    call_flow: PendingCallFlow | None = None
+    created_at: datetime
+
+
+class PendingPurchaseList(BaseModel):
+    items: list[PendingPurchase]
+
+
 PhoneCheckMethod = Literal["sms", "call"]
 PhoneCheckStatus = Literal["pending", "verified", "stopped"]
 
@@ -592,6 +623,15 @@ class PhoneCheckListResponse(BaseModel):
 AgentStatus = Literal["live", "paused"]
 
 
+class AgentEmailInbox(BaseModel):
+    """An email inbox an agent answers."""
+
+    id: str
+    address: str
+    # "members" or "anyone": who the agent answers at this address.
+    agent_scope: str = "members"
+
+
 class AgentHttpTool(BaseModel):
     """One of your APIs an agent may call (``http_tools`` on an agent).
     Header values are never returned, only their names."""
@@ -622,7 +662,7 @@ class AgentResponse(BaseModel):
     first_message: str | None = None
     recording_enabled: bool | None = None
     ai_disclosure: bool = True
-    follow_caller_language: bool = True
+    follow_caller_language: bool = False
     ai_disclosure_line: str | None = None
     voice_config: dict[str, Any] = Field(default_factory=dict)
     tools: list[str] | None = None
@@ -630,6 +670,11 @@ class AgentResponse(BaseModel):
     voice_enabled: bool = True
     sms_enabled: bool = True
     email_enabled: bool = True
+    # The email inboxes this agent answers, oldest first.
+    email_inboxes: list[AgentEmailInbox] = Field(default_factory=list)
+    # Only on the agent ``create_agent`` returns, when it got no email inbox
+    # of its own: "email_off", "plan_limit" or "unavailable".
+    no_email_inbox_reason: str | None = None
     knowledge: bool = True
     leave_voicemail: bool = True
     status: AgentStatus = "live"
@@ -1296,6 +1341,21 @@ class ProviderConfigEntry(BaseModel):
 
 class ProviderConfigListResponse(BaseModel):
     providers: list[ProviderConfigEntry]
+
+
+class CallSettings(BaseModel):
+    """The workspace's call settings (``client.call_settings.get()``). An
+    agent's own setting and a call's own value win over each of them."""
+
+    follow_caller_language: bool = False
+    recording_enabled: bool
+    recording_available: bool
+    recording_retention_days: int
+    # None: the default limit (default_max_duration_seconds).
+    max_duration_seconds: int | None = None
+    default_max_duration_seconds: int
+    # None: the built-in AI line for the call's direction.
+    ai_disclosure_line: str | None = None
 
 
 class ProviderValidateResult(BaseModel):

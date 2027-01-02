@@ -147,7 +147,7 @@ func (f *agentFlags) bind(cmd *cobra.Command) {
 	cmd.Flags().StringVar(&f.status, "status", "", "live or paused")
 	cmd.Flags().StringArrayVar(&f.handover, "handover", nil, "Person the agent may hand a live call to: <contact_id>=<note>, where contact_id is a contact id or member:<user id> (repeatable; replaces the list)")
 	cmd.Flags().StringArrayVar(&f.summaryTo, "summary-to", nil, "Person emailed a summary after each call: a contact id (with an email address) or member:<user id> (repeatable; replaces the list). Off by default. You can also get call results with the call.summarized webhook, or have the agent add notes to your CRM or help desk")
-	cmd.Flags().BoolVar(&f.followLanguage, "follow-caller-language", true, "Answer in the caller's language when they switch to another one the call can hear and speak, see hail.so/docs/languages (on by default); --follow-caller-language=false keeps every call in the agent's language")
+	cmd.Flags().BoolVar(&f.followLanguage, "follow-caller-language", false, "Answer in the caller's language when they switch to another one the call can hear and speak, see hail.so/docs/languages (off by default: a call changes language when the person asks); --follow-caller-language=false turns it off")
 	cmd.Flags().BoolVar(&f.knowledge, "knowledge", true, "Answer from the workspace's knowledge base (hail knowledge) once it has a document; --knowledge=false turns it off")
 	cmd.Flags().BoolVar(&f.leaveVoicemail, "leave-voicemail", true, "Leave a short message when a call the agent places reaches voicemail (on by default); --leave-voicemail=false hangs up without one")
 	cmd.Flags().StringVar(&f.httpToolsFile, "http-tools-file", "", "JSON file with a list of HTTP tools the agent may call (replaces the list). For an API not written for Hail, set \"body_mode\": \"arguments\". See docs/public/agents.md")
@@ -626,9 +626,17 @@ func printAgent(opts *Options, a *client.AgentResponse, banner bool) error {
 	fmt.Fprintf(opts.Stdout, "  Calls:         %s\n", yesNo(a.VoiceEnabled))
 	fmt.Fprintf(opts.Stdout, "  Texts:         %s\n", yesNo(a.SmsEnabled))
 	fmt.Fprintf(opts.Stdout, "  Email:         %s\n", yesNo(a.EmailEnabled == nil || *a.EmailEnabled))
+	if a.EmailInboxes != nil {
+		for _, inbox := range *a.EmailInboxes {
+			fmt.Fprintf(opts.Stdout, "  Email inbox:   %s\n", inbox.Address)
+		}
+	}
+	if a.NoEmailInboxReason != nil {
+		fmt.Fprintf(opts.Stdout, "  Email inbox:   none (%s)\n", *a.NoEmailInboxReason)
+	}
 	fmt.Fprintf(opts.Stdout, "  Knowledge:     %s\n", yesNo(a.Knowledge != nil && *a.Knowledge))
 	fmt.Fprintf(opts.Stdout, "  Voicemail:     %s\n", describeVoicemail(a))
-	fmt.Fprintf(opts.Stdout, "  Follow caller: %s\n", yesNo(a.FollowCallerLanguage == nil || *a.FollowCallerLanguage))
+	fmt.Fprintf(opts.Stdout, "  Follow caller: %s\n", yesNo(a.FollowCallerLanguage != nil && *a.FollowCallerLanguage))
 	if a.MaxDurationSeconds != nil {
 		fmt.Fprintf(opts.Stdout, "  Max length:    %d min\n", *a.MaxDurationSeconds/60)
 	}

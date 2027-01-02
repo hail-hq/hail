@@ -46,6 +46,7 @@ from hail.models import (
     CallEventResponse,
     CallListResponse,
     CallResponse,
+    CallSettings,
     CallStatus,
     EmailAttachmentUploadResponse,
     EmailDomainDnsCheck,
@@ -71,6 +72,7 @@ from hail.models import (
     NumberQuotesResponse,
     NumberRegionsResponse,
     NumberType,
+    PendingCallFlow,
     PendingPurchase,
     PendingPurchaseList,
     PhoneCheckConfirm,
@@ -163,7 +165,8 @@ class _CallsResource:
         ``follow_caller_language`` answers in the caller's language when
         they switch to another one the call can hear and speak (see
         https://hail.so/docs/languages); ``False`` keeps the call in
-        ``language``. Omitted: the saved agent's setting, else on.
+        ``language``. Omitted: the saved agent's setting, else the
+        workspace's (off unless turned on).
         ``context`` carries details for this call only (who you call and
         why, such as a lead's name and request); it goes after the
         instructions and never replaces them. ``system_prompt`` with
@@ -1041,6 +1044,7 @@ class _NumbersResource:
         subject_type: Literal["person", "business"],
         expected_total_cents: int | None = None,
         connect_agent_id: str | UUID | None = None,
+        call_flow: FlowIn | PendingCallFlow | Mapping[str, Any] | None = None,
     ) -> PendingPurchase:
         """Let Hail buy a quoted number once its documents are approved.
 
@@ -1053,7 +1057,13 @@ class _NumbersResource:
         returns the same purchase. ``expected_total_cents`` is the monthly
         plus setup price you agree to; a different quoted price is a 409.
         ``connect_agent_id`` is the agent that answers the number's calls and
-        texts once Hail buys it; asking again with another agent changes it.
+        texts once Hail buys it. ``call_flow`` is what happens when someone
+        calls it, with the fields of :meth:`set_call_flow` (its ``version`` is
+        not used): the agent then answers the texts only. Asking again with
+        another agent or flow changes it, and so does
+        :meth:`update_pending_purchase`, which can also remove one. Raises
+        :class:`HailValidationError` on 422, with every broken rule in
+        ``detail``.
         """
         body: dict[str, Any] = {
             "quote_id": str(quote_id),
@@ -1063,7 +1073,47 @@ class _NumbersResource:
             body["expected_total_cents"] = expected_total_cents
         if connect_agent_id is not None:
             body["connect_agent_id"] = str(connect_agent_id)
+        if call_flow is not None:
+            body["call_flow"] = self._flow_body(call_flow)
         data = await self._http.request("POST", "/numbers/pending-purchases", json=body)
+        return PendingPurchase.model_validate(data)
+
+    _KEEP = object()
+
+    @staticmethod
+    def _flow_body(
+        flow: FlowIn | PendingCallFlow | Mapping[str, Any],
+    ) -> dict[str, Any]:
+        if isinstance(flow, PendingCallFlow):
+            flow = flow.model_dump()
+        return FlowIn.model_validate(flow).model_dump(mode="json", exclude_none=True)
+
+    async def update_pending_purchase(
+        self,
+        purchase_id: str | UUID,
+        *,
+        connect_agent_id: str | UUID | None | object = _KEEP,
+        call_flow: FlowIn | PendingCallFlow | Mapping[str, Any] | None | object = _KEEP,
+    ) -> PendingPurchase:
+        """Change who answers a number while Hail waits to buy it.
+
+        Both mean what they do in :meth:`create_pending_purchase`. ``None``
+        removes one, and an argument left out keeps what is saved. This never
+        starts a stopped purchase again: that is a 404. A bought one is a 409:
+        use :meth:`route` and :meth:`set_call_flow` with its number.
+        """
+        body: dict[str, Any] = {}
+        if connect_agent_id is not self._KEEP:
+            body["connect_agent_id"] = (
+                None if connect_agent_id is None else str(connect_agent_id)
+            )
+        if call_flow is not self._KEEP:
+            body["call_flow"] = (
+                None if call_flow is None else self._flow_body(call_flow)
+            )
+        data = await self._http.request(
+            "PATCH", f"/numbers/pending-purchases/{purchase_id}", json=body
+        )
         return PendingPurchase.model_validate(data)
 
     async def list_pending_purchases(self) -> PendingPurchaseList:
@@ -1142,8 +1192,6 @@ class _NumbersResource:
         nid = str(number_id)
         data = await self._http.request("POST", f"/numbers/{nid}/enable-sms")
         return PhoneNumberResponse.model_validate(data)
-
-    _KEEP = object()
 
     async def route(
         self,
@@ -1325,7 +1373,7 @@ class _AgentsResource:
         system_prompt: str,
         first_message: str | None = None,
         ai_disclosure: bool = True,
-        follow_caller_language: bool = True,
+        follow_caller_language: bool | None = None,
         recording_enabled: bool | None = None,
         ai_disclosure_line: str | None = None,
         language: str | None = None,
@@ -1355,10 +1403,10 @@ class _AgentsResource:
         ``leave_voicemail`` (on by default): a call the agent places that
         reaches voicemail leaves a short message; ``False`` hangs up without
         one.
-        ``follow_caller_language`` (on by default) answers in the caller's
-        language when they switch to another one the call can hear and speak
-        (see https://hail.so/docs/languages); ``False`` keeps every call in
-        the agent's language.
+        ``follow_caller_language`` answers in the caller's language when they
+        switch to another one the call can hear and speak (see
+        https://hail.so/docs/languages); left out, the server's default
+        applies (off: a call changes language when the person asks).
         ``call_summary_to`` lists people emailed a summary after each call:
         contact ids (with an email address) or ``member:<user id>``. Off by
         default. You can also get call results with the ``call.summarized``
@@ -1376,11 +1424,11 @@ class _AgentsResource:
         if knowledge is not None:
             body["knowledge"] = knowledge
         if not leave_voicemail:
-            # Sent only when off, as for follow_caller_language: an API
+            # Sent only when off, never when on: an API
             # that does not know the field yet refuses a body that holds it.
             body["leave_voicemail"] = False
-        if not follow_caller_language:
-            body["follow_caller_language"] = False
+        if follow_caller_language is not None:
+            body["follow_caller_language"] = follow_caller_language
         if first_message is not None:
             body["first_message"] = first_message
         if ai_disclosure_line is not None:
@@ -1524,7 +1572,10 @@ class _KnowledgeResource:
         ``ValueError`` for an id that is not a UUID."""
         doc_id = UUID(str(document_id))
         data = await self._http.request(
-            "POST", f"/knowledge/documents/{doc_id}/tags/find"
+            "POST",
+            f"/knowledge/documents/{doc_id}/tags/find",
+            # Hail reads the whole file before it answers.
+            timeout=780.0,
         )
         return KnowledgeTagFindResponse.model_validate(data)
 
@@ -1722,6 +1773,34 @@ class _ProvidersResource:
         return ProviderValidateResult.model_validate(data)
 
 
+class _CallSettingsResource:
+    """``client.call_settings.*``: the workspace's call settings, the ones
+    the console's Call settings page saves. An agent's own setting and a
+    call's own value win over each of them."""
+
+    def __init__(self, http: _HailHTTP) -> None:
+        self._http = http
+
+    async def get(self) -> CallSettings:
+        """``GET /call-settings``."""
+        data = await self._http.request("GET", "/call-settings")
+        return CallSettings.model_validate(data)
+
+    async def update(self, **fields: Any) -> CallSettings:
+        """``PATCH /call-settings``: pass only the fields to change.
+
+        ``follow_caller_language`` lets calls without an agent answer in the
+        caller's language when they switch to another one the call can hear
+        and speak (off by default). ``recording_enabled`` and
+        ``recording_retention_days`` (7, 30 or 365) set recording.
+        ``max_duration_seconds`` (60..3600) is the limit for agents without
+        their own; ``None`` returns to the default. ``ai_disclosure_line``
+        must tell the person they are talking to an AI; ``None`` or ``""``
+        returns to the built-in line. Workspace owners and admins only."""
+        data = await self._http.request("PATCH", "/call-settings", json=fields)
+        return CallSettings.model_validate(data)
+
+
 class _EventsResource:
     """``client.events.*`` — list and tail against ``/events``."""
 
@@ -1865,6 +1944,7 @@ class Client:
         self.email_inboxes = _EmailInboxesResource(self._http)
         self.webhooks = _WebhooksResource(self._http)
         self.providers = _ProvidersResource(self._http)
+        self.call_settings = _CallSettingsResource(self._http)
         self.events = _EventsResource(self._http)
         self.base_url = resolved_base.rstrip("/")
 

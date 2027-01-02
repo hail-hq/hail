@@ -5,9 +5,11 @@ from __future__ import annotations
 
 import asyncio
 import logging
+from datetime import datetime, timezone
 from typing import Any
 from uuid import UUID
 
+from hailhq.core.browser_calls import browser_identity
 from hailhq.core.call_limits import HANDOVER_SILENCE_SECONDS
 from livekit import rtc
 from livekit.api import (
@@ -102,8 +104,9 @@ async def drop_room(ctx: Any, call_id: UUID, deadline: float | None = None) -> b
             pass
         return False
 
-    # Remove only this job's phone legs; leave non-phone participants alone.
-    identities = _phone_leg_identities(ctx)
+    # Remove only the people on this job's call: its phone legs and the person
+    # in the browser.
+    identities = _leg_identities(ctx, call_id)
     if not identities:
         # No phone leg in view: most likely gone already, but the room API
         # never confirmed it.
@@ -119,21 +122,27 @@ async def drop_room(ctx: Any, call_id: UUID, deadline: float | None = None) -> b
     return False
 
 
-def _phone_leg_identities(ctx: Any) -> list[str]:
+def _leg_identities(ctx: Any, call_id: UUID) -> list[str]:
     return [
         p.identity
         for p in ctx.room.remote_participants.values()
         if getattr(p, "kind", None) == rtc.ParticipantKind.PARTICIPANT_KIND_SIP
+        or p.identity == browser_identity(call_id)
     ]
 
 
 def start_room_teardown(
     ctx: Any, bridge_state: dict[str, Any], call_id: UUID
 ) -> asyncio.Task[bool]:
-    """Publish the task before yielding or requesting job shutdown."""
+    """Publish the task before yielding or requesting job shutdown. Every
+    hang-up comes through here, so this is also when the call ended
+    (``ended_at``): the job can run on for 15 seconds or more while its
+    set-up finishes, and nobody pays for those."""
     task = bridge_state.get("room_delete_task")
     if task is None:
         bridge_state["ending"] = True
+        # A retry at shutdown keeps the time of the first hang-up.
+        bridge_state.setdefault("ended_at", datetime.now(timezone.utc))
         task = asyncio.create_task(
             drop_room(ctx, call_id, bridge_state.get("teardown_deadline"))
         )

@@ -385,6 +385,38 @@ async def hold(
     )
 
 
+async def fit_to_funds(
+    db: AsyncSession, organization_id: uuid.UUID, quote: CallQuote, limit: int
+) -> tuple[int, tuple[Decimal, datetime, Decimal, Decimal, Decimal]] | None:
+    """The time limit a new call may have on the plan minutes and the
+    balance together, at most ``limit``, and the hold that sets both aside
+    (cents, until, the price per minute and per call, plan minutes). None
+    when they do not pay for one minute. Takes the org lock: commit the call
+    row and its hold in the same transaction."""
+    per_minute, per_call = quote.cents_per_minute, quote.cents_per_call
+    await org_lock(db, organization_id)
+    now = datetime.now(timezone.utc)
+    plan_left = (
+        await plan_minutes_left(db, organization_id, now=now)
+        if quote.plan_minutes_per_minute > 0 or quote.plan_minutes_per_call > 0
+        else Decimal(0)
+    )
+    # The per-call fee first: from the plan when its minutes cover it.
+    fee_paid, plan_left, fee_plan = fees_from_plan(
+        plan_left, [(per_call, quote.plan_minutes_per_call)]
+    )
+    fee = per_call - fee_paid
+    minutes, on_plan = plan_split(
+        await available_cents(db, organization_id, now=now), plan_left, quote, fee
+    )
+    if minutes < 1:
+        return None
+    seconds = shorter_limit(limit, cap_seconds(minutes))
+    cents, plan = hold_parts(quote, fee, paid_minutes(seconds), on_plan)
+    until = hold_until(now, seconds)
+    return seconds, (cents, until, per_minute, per_call, plan + fee_plan)
+
+
 def _kept_price(old, new):
     """The higher price, or NULL once either is unknown (GREATEST would skip
     the NULL)."""

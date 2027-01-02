@@ -4,8 +4,9 @@ Use this when a customer asks to remove one call, or to remove a test call
 ([first-number-call-test.md](first-number-call-test.md)). It deletes the
 call, its recording, its usage rows and its charges. Deleting the charge
 gives the money back: the balance is the sum of `account_credits`.
-Phone calls only: a browser voice call has other ledger refs
-(`browser:<id>`), and step 4 refuses it.
+A conversation from the browser is deleted the same way. One from before it
+ran like a phone call has other ledger refs (`browser:<id>`), and step 4
+refuses it.
 
 What it removes, in order:
 
@@ -135,7 +136,9 @@ SELECT count(*) = 1 AS found,
          NOT IN ('requested', 'starting', 'recording', 'processing')),
          false) AS recording_done
 FROM calls
-WHERE id = :'call' AND organization_id = :'org' AND transport = 'phone' \gset
+WHERE id = :'call' AND organization_id = :'org'
+  AND (transport = 'phone'
+       OR (transport = 'browser' AND NOT metadata ? 'browser_reserved_cents')) \gset
 SELECT count(*) FILTER (WHERE priced_at IS NULL) = 0 AS priced,
        count(*) FILTER (WHERE EXISTS (
          SELECT 1 FROM account_credits ac
@@ -152,7 +155,7 @@ WHERE ue.organization_id = :'org' AND ue.channel = 'voice'
   AND split_part(ue.ref, ':', 1) = (:'call')::uuid::text \gset
 \if :found
 \else
-  \echo 'No phone call with this id in this organization: nothing deleted. Check the ids.'
+  \echo 'No phone call or browser conversation with this id in this organization: nothing deleted. Check the ids.'
   ROLLBACK;
   \q
 \endif

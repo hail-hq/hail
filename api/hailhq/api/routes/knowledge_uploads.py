@@ -59,18 +59,19 @@ from hailhq.api.routes.knowledge import (
 )
 from hailhq.core.db import get_session, key_lock
 from hailhq.core.file_uploads import (
-    KNOWLEDGE_MAX_FILE_BYTES,
+    KNOWLEDGE_LINK_MAX_BYTES,
     LINK_SWEEP_GRACE,
     LINK_TTL,
     MAX_PENDING_LINKS,
     XLSX_TYPE,
     delete_upload_objects,
+    direct_upload_ttl,
     is_xlsx_package,
     matches_declared_type,
     object_key,
     object_prefix,
 )
-from hailhq.core.knowledge.access import knowledge_lock, upload_limits
+from hailhq.core.knowledge.access import knowledge_lock, largest_file, upload_limits
 from hailhq.core.models import FileUpload
 from hailhq.core.s3_mail import S3MailClient
 from hailhq.core.schemas import (
@@ -81,7 +82,7 @@ from hailhq.core.schemas import (
     KnowledgeUploadSign,
     KnowledgeUploadSignResponse,
 )
-from sqlalchemy import delete, func, select
+from sqlalchemy import delete, func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 logger = logging.getLogger(__name__)
@@ -103,6 +104,8 @@ _late_sweeps: set[asyncio.Task] = set()
 PART_BYTES = 5 * 1024 * 1024
 # First bytes used to check files other than XLSX.
 _HEAD_BYTES = 64 * 1024
+# Signing renews an upload once this much of its time is gone.
+_RENEW_AFTER = timedelta(minutes=3)
 _STORE_GRACE_MINUTES = int(LINK_SWEEP_GRACE.total_seconds() // 60)
 _UNAVAILABLE = "file uploads are not configured on this server"
 _NOT_FOUND = "knowledge upload not found or already completed"
@@ -195,8 +198,9 @@ async def create_knowledge_upload(
 
     Then sign each storage request with `POST /v1/knowledge/uploads/{id}/sign`,
     send the file, and call `POST /v1/knowledge/uploads/{id}/complete`.
-    Sign requests until `expires_at` (15 minutes). Without a browser, use
-    an upload link (`POST /v1/uploads`) instead.
+    The upload expires at `expires_at` (15 minutes); each signed request
+    renews that, up to one hour in all (longer for a file over 450 MB). Without a browser, use an upload
+    link (`POST /v1/uploads`) instead.
     """
     if s3 is None:
         raise _unavailable()
@@ -204,7 +208,7 @@ async def create_knowledge_upload(
     # Same lock order as POST /uploads: knowledge, then upload links.
     await knowledge_lock(db, org)
     limits = await upload_limits(db, org)
-    limit = await ensure_room(db, org, limits, body.size_bytes)
+    limit = await ensure_room(db, org, limits, body.size_bytes, body.content_type)
     await key_lock(db, f"upload-links:{org}")
     pending = (
         await db.execute(
@@ -281,7 +285,9 @@ async def sign_knowledge_upload(
     with `headers`, exactly. A whole-file `PUT` must send exactly
     `size_bytes`; each part exactly 5 MiB (5242880 bytes), the last part
     the rest: storage refuses any other size. The URL works for 5 minutes
-    at most, never past the upload's `expires_at`.
+    at most. Signing also renews the upload: 15 more minutes, up to one
+    hour after it started, longer for a file over 450 MB (all of that time
+    at once for a whole-file `PUT` over 25 MB).
     """
     if s3 is None:
         raise _unavailable()
@@ -294,16 +300,37 @@ async def sign_knowledge_upload(
                 FileUpload.size_bytes,
                 FileUpload.link_open(),
                 FileUpload.link_expires_at,
+                FileUpload.created_at,
                 func.statement_timestamp(),
             ).where(*_reserved(org, upload_id))
         )
     ).one_or_none()
     if found is None:
         raise _not_found()
-    key, content_type, size, is_open, expires, db_now = found
+    key, content_type, size, is_open, expires, created, db_now = found
     if not is_open:
         raise _expired()
-    await db.rollback()
+    # A whole-file PUT is signed once, so a large one gets all its time at once.
+    whole = (
+        body.method == "PUT"
+        and body.s3_upload_id is None
+        and (size or 0) > KNOWLEDGE_LINK_MAX_BYTES
+    )
+    renewed = created + direct_upload_ttl(size or 0)
+    if not whole:
+        renewed = min(db_now + LINK_TTL, renewed)
+    # Not on every part: once a few minutes are gone.
+    if renewed - expires > _RENEW_AFTER:
+        kept = await db.execute(
+            update(FileUpload)
+            .where(*_reserved(org, upload_id), FileUpload.link_open())
+            .values(link_expires_at=renewed)
+        )
+        if kept.rowcount:
+            expires = renewed
+        await db.commit()
+    else:
+        await db.rollback()
 
     has_id = body.s3_upload_id is not None
     has_part = body.part_number is not None
@@ -421,7 +448,8 @@ async def complete_knowledge_upload(
         raise _expired()
     key, content_type, declared = row.s3_key, row.content_type, row.size_bytes or 0
     limits = await upload_limits(db, org)
-    limit = min(KNOWLEDGE_MAX_FILE_BYTES, limits.max_file_bytes)
+    # Not the room left: without room the stored file is kept (409, below).
+    limit = largest_file(limits, content_type)
     # No lock or transaction is held during the storage calls.
     await db.rollback()
 

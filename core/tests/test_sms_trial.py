@@ -116,7 +116,7 @@ def test_text_segments(text, segments):
 
 
 @pytest.mark.parametrize("char", ["x", "€", "ж", "😀"])
-@pytest.mark.parametrize("left", [1, 2, 25])
+@pytest.mark.parametrize("left", [1, 2, SMS_TRIAL_LIMIT])
 def test_trial_body_fits_the_segments_left(char, left):
     body = char * 5000
     with pytest.raises(TrialBodyTooLong) as e:
@@ -355,7 +355,11 @@ async def test_cost_limit_leaves_fewer_texts_in_dear_countries(
         sender = await trial_sender_for(async_session, to)
         return await trial_texts_left(async_session, org, to, sender)
 
-    assert [await left(p) for p in (PHONE, NAMED, FROM_NUMBER)] == [25, 25, 4]
+    assert [await left(p) for p in (PHONE, NAMED, FROM_NUMBER)] == [
+        SMS_TRIAL_LIMIT,
+        SMS_TRIAL_LIMIT,
+        4,
+    ]
     # A country with no listed price counts as the dearest.
     assert await left("+31612345678") == 4
     # Texts to one phone use up the cost for the next one too.
@@ -373,7 +377,7 @@ async def test_cost_limit_leaves_fewer_texts_in_dear_countries(
         )
     )
     await async_session.flush()
-    assert [await left(p) for p in (PHONE, NAMED, FROM_NUMBER)] == [22, 10, 1]
+    assert [await left(p) for p in (PHONE, NAMED, FROM_NUMBER)] == [7, 7, 1]
 
 
 async def test_every_reached_country_leaves_a_trial_text():
@@ -432,19 +436,20 @@ async def test_start_refuses_phone_verified_elsewhere(async_session):
         await _start(async_session, b)
 
 
-async def test_sixth_code_in_a_day_is_refused(async_session):
+async def test_codes_in_a_row_wait_half_a_minute(async_session):
     org = await _org(async_session)
-    for _ in range(5):
+    for _ in range(3):
         await _start(async_session, org)
     with pytest.raises(CodeBudgetExceeded) as e:
         await _start(async_session, org)
     assert str(e.value) == (
-        "Your workspace asked for 5 codes in the last 24 hours. Try again later."
+        "Your workspace asked for many codes in a short time. "
+        "Try again in 30 seconds."
     )
-    assert e.value.retry_after == timedelta(hours=24)
-    issued = await _start(async_session, org, now=NOW + timedelta(hours=24))
+    assert e.value.retry_after == timedelta(seconds=30)
+    issued = await _start(async_session, org, now=NOW + timedelta(seconds=30))
     assert issued.code is not None
-    assert len(issued.row.code_send_log) == 1
+    assert len(issued.row.code_send_log) == 4
 
 
 async def test_same_verified_phone_sends_no_code(async_session):
@@ -602,48 +607,48 @@ async def test_confirm_race_second_workspace_gets_phone_taken(async_session):
 
 
 async def test_phone_code_cap_spans_workspaces(async_session):
-    a, b = await _org(async_session), await _org(async_session)
+    a, b, c = [await _org(async_session) for _ in range(3)]
     for _ in range(3):
         await _start(async_session, a)
+    # One workspace at its limit does not stop the phone's codes elsewhere.
     for _ in range(2):
         await _start(async_session, b)
     with pytest.raises(CodeBudgetExceeded) as e:
-        await _start(async_session, b)
-    assert e.value.retry_after == timedelta(hours=24)
+        await _start(async_session, c)
+    assert e.value.retry_after == timedelta(seconds=30)
     assert str(e.value) == (
-        "This phone got the maximum of 5 codes in the last 24 hours. "
-        "Try again later."
+        "This phone got many codes in a short time. Try again in 30 seconds."
     )
-    with pytest.raises(CodeBudgetExceeded):
-        await _start(async_session, a)
-    other = await _start(async_session, b, phone="+14155550143")
+    other = await _start(async_session, c, phone="+14155550143")
     assert other.code is not None
-    later = await _start(async_session, b, now=NOW + timedelta(hours=24))
+    later = await _start(async_session, c, now=NOW + timedelta(seconds=30))
     assert later.code is not None
 
 
 async def test_rotation_bypass_is_closed(async_session):
-    a, b = await _org(async_session), await _org(async_session)
-    for _ in range(4):
+    a, b, c = [await _org(async_session) for _ in range(3)]
+    for _ in range(2):
         await _start(async_session, a)
     await _start(async_session, a, phone="+14155550144")  # A moves to Q
     assert (await get_trial_phone(async_session, a)).phone_e164 == "+14155550144"
-    # The 4 codes A sent to PHONE still count: B gets one more, then is refused.
-    assert (await _start(async_session, b)).code is not None
+    # The 2 codes A sent to PHONE still count: 3 more fit, then none.
+    for _ in range(3):
+        assert (await _start(async_session, b)).code is not None
     with pytest.raises(CodeBudgetExceeded):
-        await _start(async_session, b)
+        await _start(async_session, c)
 
 
 async def test_rolling_window(async_session):
     org = await _org(async_session)
-    for h in (0, 5, 10, 15, 20):
+    # The limit per day, one code an hour.
+    for h in range(10):
         await _start(async_session, org, now=NOW + timedelta(hours=h))
     with pytest.raises(CodeBudgetExceeded) as e:
         await _start(async_session, org, now=NOW + timedelta(hours=23))
     assert e.value.retry_after == timedelta(hours=1)
     again = await _start(async_session, org, now=NOW + timedelta(hours=24, seconds=1))
     assert again.code is not None
-    assert len(again.row.code_send_log) == 5
+    assert len(again.row.code_send_log) == 10
 
 
 # --- claim_trial_send ---
@@ -784,7 +789,7 @@ async def test_claim_body_too_long_raises(async_session):
 
 async def test_failed_rows_do_not_use_the_cap(async_session):
     _, org = await _ready(async_session)
-    await _trial_texts(async_session, org, 24)
+    await _trial_texts(async_session, org, SMS_TRIAL_LIMIT - 1)
     await _trial_texts(async_session, org, 3, status="failed")
     async_session.add(
         Sms(
@@ -806,7 +811,7 @@ async def test_failed_rows_do_not_use_the_cap(async_session):
         )
     )
     await async_session.flush()
-    assert await trial_texts_used(async_session, org) == 24
+    assert await trial_texts_used(async_session, org) == SMS_TRIAL_LIMIT - 1
     assert await _claim(async_session, org) is not None
 
 
@@ -816,7 +821,7 @@ async def test_a_long_text_uses_its_segments(async_session):
     assert long.segments == 3
     await _trial_texts(async_session, org, 1, segments=3)
     assert await trial_texts_used(async_session, org) == 3
-    await _trial_texts(async_session, org, 20)
+    await _trial_texts(async_session, org, SMS_TRIAL_LIMIT - 5)
     # 2 left: the long text no longer fits, a short one does.
     with pytest.raises(TrialBodyTooLong) as e:
         await _claim(async_session, org, body="x" * 400)
@@ -832,18 +837,20 @@ async def test_a_long_text_uses_its_segments(async_session):
     assert cut.segments == 2 and cut.body.endswith(TRIAL_FOOTER)
 
 
-async def test_25th_ok_26th_refused(async_session):
+async def test_the_last_text_goes_and_the_next_is_refused(async_session):
     _, org = await _ready(async_session)
-    await _trial_texts(async_session, org, 24)
+    await _trial_texts(async_session, org, SMS_TRIAL_LIMIT - 1)
     assert await _claim(async_session, org) is not None
     await _trial_texts(async_session, org, 1)
-    assert await trial_texts_used(async_session, org) == 25
+    assert await trial_texts_used(async_session, org) == SMS_TRIAL_LIMIT
     assert await _claim(async_session, org) is None
 
 
-async def test_two_concurrent_claims_at_24_send_one(async_session, session_factory):
+async def test_two_concurrent_claims_for_the_last_text_send_one(
+    async_session, session_factory
+):
     _, org = await _ready(async_session)
-    await _trial_texts(async_session, org, 24)
+    await _trial_texts(async_session, org, SMS_TRIAL_LIMIT - 1)
     await async_session.commit()
 
     async def claim_and_send() -> TrialSend | None:
@@ -853,7 +860,7 @@ async def test_two_concurrent_claims_at_24_send_one(async_session, session_facto
                 await s.rollback()
                 return None
             # Give the other session time to run its own count. Without the
-            # lock both would see 24 here and both would send.
+            # lock both would see one left and both would send.
             await asyncio.sleep(0.2)
             s.add(
                 Sms(
@@ -872,7 +879,7 @@ async def test_two_concurrent_claims_at_24_send_one(async_session, session_facto
     )
     assert sum(r is not None for r in results) == 1
     async with session_factory() as fresh:
-        assert await trial_texts_used(fresh, org) == 25
+        assert await trial_texts_used(fresh, org) == SMS_TRIAL_LIMIT
 
 
 async def test_claim_checks_the_phone_under_the_lock(async_session, session_factory):
@@ -909,11 +916,12 @@ async def test_non_canonical_phone_cannot_skip_the_taken_check(async_session):
 
 
 async def test_non_canonical_phone_counts_toward_the_phone_cap(async_session):
-    a, b = await _org(async_session), await _org(async_session)
-    for _ in range(5):
-        await _start(async_session, a)
+    a, b, c = [await _org(async_session) for _ in range(3)]
+    for org, n in ((a, 3), (b, 2)):
+        for _ in range(n):
+            await _start(async_session, org)
     with pytest.raises(CodeBudgetExceeded):
-        await _start(async_session, b, phone=PHONE + "\n")
+        await _start(async_session, c, phone=PHONE + "\n")
 
 
 @pytest.mark.parametrize(

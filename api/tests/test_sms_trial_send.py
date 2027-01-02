@@ -23,6 +23,7 @@ from hailhq.core.models import (
 )
 from hailhq.core.sms_registration_gate import BLOCK_MESSAGE
 from hailhq.core.sms_trial import (
+    SMS_TRIAL_LIMIT,
     SMS_TRIAL_META_KEY,
     TRIAL_FOOTER,
     TRIAL_HINT,
@@ -115,7 +116,7 @@ def _trial_sends(sms_mock) -> list:
         ("not_verified_phone", True),
         ("pending_phone", True),
         ("other_workspace_phone", True),
-        ("cap_used_25", False),
+        ("cap_used", False),
         ("explicit_own_unregistered_from", True),
         ("feature_off", False),
     ],
@@ -138,9 +139,9 @@ async def test_trial_send_refused(
         )
         await verify_trial_phone(async_session, other_id, PHONE)
         await verify_trial_phone(async_session, org_id, OTHER_PHONE)
-    elif case == "cap_used_25":
+    elif case == "cap_used":
         await verify_trial_phone(async_session, org_id)
-        await seed_trial_texts(async_session, org_id, 25)
+        await seed_trial_texts(async_session, org_id, SMS_TRIAL_LIMIT)
     elif case == "explicit_own_unregistered_from":
         await verify_trial_phone(async_session, org_id)
         await _own_number(async_session, org_id)
@@ -269,12 +270,45 @@ async def test_no_credits_and_no_trial_texts_left(
     client, async_session, unfunded, sms_mock
 ) -> None:
     org_id, plaintext = unfunded
-    await seed_trial_texts(async_session, org_id, 25)
+    await seed_trial_texts(async_session, org_id, SMS_TRIAL_LIMIT)
 
     resp = await client.post("/sms", json=_payload(), headers=_auth(plaintext))
     assert resp.status_code == 402, resp.text
     assert not await _holds_advisory_lock(async_session)
 
+    resp = await client.post(
+        "/sms", json=_payload(**{"from": TRIAL_E164}), headers=_auth(plaintext)
+    )
+    assert resp.status_code == 422, resp.text
+    assert _msg(resp) == TRIAL_NONE_LEFT
+    sms_mock.send_sms.assert_not_awaited()
+
+
+async def test_a_text_from_an_own_number_not_approved_names_the_trial(
+    client, async_session, free_org_and_key, sms_mock, monkeypatch
+) -> None:
+    org_id, _, plaintext = free_org_and_key
+    await seed_sms_trial(async_session)
+    await verify_trial_phone(async_session, org_id)
+    await _own_number(async_session, org_id)
+
+    resp = await client.post(
+        "/sms", json=_payload(**{"from": OWN_NUMBER}), headers=_auth(plaintext)
+    )
+
+    assert resp.status_code == 402
+    assert resp.json()["detail"].endswith(" " + TRIAL_HINT)
+    sms_mock.send_sms.assert_not_awaited()
+
+
+async def test_more_used_than_the_limit_reads_as_none_left(
+    client, async_session, unfunded, sms_mock
+) -> None:
+    """A workspace that used more under an earlier, higher limit."""
+    org_id, plaintext = unfunded
+    await seed_trial_texts(async_session, org_id, SMS_TRIAL_LIMIT + 8)
+    status = (await client.get("/v1/sms/trial", headers=_auth(plaintext))).json()
+    assert (status["texts_used"], status["texts_left"]) == (SMS_TRIAL_LIMIT + 8, 0)
     resp = await client.post(
         "/sms", json=_payload(**{"from": TRIAL_E164}), headers=_auth(plaintext)
     )
@@ -339,7 +373,7 @@ async def test_sends_pick_a_ready_trial_number(
 @pytest.mark.parametrize(
     "case,msg",
     [
-        ("cap_used_25", "No trial texts left."),
+        ("cap_used", "No trial texts left."),
         ("not_verified_phone", "Trial texts go only to your verified trial phone."),
         ("no_trial_phone", "Trial texts go only to your verified trial phone."),
         ("feature_off", "Trial texting is not available."),
@@ -355,8 +389,8 @@ async def test_from_trial_number_refusal_names_the_reason(
     payload = _payload(**{"from": TRIAL_E164})
     if case != "no_trial_phone":
         await verify_trial_phone(async_session, org_id)
-    if case == "cap_used_25":
-        await seed_trial_texts(async_session, org_id, 25)
+    if case == "cap_used":
+        await seed_trial_texts(async_session, org_id, SMS_TRIAL_LIMIT)
     elif case == "not_verified_phone":
         payload = _payload(to=OTHER_PHONE, **{"from": TRIAL_E164})
     elif case == "feature_off":
@@ -497,9 +531,9 @@ async def test_trial_body_too_long_is_422(
 
     assert resp.status_code == 422
     assert resp.json()["detail"][0]["loc"] == ["body", "body"]
-    assert _msg(resp) == str(
-        TrialBodyTooLong(1600 - len(TRIAL_PREFIX) - len(TRIAL_FOOTER))
-    )
+    # 153 characters a segment; "[" and "]" in the prefix take two units each.
+    room = 153 * SMS_TRIAL_LIMIT - 2 - len(TRIAL_PREFIX) - len(TRIAL_FOOTER)
+    assert _msg(resp) == str(TrialBodyTooLong(room))
     # The refusal ended the claim's transaction, so it released the
     # workspace lock. (The route shares this session, which could re-take
     # its own lock, so a follow-up send alone would not show it.)
@@ -532,28 +566,28 @@ async def test_metadata_cannot_plant_marker(
     assert await _sms_count(async_session, org_id) == 0
 
 
-async def test_26th_trial_text_refused(
+async def test_a_text_past_the_limit_is_refused(
     client, async_session, org_and_key, sms_mock, monkeypatch
 ) -> None:
     """The route's own text carries the marker and counts toward the cap."""
     org_id, _, plaintext = org_and_key
     await seed_sms_trial(async_session)
     await verify_trial_phone(async_session, org_id)
-    await seed_trial_texts(async_session, org_id, 24)
+    await seed_trial_texts(async_session, org_id, SMS_TRIAL_LIMIT - 1)
 
     first = await client.post("/sms", json=_payload(), headers=_auth(plaintext))
     assert first.status_code == 201, first.text
-    assert await trial_texts_used(async_session, org_id) == 25
+    assert await trial_texts_used(async_session, org_id) == SMS_TRIAL_LIMIT
 
     second = await client.post("/sms", json=_payload(), headers=_auth(plaintext))
     assert second.status_code == 422
-    # All 25 used: the refusal does not point to the trial.
+    # All used: the refusal does not point to the trial.
     assert TRIAL_HINT not in _msg(second)
     # The refused claim took the workspace lock; the route released it
     # before going on.
     assert not await _holds_advisory_lock(async_session)
     assert len(_trial_sends(sms_mock)) == 1
-    assert await _sms_count(async_session, org_id) == 25
+    assert await _sms_count(async_session, org_id) == SMS_TRIAL_LIMIT
 
 
 async def test_cap_counts_only_this_workspace(
@@ -564,7 +598,7 @@ async def test_cap_counts_only_this_workspace(
     other_id, _, _ = await insert_org_and_key(
         async_session, org_name="Other", org_slug="other"
     )
-    await seed_trial_texts(async_session, other_id, 25, to=OTHER_PHONE)
+    await seed_trial_texts(async_session, other_id, SMS_TRIAL_LIMIT, to=OTHER_PHONE)
     await verify_trial_phone(async_session, org_id)
 
     resp = await client.post("/sms", json=_payload(), headers=_auth(plaintext))
@@ -723,7 +757,7 @@ async def test_refused_trial_claim_keeps_agent_caps(
     if trial == "all_used":
         await seed_sms_trial(async_session)
         await verify_trial_phone(async_session, org_id)
-        await seed_trial_texts(async_session, org_id, 25)
+        await seed_trial_texts(async_session, org_id, SMS_TRIAL_LIMIT)
 
     codes = []
     for _ in range(4):
@@ -752,7 +786,7 @@ async def test_refused_trial_claim_rolls_back_only_reads(
     await _own_number(async_session, org_id)
     await seed_sms_trial(async_session)
     await verify_trial_phone(async_session, org_id)
-    await seed_trial_texts(async_session, org_id, 25)
+    await seed_trial_texts(async_session, org_id, SMS_TRIAL_LIMIT)
 
     with _rolled_back_statements(async_session) as rolled_back:
         resp = await client.post("/sms", json=_payload(), headers=_auth(plaintext))

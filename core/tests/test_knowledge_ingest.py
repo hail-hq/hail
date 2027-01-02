@@ -3,13 +3,24 @@ Postgres with pgvector."""
 
 from __future__ import annotations
 
+import ast
+import asyncio
 import builtins
+import errno
+import inspect
+import json
 import logging
+import os
+import re
+import threading
 import time
 import uuid
 from contextlib import asynccontextmanager
 from datetime import datetime, timedelta, timezone
 from decimal import Decimal
+from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import AsyncMock
 
 import numpy as np
 import pytest
@@ -17,7 +28,10 @@ from botocore.exceptions import ClientError
 from hailhq.core.config import settings
 from hailhq.core.file_uploads import object_key
 from hailhq.core.knowledge import access as access_module
+from hailhq.core.knowledge import cut as cut_module
+from hailhq.core.knowledge import decode as decode_module
 from hailhq.core.knowledge import ingest as ingest_module
+from hailhq.core.knowledge import text as text_module
 from hailhq.core.knowledge.access import (
     PLAN_END_GRACE,
     PLAN_END_PAYMENT_HOLD,
@@ -77,6 +91,12 @@ class FakeS3:
             raise ValueError("Object exceeds the storage read limit")
         return data
 
+    async def fetch_file(self, key: str, path: str, *, size: int) -> None:
+        data = await self.fetch_raw(key, max_bytes=size)
+        if len(data) != size:
+            raise ValueError("Object does not match the expected storage size")
+        Path(path).write_bytes(data)
+
     async def delete_prefix(
         self, prefix: str, *, keep: str | None = None, keep_under=()
     ) -> int:
@@ -105,10 +125,21 @@ def fake() -> FakeEmbedder:
 
 @pytest.fixture()
 def one_row_pieces(monkeypatch):
-    """Tables in one-row pieces, for tests that need several pieces."""
-    from hailhq.core.knowledge import text as text_module
+    """Tables in one-row pieces, for tests that need several pieces. Cut in
+    this process: the child does not see the patch."""
+    real = ingest_module._run_child
 
-    return lambda: monkeypatch.setattr(text_module, "ROWS_PER_PIECE", 1)
+    async def here(module, *args, size, stdin=b""):
+        if module != "cut":
+            return await real(module, *args, size=size, stdin=stdin)
+        with cut_module.read_decoded(args[0]) as decoded:
+            return cut_module.cut(decoded, cut_module.Job(**json.loads(stdin)))
+
+    def turn_on() -> None:
+        monkeypatch.setattr(text_module, "ROWS_PER_PIECE", 1)
+        monkeypatch.setattr(ingest_module, "_run_child", here)
+
+    return turn_on
 
 
 @pytest.fixture()
@@ -294,7 +325,7 @@ async def test_wrong_type_is_refused(async_session, worker, s3) -> None:
     await worker.tick()
     doc = await async_session.get(KnowledgeDocument, doc_id)
     await async_session.refresh(doc)
-    assert doc.status == "failed" and "does not look like" in doc.error
+    assert doc.status == "failed" and "damaged" in doc.error
 
 
 async def test_bucket_error_waits_without_using_a_try(
@@ -321,10 +352,10 @@ async def test_bucket_error_waits_without_using_a_try(
 async def test_other_errors_use_tries_then_fail(
     async_session, worker, s3, monkeypatch
 ) -> None:
-    def broken(decoded, cap):
-        raise RuntimeError("chunking crashed")
+    def broken(*_args):
+        raise RuntimeError("the pieces cannot be read")
 
-    monkeypatch.setattr(ingest_module, "_chunks", broken)
+    monkeypatch.setattr(ingest_module, "_piece_rows", broken)
     org = uuid.uuid4()
     doc_id = await add_document(async_session, s3, org, b"Hello there.")
     for attempt in range(1, MAX_ATTEMPTS):
@@ -337,7 +368,7 @@ async def test_other_errors_use_tries_then_fail(
     # The last try fails the document at once.
     await worker.tick()
     await async_session.refresh(doc)
-    assert doc.status == "failed" and "upload it again" in doc.error
+    assert doc.status == "failed" and doc.error == "the file could not be read"
 
 
 async def test_many_spent_documents_fail_in_one_tick(async_session, worker, s3) -> None:
@@ -410,6 +441,20 @@ async def test_held_document_is_read_once_the_knowledge_base_is_on(
     await worker.tick()
     assert await status_of(async_session, doc_id) == "ready"
     assert await pieces_of(async_session, org)
+
+
+async def test_a_file_with_a_mark_apart_from_its_letter_is_read(
+    async_session, worker, s3
+) -> None:
+    """PDFs can write an accent as its own character. The piece is stored,
+    also one that holds nothing but such marks."""
+    org = uuid.uuid4()
+    async_session.add(OrganizationKnowledge(organization_id=org))
+    for body in ("Pump A \u0303 manual.".encode(), "\u00a8 \u02dc".encode()):
+        doc_id = await add_document(async_session, s3, org, body, enable=False)
+        for _ in range(3):
+            await worker.tick()
+        assert await status_of(async_session, doc_id) == "ready", body
 
 
 async def test_released_files_keep_the_workspace_limits(
@@ -503,7 +548,7 @@ async def test_released_file_still_fails_a_day_after_release(
     await worker.tick()
     async_session.expire_all()
     doc = await async_session.get(KnowledgeDocument, doc_id)
-    assert doc.status == "failed" and "in time" in doc.error
+    assert doc.status == "failed" and doc.error == "the file could not be read"
 
 
 @pytest.mark.parametrize(
@@ -1270,7 +1315,7 @@ async def test_missing_object_fails_at_once(async_session, worker, s3) -> None:
     await worker.tick()
     doc = await async_session.get(KnowledgeDocument, doc_id)
     await async_session.refresh(doc)
-    assert doc.status == "failed" and "gone" in doc.error
+    assert doc.status == "failed" and doc.error == "the file is no longer stored"
 
 
 @pytest.mark.parametrize("stored", [b"Hello", b"Hello there!!"])
@@ -1282,7 +1327,7 @@ async def test_stored_size_must_match(async_session, worker, s3, stored) -> None
     await worker.tick()
     doc = await async_session.get(KnowledgeDocument, doc_id)
     await async_session.refresh(doc)
-    assert doc.status == "failed" and "not the one uploaded" in doc.error
+    assert doc.status == "failed" and doc.error == "the file could not be read"
 
 
 async def test_stale_pending_document_fails(async_session, worker, s3) -> None:
@@ -1293,7 +1338,7 @@ async def test_stale_pending_document_fails(async_session, worker, s3) -> None:
     await async_session.commit()
     await worker.tick()
     await async_session.refresh(doc)
-    assert doc.status == "failed" and "in time" in doc.error
+    assert doc.status == "failed" and doc.error == "the file could not be read"
 
 
 async def test_stale_counts_from_the_upload_even_after_waits(
@@ -1310,7 +1355,7 @@ async def test_stale_counts_from_the_upload_even_after_waits(
     await async_session.commit()
     await worker.tick()
     await async_session.refresh(doc)
-    assert doc.status == "failed" and "in time" in doc.error
+    assert doc.status == "failed" and doc.error == "the file could not be read"
 
 
 async def test_a_file_put_back_to_be_read_again_is_read_not_failed(
@@ -1332,33 +1377,224 @@ async def test_a_file_put_back_to_be_read_again_is_read_not_failed(
     assert doc.status == "ready" and doc.error is None
 
 
-async def test_one_file_has_its_own_piece_cap(
-    async_session, worker, s3, monkeypatch
+@pytest.mark.parametrize("kind", ["text/csv", "text/markdown"])
+async def test_one_file_may_give_all_the_pieces_a_workspace_holds(
+    async_session, worker, s3, kind
 ) -> None:
-    # A table has the table cap; the text cap does not apply to it.
-    monkeypatch.setattr(ingest_module, "MAX_TABLE_DOCUMENT_PIECES", 2)
-    monkeypatch.setattr(ingest_module, "MAX_DOCUMENT_PIECES", 1000)
+    """A long file has no limit of its own: many more pieces than an insert
+    or an embedding pass takes, in the file's order."""
     org = uuid.uuid4()
-    rows = "Part\n" + "\n".join(f"P-{i}" for i in range(100))
-    doc_id = await add_document(async_session, s3, org, rows.encode(), "text/csv")
+    data = (
+        "Part\n" + "\n".join(f"P-{i}" for i in range(110_000))
+        if kind == "text/csv"
+        else "\n\n".join(f"# Part {i}\n\n" + "Words here. " * 90 for i in range(4_200))
+    )
+    doc_id = await add_document(async_session, s3, org, data.encode(), kind)
+    row = await async_session.get(OrganizationKnowledge, org)
+    row.max_pieces = 100_000
+    await async_session.commit()
     await worker.tick()
     doc = await async_session.get(KnowledgeDocument, doc_id)
     await async_session.refresh(doc)
-    assert doc.status == "failed" and "one file gives at most 2" in doc.error
+    assert doc.status == "ready", doc.error
+    assert doc.piece_count > 4_000
+    pieces = (
+        await async_session.execute(
+            select(KnowledgePiece.ordinal, KnowledgePiece.text)
+            .where(KnowledgePiece.document_id == doc_id)
+            .order_by(KnowledgePiece.ordinal)
+        )
+    ).all()
+    assert [p.ordinal for p in pieces] == list(range(doc.piece_count))
+    last = "P-109999" if kind == "text/csv" else "Part 4199"
+    assert last in pieces[-1].text
 
 
-async def test_text_files_keep_the_lower_piece_cap(
+async def test_writing_the_pieces_holds_no_lock_others_wait_on(
+    async_session, session_factory, worker, s3, monkeypatch
+) -> None:
+    """A long file takes long to write: uploads and the plan sync go on."""
+    org = uuid.uuid4()
+    real = ingest_module._piece_rows
+    free: list[bool] = []
+
+    async def lock_is_free() -> bool:
+        async with session_factory() as db:
+            await db.execute(text("SET LOCAL lock_timeout = '200ms'"))
+            try:
+                await access_module.knowledge_lock(db, org)
+                await access_module.key_lock(db, "knowledge:global-cap")
+            except OperationalError:
+                return False
+            return True
+
+    def rows(path, ids):
+        free.append(
+            asyncio.run_coroutine_threadsafe(lock_is_free(), loop).result(timeout=10)
+        )
+        yield from real(path, ids)
+
+    loop = asyncio.get_running_loop()
+    monkeypatch.setattr(ingest_module, "_piece_rows", rows)
+    await add_document(async_session, s3, org, b"Hello there.")
+    await worker.tick()
+    assert free == [True]
+    assert len(await pieces_of(async_session, org)) == 1
+
+
+async def test_writing_the_pieces_leaves_the_large_file_slot_free(
     async_session, worker, s3, monkeypatch
 ) -> None:
-    monkeypatch.setattr(ingest_module, "MAX_DOCUMENT_PIECES", 2)
-    monkeypatch.setattr(ingest_module, "MAX_TABLE_DOCUMENT_PIECES", 1000)
+    """A whole-file tag search of another large file does not wait for it."""
+    monkeypatch.setattr("hailhq.core.isolated_process.LARGE_FILE_BYTES", 1)
+    real = worker._store
+    free: list[bool] = []
+
+    async def store(*args):
+        try:
+            async with ingest_module.large_file_slot(2, 0.2):
+                free.append(True)
+        except TimeoutError:
+            free.append(False)
+        return await real(*args)
+
+    monkeypatch.setattr(ingest_module, "LARGE_FILE_BYTES", 1)
+    monkeypatch.setattr(worker, "_store", store)
     org = uuid.uuid4()
-    text = "\n\n".join(f"# Part {i}\n\n" + ("Words here. " * 400) for i in range(6))
-    doc_id = await add_document(async_session, s3, org, text.encode())
+    await add_document(async_session, s3, org, b"Hello there.")
+    await worker.tick()
+    assert free == [True]
+    assert len(await pieces_of(async_session, org)) == 1
+
+
+async def test_a_stop_while_the_pieces_are_read_stays_a_stop(
+    async_session, worker, s3, monkeypatch
+) -> None:
+    reading, go_on = threading.Event(), threading.Event()
+
+    def slow(*_args):
+        reading.set()
+        go_on.wait(10)
+        yield []
+
+    monkeypatch.setattr(ingest_module, "_piece_rows", slow)
+    doc_id = await add_document(async_session, s3, uuid.uuid4(), b"Hello there.")
+    tick = asyncio.create_task(worker.tick())
+    try:
+        assert await asyncio.to_thread(reading.wait, 20)
+        tick.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await tick
+    finally:
+        go_on.set()
+    doc = await async_session.get(KnowledgeDocument, doc_id)
+    await async_session.refresh(doc)
+    assert doc.stored_bytes == 0
+
+
+async def test_a_stop_after_the_pieces_are_written_keeps_their_room(
+    async_session, worker, s3, monkeypatch
+) -> None:
+    write = worker._write_pieces
+
+    async def written_then_stopped(*args):
+        await write(*args)
+        raise asyncio.CancelledError
+
+    monkeypatch.setattr(worker, "_write_pieces", written_then_stopped)
+    doc_id = await add_document(async_session, s3, uuid.uuid4(), b"Hello there.")
+    with pytest.raises(asyncio.CancelledError):
+        await worker.tick()
+    doc = await async_session.get(KnowledgeDocument, doc_id)
+    await async_session.refresh(doc)
+    assert doc.status == "ready" and doc.stored_bytes > 0
+
+
+async def test_a_failed_write_gives_its_room_back(
+    async_session, worker, s3, monkeypatch
+) -> None:
+    def broken(*_args):
+        raise RuntimeError("the pieces cannot be read")
+
+    monkeypatch.setattr(ingest_module, "_piece_rows", broken)
+    doc_id = await add_document(async_session, s3, uuid.uuid4(), b"Hello there.")
     await worker.tick()
     doc = await async_session.get(KnowledgeDocument, doc_id)
     await async_session.refresh(doc)
-    assert doc.status == "failed" and "one file gives at most 2" in doc.error
+    assert (doc.status, doc.stored_bytes) == ("pending", 0)
+
+
+async def test_a_crashed_write_gives_its_room_back_when_the_file_is_refused(
+    async_session, worker, s3
+) -> None:
+    """A worker killed while it wrote the pieces leaves its room taken: the
+    next claim gives it back, also when that try refuses the file."""
+    doc_id = await add_document(async_session, s3, uuid.uuid4(), b"   ")
+    doc = await async_session.get(KnowledgeDocument, doc_id)
+    doc.status, doc.attempts, doc.stored_bytes = "processing", 1, 5_000_000
+    doc.claimed_at = datetime.now(timezone.utc) - ingest_module.LEASE * 2
+    await async_session.commit()
+    await worker.tick()
+    await async_session.refresh(doc)
+    assert (doc.status, doc.stored_bytes) == ("failed", 0)
+
+
+async def test_a_disk_filled_by_the_read_makes_the_file_wait(
+    async_session, worker, s3, monkeypatch
+) -> None:
+    async def full(*_args, **_kwargs) -> bytes:
+        return json.dumps({"disk": errno.ENOSPC}).encode()
+
+    monkeypatch.setattr(ingest_module, "run_isolated", full)
+    doc_id = await add_document(async_session, s3, uuid.uuid4(), b"Hello there.")
+    await worker.tick()
+    doc = await async_session.get(KnowledgeDocument, doc_id)
+    await async_session.refresh(doc)
+    assert doc.status == "pending" and doc.attempts == 0
+
+
+def test_folders_of_killed_reads_are_deleted(tmp_path, monkeypatch) -> None:
+    monkeypatch.setattr(ingest_module, "gettempdir", lambda: str(tmp_path))
+    old, new, other = (
+        tmp_path / name for name in ("hail-knowledge-a", "hail-knowledge-b", "else")
+    )
+    for folder in (old, new, other):
+        folder.mkdir()
+        (folder / "file").write_bytes(b"x")
+    past = time.time() - ingest_module.LEASE.total_seconds() - 60
+    for path in (old / "file", old, other / "file", other, new):
+        os.utime(path, (past, past))  # new/file: a download still writes to it
+    ingest_module.sweep_folders()
+    assert not old.exists() and new.exists() and other.exists()
+
+
+async def test_a_file_waits_for_disk_space_and_uses_no_try(
+    async_session, worker, s3, monkeypatch
+) -> None:
+    full = SimpleNamespace(free=0, total=1)
+    monkeypatch.setattr(ingest_module.shutil, "disk_usage", lambda _: full)
+    org = uuid.uuid4()
+    doc_id = await add_document(async_session, s3, org, b"Hello there.")
+    s3.fetch_file = AsyncMock()
+    await worker.tick()
+    doc = await async_session.get(KnowledgeDocument, doc_id)
+    await async_session.refresh(doc)
+    assert doc.status == "pending" and doc.attempts == 0
+    s3.fetch_file.assert_not_called()
+
+
+def test_no_reason_gives_the_customer_work() -> None:
+    """A file that cannot be used says what is true of it. Hail retries and
+    makes room; it never tells a person to edit, split or send a file again."""
+    for module in (ingest_module, decode_module, cut_module, access_module):
+        for node in ast.walk(ast.parse(inspect.getsource(module))):
+            if isinstance(node, ast.Constant) and isinstance(node.value, str):
+                if "\n" in node.value:
+                    continue  # docstrings and SQL
+                assert not re.search(
+                    r"split it|smaller files|(upload|add) it again|delete (it|a|one)\b",
+                    node.value,
+                ), node.value
 
 
 async def test_failed_bucket_delete_turns_off_and_keeps_rows(async_session, s3) -> None:
@@ -1616,6 +1852,33 @@ async def test_model_change_reembeds_every_piece(
     assert await search_pieces(
         async_session, org, "zzz", vector, 3, model="fake-embedding-2"
     )
+
+
+async def test_another_workspace_never_hides_the_nearest_pieces(
+    async_session, worker, s3, fake, one_row_pieces, monkeypatch
+) -> None:
+    """The vector index scans every workspace's pieces and gives up after a
+    while: the workspace's own pieces are still found."""
+    monkeypatch.setattr(settings, "hail_embedding_min_similarity", -1.0)
+    one_row_pieces()
+    other, org = uuid.uuid4(), uuid.uuid4()
+    rows = "Part\n" + "\n".join(f"warranty W{i}" for i in range(200))
+    await add_document(async_session, s3, other, rows.encode(), "text/csv")
+    rows = "Part\n" + "\n".join(f"bracket B{i}" for i in range(10))
+    await add_document(async_session, s3, org, rows.encode(), "text/csv")
+    await worker.tick()
+    for setting in (
+        "hnsw.ef_search = 1",
+        "hnsw.max_scan_tuples = 1",
+        "enable_seqscan = off",
+        "enable_bitmapscan = off",
+        "enable_sort = off",
+    ):
+        await async_session.execute(text(f"SET LOCAL {setting}"))
+    hits = await search_pieces(
+        async_session, org, "zzz", fake.one("warranty"), 20, model="fake-embedding"
+    )
+    assert len(hits) == 10
 
 
 async def test_embedding_pass_skips_workspaces_turned_off(
@@ -1936,11 +2199,11 @@ async def test_live_data_counts_text_and_every_vector(
     pieces = await pieces_of(async_session, org)
     # Search words as stored: distinct, or "_" for a piece with none.
     expected = sum(
-        access_module.piece_bytes(p.text, list(dict.fromkeys(terms(p.text))) or ["_"])
+        text_module.piece_bytes(p.text, list(dict.fromkeys(terms(p.text))) or ["_"])
         for p in pieces
     )
     assert expected > sum(len(p.text.encode()) for p in pieces) + len(pieces) * (
-        access_module.PIECE_VECTOR_BYTES
+        text_module.PIECE_VECTOR_BYTES
     )
     assert all(p.embedding is None for p in pieces)
     assert await knowledge_bytes(async_session) == expected
@@ -1980,7 +2243,7 @@ async def test_new_pieces_past_the_live_cap_are_refused(
     used = await knowledge_bytes(async_session)
     # Room for a little text, not for another piece's vector.
     monkeypatch.setattr(
-        access_module, "GLOBAL_MAX_BYTES", used + access_module.PIECE_VECTOR_BYTES
+        access_module, "GLOBAL_MAX_BYTES", used + text_module.PIECE_VECTOR_BYTES
     )
     doc_id = await add_document(async_session, s3, org, b"Opening hours nine to five.")
     await worker.tick()
@@ -2037,3 +2300,100 @@ async def test_cap_check_takes_the_global_lock(
     await add_document(async_session, s3, uuid.uuid4(), NORTHGATE_MANUAL.encode())
     await worker.tick()
     assert calls == ["lock:knowledge:global-cap", "storage_full"]
+
+
+@pytest.mark.parametrize(("size", "at_once"), [(26 * 1024 * 1024, 1), (1000, 3)])
+async def test_large_files_are_held_and_read_one_at_a_time(size, at_once) -> None:
+    running = most = 0
+
+    async def read() -> None:
+        nonlocal running, most
+        async with ingest_module.large_file_slot(size):
+            running += 1
+            most = max(most, running)
+            await asyncio.sleep(0.01)
+            running -= 1
+
+    await asyncio.gather(*(read() for _ in range(3)))
+    assert most == at_once
+
+
+async def test_a_small_file_with_a_large_text_is_cut_in_the_large_file_slot(
+    tmp_path, monkeypatch
+) -> None:
+    async def child(*_args, **_kwargs) -> dict:
+        return {"parts": [], "part_count": 0}
+
+    monkeypatch.setattr(ingest_module, "_run_child", child)
+    text = tmp_path / "file.json"
+    with text.open("wb") as file:
+        file.truncate(ingest_module.LARGE_FILE_BYTES + 1)
+    decoded = ingest_module.DecodedFile(str(text))
+    async with ingest_module.large_file_slot(26 * 1024 * 1024):
+        with pytest.raises(TimeoutError):
+            await ingest_module.cut_file(decoded, name="a.xlsx", wait_s=0.01)
+        # A large file's reader holds the slot already: its cut does not wait.
+        held = ingest_module.DecodedFile(str(text), large=True)
+        await ingest_module.cut_file(held, name="a.xlsx", wait_s=0.01)
+    await ingest_module.cut_file(decoded, name="a.xlsx", wait_s=0.01)
+
+
+def test_tags_that_fail_leave_the_pieces(tmp_path, monkeypatch) -> None:
+    def broken(*_args, **_kwargs):
+        raise MemoryError
+
+    monkeypatch.setattr(cut_module, "tag_parts", broken)
+    decoded = {"blocks": [{"t": "Hello there."}]}
+    pieces = str(tmp_path / "pieces")
+    job = cut_module.Job(pieces_path=pieces, max_pieces=10, tags="first")
+    out = cut_module.cut(decoded, job)
+    assert out["pieces"] == 1 and out["parts"] == []
+    assert out["tags_error"] == "MemoryError"
+    # Asked for tags alone, the failure is named the same way.
+    out = cut_module.cut(decoded, cut_module.Job(tags="full"))
+    assert out == {"tags_error": "MemoryError", "part_count": 0, "parts": []}
+
+
+@pytest.mark.parametrize(
+    ("child", "raised"),
+    [
+        (ValueError("killed"), ingest_module.PartsNotMade),
+        (b'{"tags_error": "MemoryError", "part_count": 0, "parts": []}', None),
+        (b'{"tags_error": "TooManyValues", "part_count": 0, "parts": []}', None),
+        (b'{"tags_error": "KeyError", "part_count": 0, "parts": []}', RuntimeError),
+    ],
+)
+async def test_tag_parts_that_cannot_be_made_are_not_an_unreadable_file(
+    tmp_path, monkeypatch, child, raised
+) -> None:
+    async def run(*_args, **_kwargs) -> bytes:
+        if isinstance(child, Exception):
+            raise child
+        return child
+
+    monkeypatch.setattr(ingest_module, "run_isolated", run)
+    text = tmp_path / "file.json"
+    text.write_text("{}")
+    decoded = ingest_module.DecodedFile(str(text))
+    # The whole-file tag search asks for the parts alone.
+    with pytest.raises(raised or ingest_module.PartsNotMade):
+        await ingest_module.cut_file(decoded, name="a.xlsx", tags="full")
+    # The worker asks for the pieces: a killed child fails the file, and
+    # parts that failed leave the pieces.
+    if isinstance(child, Exception):
+        with pytest.raises(ingest_module.FileRefused) as refused:
+            await ingest_module.cut_file(decoded, name="a.xlsx", max_pieces=10)
+        assert not isinstance(refused.value, ingest_module.PartsNotMade)
+    else:
+        cut = await ingest_module.cut_file(decoded, name="a.xlsx", max_pieces=10)
+        assert cut.parts == []
+
+
+async def test_a_request_does_not_wait_long_for_the_large_file_slot() -> None:
+    size = 26 * 1024 * 1024
+    async with ingest_module.large_file_slot(size):
+        with pytest.raises(TimeoutError):
+            async with ingest_module.large_file_slot(size, 0.01):
+                raise AssertionError("two large files at once")
+    async with ingest_module.large_file_slot(size, 0.01):
+        pass

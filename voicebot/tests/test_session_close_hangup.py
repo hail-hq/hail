@@ -63,7 +63,7 @@ async def test_an_error_that_closes_the_session_ends_the_call(
         async_session, monkeypatch, llm_block=None, org_llm_configured=False
     )
     await _close(session, CloseReason.ERROR)
-    assert ending == [("line", SPOKEN_LINES["en"].llm_failure, None), "room dropped"]
+    assert ending == [("line", SPOKEN_LINES["en"].llm_failure, "en"), "room dropped"]
     assert ctx.shutdown_calls == ["error"]
 
 
@@ -140,7 +140,7 @@ async def test_a_pick_up_handed_back_after_a_closed_session_ends_the_call(
     ring["open"] = False
     for _ in range(10):
         await asyncio.sleep(0)
-    assert ending == [("line", SPOKEN_LINES["en"].llm_failure, None), "room dropped"]
+    assert ending == [("line", SPOKEN_LINES["en"].llm_failure, "en"), "room dropped"]
     assert ctx.shutdown_calls == ["error"]
 
 
@@ -155,7 +155,7 @@ async def test_a_ring_nobody_answers_ends_the_call_after_a_closed_session(
     ring["open"] = False
     for _ in range(10):
         await asyncio.sleep(0)
-    assert ending == [("line", SPOKEN_LINES["en"].llm_failure, None), "room dropped"]
+    assert ending == [("line", SPOKEN_LINES["en"].llm_failure, "en"), "room dropped"]
     assert ctx.shutdown_calls == ["error"]
 
 

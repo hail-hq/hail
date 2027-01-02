@@ -41,13 +41,18 @@ from collections.abc import (
 from datetime import datetime, timezone
 from functools import partial
 from typing import Any
-from uuid import UUID
+from uuid import UUID, uuid5
 
 import json_repair
 from cryptography.fernet import InvalidToken
 from google.protobuf.duration_pb2 import Duration
 from hailhq.core import google_cloud, threads
-from hailhq.core.agent_tools import extend_call, reached_voicemail, transfer_call
+from hailhq.core.agent_tools import (
+    extend_call,
+    reached_voicemail,
+    send_setup_steps,
+    transfer_call,
+)
 from hailhq.core.agent_tools.client import AgentApiClient
 from hailhq.core.agent_tools.send_dtmf import (
     DIGIT_DELAY_SECONDS,
@@ -55,7 +60,9 @@ from hailhq.core.agent_tools.send_dtmf import (
     KEYPAD_TOOLS,
     key_count,
 )
-from hailhq.core.agent_tools.spec import BridgeOutcome, BridgeRoute
+from hailhq.core.agent_tools.spec import BridgeOutcome, BridgeRoute, LanguageAnswer
+from hailhq.core.agent_tools.switch_language import NAME as SWITCH_LANGUAGE
+from hailhq.core.browser_calls import SETUP_SECONDS
 from hailhq.core.call_allowance import SAFETY_SECONDS
 from hailhq.core.call_end_reasons import CallEndReason
 from hailhq.core.call_failures import DESTINATION_NOT_ALLOWED, call_failure_message
@@ -85,10 +92,10 @@ from hailhq.core.inbound_calls import (
     finish_check,
     open_inbound_call,
 )
-from hailhq.core.internal_webhook import notify_usage_event_recorded
+from hailhq.core.internal_webhook import finish_pending, notify_usage_event_recorded
 from hailhq.core.languages import SUPPORTED_LANGUAGES
 from hailhq.core.livekit import VOICE_READY_ATTRIBUTE
-from hailhq.core.models import Call, CallEvent, UsageEvent
+from hailhq.core.models import Call, CallBalanceHold, CallEvent, UsageEvent
 from hailhq.core.phone_checks import (
     PHONE_CHECK_LINE_SECONDS,
     PHONE_CHECK_RING_SECONDS,
@@ -104,12 +111,16 @@ from hailhq.core.prompts import (
     greeting_fit_instructions,
     other_party_section,
     safe_clock_section,
+    setup_talk_section,
 )
 from hailhq.core.providers.voice import TwilioVoiceProvider
 from hailhq.core.schemas import (
+    BROWSER,
     CALL_TRIAL_META,
+    SIGNED_IN_META,
     TERMINAL_CALL_STATUSES,
     blank_to_none,
+    is_free_talk,
 )
 from hailhq.core.secret_cipher import SecretKeyMissing
 from hailhq.core.sip_connections import (
@@ -138,8 +149,17 @@ from hailhq.core.telemetry_identity import (
     tag_context,
 )
 from hailhq.core.url_guard import assert_public_https_url
-from hailhq.core.webhook_fanout import caller_hidden_data, fanout_call_event
-from hailhq.core.welcome_calls import hail_pays, prompt_direction, sample_step
+from hailhq.core.webhook_fanout import (
+    caller_hidden_data,
+    fanout_call_event,
+    transport_data,
+)
+from hailhq.core.welcome_calls import (
+    SAMPLE_STEP_META,
+    hail_pays,
+    prompt_direction,
+    sample_step,
+)
 from hailhq.voicebot import answer_check, sip_legs, text_watch
 from hailhq.voicebot import recording as call_recording
 from hailhq.voicebot.amd import (
@@ -151,13 +171,13 @@ from hailhq.voicebot.amd import (
     build_classifier,
     caller_identity,
     close_models,
+    customer_model,
     house_classifier,
     ivr_navigation_instructions,
     run_amd,
     voicemail_reached_instructions,
 )
 from hailhq.voicebot.audio import prewarm_audio, room_options
-from hailhq.voicebot.browser import run_browser_session
 from hailhq.voicebot.call_languages import (
     CallVoices,
     OpeningLanguage,
@@ -191,6 +211,7 @@ from hailhq.voicebot.knowledge import (
     fold_old_searches,
     recent_user_text,
 )
+from hailhq.voicebot.language_switch import LanguageSwitch
 from hailhq.voicebot.leg_tracker import LegTracker
 from hailhq.voicebot.opening_audio import OpeningAudio
 from hailhq.voicebot.pipeline import (
@@ -198,6 +219,7 @@ from hailhq.voicebot.pipeline import (
     build_llm,
     build_session,
     build_tts,
+    call_recognizer,
     call_voice_gender,
     decrypt_llm_metadata,
     org_tts_speaks,
@@ -207,8 +229,11 @@ from hailhq.voicebot.pipeline import (
 from hailhq.voicebot.recording import (
     CallRecorder,
     is_recorded,
+    mark_recording_told,
+    recording_told,
     start_recording,
     stop_recording,
+    tell_recording,
     will_record,
 )
 from hailhq.voicebot.recovery import ConversationRecovery
@@ -218,7 +243,18 @@ from hailhq.voicebot.ring_room import (
     ring_room_open,
     ring_rooms,
 )
-from hailhq.voicebot.short_speech import SpeechLength, Verdict, drop_short_speech
+from hailhq.voicebot.short_speech import (
+    SpeechLength,
+    Verdict,
+    answered_by_reply,
+    asked_before_reply,
+    before_reply,
+    drop_short_speech,
+    last_reply_text,
+    last_user_message_id,
+    said_before_asked,
+    same_words,
+)
 from hailhq.voicebot.sip_legs import remove_leg as _remove_handover_leg
 from hailhq.voicebot.spell import group_spelled_stream, number_region
 from hailhq.voicebot.spoken_lines import spoken_lines
@@ -240,6 +276,7 @@ from hailhq.voicebot.voicemail import Voicemail, track_frames
 from livekit import rtc
 from livekit.agents import Agent, JobContext, JobProcess, StopResponse, room_io
 from livekit.agents.llm import LLM, LLMError, Tool
+from livekit.agents.tts import TTSError
 from livekit.agents.voice import AgentSession
 
 # The reply a model call runs for. Private in livekit-agents 1.8;
@@ -255,7 +292,7 @@ from livekit.plugins import silero
 from opentelemetry import context as otel_context
 from opentelemetry import trace
 from opentelemetry.trace.propagation.tracecontext import TraceContextTextMapPropagator
-from sqlalchemy import cast, select, update
+from sqlalchemy import cast, delete, select, update
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.exc import SQLAlchemyError
 
@@ -264,7 +301,7 @@ def speech_text(text: str) -> str:
     """The speakable part of one LLM turn; "" when there is nothing to say.
 
     Fast-tier models occasionally emit tool-call syntax as content instead
-    of a real function call, observed on call d8f4743f as spoken turns of
+    of a real function call, for example spoken turns of
     '```json\\n{}' and '{"digits":"2"}' during IVR navigation. Rules:
     truncate from the first code fence or newline-opening JSON (the
     session's default ``filter_markdown`` TTS transform strips fences
@@ -367,6 +404,19 @@ class SpeechSanitizingAgent(Agent):
         # A hold the caller asked for ended while a held tool ran: the
         # tool's answer, the next reply, gets the hold-ended note.
         self._hold_note_owed = False
+        # A reply took the hold note in llm_node and has not played yet: if
+        # that reply is dropped, the note is owed again.
+        self._hold_note_unsaid = False
+        # The model or the voice failed on the reply to the caller's latest
+        # words: they heard only its start, or nothing. LiveKit saves the
+        # start of a reply whose model failed as a whole line (see
+        # _words_passed). Kept until a reply to newer words.
+        self._reply_cut = False
+        # The caller's message the latest reply was written after, by id.
+        self._reply_to: str | None = None
+        # The check on words that waited, started as they pass: their text,
+        # the reply and what it answered, and the check's result.
+        self._early_check: tuple[str, str, str, asyncio.Future[bool]] | None = None
         self.knowledge = knowledge
         # The call's region, for phone numbers read without a country code.
         self.spell_region = spell_region
@@ -376,6 +426,12 @@ class SpeechSanitizingAgent(Agent):
         # The turn the phone menu is classifying (see on_user_turn_completed).
         self.menu_turn: Any = None
         self.speech_length = SpeechLength()
+        # Words that wait for a reply, kept when the recognizer changes.
+        self._waiting_words: list[Any] = []
+        # The model that checks whether a reply already answered words said
+        # before it played (``answered_by_reply``); set once the call's
+        # models are built.
+        self.waited_words_llm: Callable[[], LLM | None] | None = None
         self.hold: Hold | None = None
         self.recovery: ConversationRecovery | None = None
         # A call Hail placed: the voicemail handle (reached_voicemail).
@@ -414,6 +470,12 @@ class SpeechSanitizingAgent(Agent):
                 logger.exception("could not drop the held early reply")
 
     async def on_user_turn_completed(self, turn_ctx: Any, new_message: Any) -> None:
+        # Taken first, so it never reaches a later turn.
+        after_reply = self.speech_length.take_words_after_reply()
+        # Read now as well: this turn's early reply took the hold note in
+        # llm_node before the turn ended, and any line that plays while the
+        # check below runs clears the flag although that reply never played.
+        note_unsaid = self._hold_note_unsaid
         if new_message is not None and not (new_message.text_content or "").strip():
             # An empty turn has nothing to answer. speak_greeting clears the
             # pickup turn and cancels its end of turn. This is the backup if
@@ -469,7 +531,10 @@ class SpeechSanitizingAgent(Agent):
             # (no answer, or the caller spoke first): this turn's reply is
             # the first after the hold, so it gets the note, once.
             self._hold_note_owed = False
+            note_taken = True
             turn_ctx.add_message(role="system", content=HOLD_ENDED_NOTE)
+        else:
+            note_taken = False
         hold_ended = False
         if (
             self.hold is not None
@@ -506,11 +571,36 @@ class SpeechSanitizingAgent(Agent):
             # after an unsure pickup verdict, the person check decides
             # whether a person answered, should a box take the call later.
             self.voicemail.check_person(new_message.text_content or "")
-        if (
-            self._activity is not None
-            and still_working(self._activity.session)
-            and not (self.phone_menu is not None and self.phone_menu.active)
-        ):
+        working = self._activity is not None and still_working(self._activity.session)
+        menu = self.phone_menu is not None and self.phone_menu.active
+        early_check, self._early_check = self._early_check, None
+        check = (
+            after_reply
+            and not working
+            and not hold_ended
+            and not menu
+            and new_message is not None
+        )
+        if not check and early_check is not None:
+            # Started when the words passed, but this turn is not checked
+            # (the caller spoke on, a tool runs): its model call is not needed.
+            early_check[3].cancel()
+        if check and await self._answered_by_reply(new_message, early_check):
+            # Words said before the caller heard the reply that has just
+            # played, which already answers them ("Are you there?"): no reply
+            # of their own. Kept in the history where they were said, before
+            # that reply, so later replies read them as answered, never as
+            # words still owed an answer. A hold note this turn took stays
+            # owed: no reply carried it, nor the early reply dropped here (it
+            # may have taken the note in llm_node).
+            if note_taken or note_unsaid or self._hold_note_unsaid:
+                self._hold_note_owed = True
+                self._hold_note_unsaid = False
+            self._drop_early_reply()
+            before_reply(new_message, self.chat_ctx)
+            self.keep_turn(new_message)
+            raise StopResponse()
+        if working and not menu:
             # A held tool still runs (``still_working``): no full reply beside
             # it, and no early reply either (it would run beside the tool).
             # Reached after a hold read the words and let them through. A
@@ -525,6 +615,82 @@ class SpeechSanitizingAgent(Agent):
                 raise StopResponse()
             self._answer_while_working(new_message)
 
+    def _words_passed(self, words: str) -> None:
+        """Words that waited reach the session. When their turn will be
+        checked against the reply that played, the check starts now: it
+        runs while the turn ends, not after it, so a reply to new words
+        does not wait for it."""
+        self.speech_length.words_passed()
+        if getattr(self._activity, "_background_speeches", None):
+            # A tool still runs: what played is only a line said meanwhile
+            # ("I'm on it"), and this turn stops the reply that would bring
+            # the tool's answer. The turn always gets a reply, or the
+            # question behind the tool gets none. Private in livekit-agents
+            # 1.8.10; test_waited_words.py fails if it moves.
+            self.speech_length.take_words_after_reply()
+        if self._reply_cut:
+            # The caller still waits for the rest of that answer: their
+            # "Hello?" is never taken for answered.
+            self.speech_length.take_words_after_reply()
+        if self._early_check is not None:
+            self._early_check[3].cancel()
+            self._early_check = None
+        if not self.speech_length.words_after_reply:
+            return
+        try:
+            reply = last_reply_text(self.chat_ctx, speech_text)
+            llm = self.waited_words_llm() if self.waited_words_llm else None
+            if not (llm and reply and words):
+                return
+            asked = asked_before_reply(self.chat_ctx)
+            before = said_before_asked(self.chat_ctx, speech_text)
+        except Exception:
+            # An optional check, run inside stt_node: a failure here must
+            # never stop speech recognition. The turn then gets its reply.
+            logger.exception("waited words check could not start")
+            self.speech_length.take_words_after_reply()
+            return
+        task = asyncio.ensure_future(
+            answered_by_reply(llm, reply, words, asked=asked, before=before)
+        )
+        self._early_check = (words, reply, asked, task)
+
+    def on_session_error(self, ev: Any) -> None:
+        """The session's ``error`` event. A voice that fails before any of
+        the reply plays leaves nothing in the history, so a later line of
+        the agent's own would look like the answer."""
+        error = getattr(ev, "error", None)
+        if isinstance(error, (LLMError, TTSError)) and not error.recoverable:
+            self._reply_cut = True
+
+    async def _answered_by_reply(
+        self,
+        new_message: Any,
+        early: tuple[str, str, str, asyncio.Future[bool]] | None,
+    ) -> bool:
+        try:
+            words = new_message.text_content or ""
+            reply = last_reply_text(self.chat_ctx, speech_text)
+            asked = asked_before_reply(self.chat_ctx)
+            if early is not None:
+                if same_words(early[0], words) and (early[1], early[2]) == (
+                    reply,
+                    asked,
+                ):
+                    # Started when the words passed (``_words_passed``).
+                    return await early[3]
+                early[3].cancel()
+            llm = self.waited_words_llm() if self.waited_words_llm else None
+            before = said_before_asked(self.chat_ctx, speech_text)
+        except Exception:
+            # An optional check: LiveKit drops the turn's reply when this
+            # hook raises, so a failure here lets the reply happen.
+            logger.exception("waited words check failed")
+            if early is not None:
+                early[3].cancel()
+            return False
+        return await answered_by_reply(llm, reply, words, asked=asked, before=before)
+
     def _answer_while_working(self, new_message: Any) -> None:
         answer_while_working(self, new_message)
 
@@ -532,6 +698,12 @@ class SpeechSanitizingAgent(Agent):
         keep_agent_turn(self, message)
 
     async def llm_node(self, chat_ctx: Any, tools: Any, model_settings: Any) -> Any:
+        reply_to = last_user_message_id(chat_ctx)
+        if reply_to != self._reply_to:
+            # Not for a line the agent starts by itself after a cut reply
+            # ("Are you still there?"): the caller still waits for the rest.
+            self._reply_to = reply_to
+            self._reply_cut = False
         if self._opening_pending:
             # Preemptive generation can run before on_user_turn_completed.
             return None
@@ -541,6 +713,7 @@ class SpeechSanitizingAgent(Agent):
             # Once, in this reply's copy only (see the hold note above): the
             # first reply after the held tool ends, its answer.
             self._hold_note_owed = False
+            self._hold_note_unsaid = True
             chat_ctx = chat_ctx.copy()
             chat_ctx.add_message(role="system", content=HOLD_ENDED_NOTE)
         if self.voicemail is not None and self.voicemail.waiting:
@@ -612,6 +785,9 @@ class SpeechSanitizingAgent(Agent):
             self._short_speech_verdict,
             when_free=self.speech_length.when_free,
             on_waiting=self.speech_length.set_words_waiting,
+            on_passed=self._words_passed,
+            on_text=self.speech_length.text_passed,
+            waiting=self._waiting_words,
         ):
             yield event
 
@@ -767,6 +943,7 @@ def build_instructions(
         ),
         [SUPPORTED_LANGUAGES[c].name for c in also if c in SUPPORTED_LANGUAGES],
         SUPPORTED_LANGUAGES[start].name if start in SUPPORTED_LANGUAGES else None,
+        can_switch=tool_names is None or SWITCH_LANGUAGE in tool_names,
     )
     tail = "\n\n".join(part for part in (other_party, clock, spoken) if part) or None
     return build_voice_instructions(
@@ -776,6 +953,75 @@ def build_instructions(
         tool_names=tool_names,
         leave_voicemail=leave_voicemail,
     )
+
+
+def other_party_text(
+    metadata: dict[str, Any],
+    known: DirectoryEntry | None,
+    tool_names: Collection[str],
+) -> str | None:
+    """Who is on the line: their name when it is known, and whether they are
+    setting this agent up (a free conversation from the browser)."""
+    transport = metadata.get("transport") or "phone"
+    parts = []
+    if known is not None:
+        parts.append(
+            other_party_section(
+                known.name,
+                can_email=known.has_email,
+                tool_names=tool_names,
+                signed_in=transport == BROWSER,
+            )
+        )
+    if is_free_talk(transport, metadata):
+        ways = send_setup_steps.setup_ways(metadata)
+        parts.append(
+            setup_talk_section(ways if send_setup_steps.NAME in tool_names else ())
+        )
+    return "\n\n".join(parts) or None
+
+
+# The longest the job waits for the setup steps email after a conversation.
+SETUP_STEPS_SECONDS = 8.0
+
+
+async def send_steps_after(
+    api: AgentApiClient | None,
+    metadata: dict[str, Any],
+    call_id: UUID,
+    session: Any,
+) -> None:
+    """Email the person their next setup steps after a conversation that could
+    offer them, when they talked and did not turn the steps down. The API
+    sends nothing when they got the steps already. Best effort."""
+    if api is None or "email" not in send_setup_steps.setup_ways(metadata):
+        return
+    try:
+        items = list(session.history.items)
+        if not any(
+            getattr(item, "role", None) == "user"
+            and (getattr(item, "text_content", None) or "").strip()
+            for item in items
+        ) or send_setup_steps.declined(items):
+            return
+        await asyncio.wait_for(
+            api.post(
+                send_setup_steps.PATH,
+                {
+                    "call_id": str(call_id),
+                    "tool_invocation_id": str(uuid5(call_id, send_setup_steps.NAME)),
+                    "way": "email",
+                    "after_call": True,
+                },
+            ),
+            SETUP_STEPS_SECONDS,
+        )
+    except Exception as exc:
+        logger.warning(
+            "call_id=%s setup steps not emailed (%s)", call_id, type(exc).__name__
+        )
+    finally:
+        await api.aclose()
 
 
 def _call_clock(metadata: dict[str, Any], inbound: bool) -> str | None:
@@ -789,7 +1035,9 @@ def _call_clock(metadata: dict[str, Any], inbound: bool) -> str | None:
     return safe_clock_section(
         started_at=datetime.now(timezone.utc),
         inbound=inbound,
-        business_number=dialed if inbound else caller,
+        # A conversation from the browser dials nothing: it names the number.
+        business_number=metadata.get("business_e164")
+        or (dialed if inbound else caller),
         other_number=caller if inbound else dialed,
     )
 
@@ -833,11 +1081,27 @@ def instructions_direction(metadata: dict[str, Any]) -> str | None:
 async def party_on_line(
     call_id: UUID, metadata: dict[str, Any]
 ) -> tuple[DirectoryEntry | None, bool]:
-    """:func:`line_party`, except on a sample of a new user's setup: the
-    workspace's own member is on the line, playing a caller or hearing one,
-    so the call treats them as a stranger (no name, no setup help)."""
+    """:func:`line_party`, except where no number tells who it is.
+
+    A sample of a new user's setup: the workspace's own member is on the
+    line, playing a caller or hearing one, so the call treats them as a
+    stranger (no name, no setup help). A call from the browser: the person
+    signed in to it, whose name its dispatch carries. Before the first
+    payment they are setting the agent up and get setup help; after it they
+    test what a caller gets."""
     if sample_step(metadata) is not None:
         return None, False
+    if metadata.get("transport") == BROWSER:
+        who = metadata.get(SIGNED_IN_META)
+        who = who if isinstance(who, dict) else {}
+        name = str(who.get("name") or "").strip()
+        known = DirectoryEntry(
+            name=name,
+            has_email=who.get("email") is True,
+            has_phone=False,
+            source="member",
+        )
+        return known if name else None, is_free_talk(BROWSER, metadata)
     return await line_party(call_id)
 
 
@@ -1601,9 +1865,13 @@ async def _prompt_agent(
 
 
 def without_trial_extend(tools: list, metadata: dict[str, Any]) -> list:
-    """A free trial call keeps the trial's length: no extend_call (the
-    extend route refuses it too)."""
-    if not metadata.get(CALL_TRIAL_META):
+    """A free trial call, a test run call or a free talk from the browser
+    keeps its length: no extend_call (the extend route refuses it too)."""
+    if not (
+        metadata.get(CALL_TRIAL_META)
+        or metadata.get(SAMPLE_STEP_META)
+        or is_free_talk(metadata.get("transport") or "phone", metadata)
+    ):
         return tools
     return [t for t in tools if t.info.name != extend_call.NAME]
 
@@ -1622,6 +1890,7 @@ async def build_tools_safely(
     search_knowledge: Callable[[list[str]], Awaitable[str]] | None = None,
     can_speak: Callable[[], bool] | None = None,
     voicemail: Callable[[str | None], Awaitable[str | None]] | None = None,
+    switch_language: Callable[[str], Awaitable[LanguageAnswer]] | None = None,
 ) -> tuple[list, AgentApiClient | None]:
     """Build this call's agent tools, degrading to the tools every call
     keeps on any failure.
@@ -1646,6 +1915,7 @@ async def build_tools_safely(
             search_knowledge=search_knowledge,
             can_speak=can_speak,
             voicemail=voicemail,
+            switch_language=switch_language,
         )
     except Exception:
         logger.exception(
@@ -1664,6 +1934,7 @@ async def build_tools_safely(
                 search_knowledge=search_knowledge,
                 can_speak=can_speak,
                 voicemail=voicemail,
+                switch_language=switch_language,
             )
         except Exception:
             logger.exception("call_id=%s every-call tools fallback failed", call_id)
@@ -2315,6 +2586,17 @@ def opening_parts(
     return [(told, interruptible), (line, True)]
 
 
+def said_whole(handle: Any) -> bool:
+    """Whether a finished ``session.say`` played to its end. Awaiting its
+    handle never raises, and LiveKit keeps a failed voice only on the
+    handle's tasks: ``handle.exception()`` is None then. Private in
+    livekit-agents 1.8.10; test_opening_audio.py fails if it moves."""
+    return not getattr(handle, "interrupted", False) and not any(
+        task.cancelled() or task.exception() is not None
+        for task in getattr(handle, "_tasks", ())
+    )
+
+
 async def speak_greeting(
     session: AgentSession,
     metadata: dict[str, Any],
@@ -2330,8 +2612,8 @@ async def speak_greeting(
 ) -> None:
     """Open the call: disclosure (unless opted out), the recording notice
     when the agent records the call (:func:`_recording_notice`), then the
-    first message. ``on_told`` runs once the part with the notice has
-    played: the recording starts only then.
+    first message. ``on_told`` runs once the first part (with the notice)
+    has played: until then a call that ends keeps no recording.
     ``fitted`` returns the first message as fitted to the disclosure, when
     that is ready (see :func:`fit_first_message`). ``opening`` holds the
     line's audio when it was synthesized during answering machine detection.
@@ -2422,26 +2704,31 @@ async def speak_greeting(
             own_opening = opening = OpeningAudio(session, session.current_agent)
             opening.prepare([text for text, _ in parts])
         handles = []
-        for text, interruptible in parts:
+        for i, (text, interruptible) in enumerate(parts):
             audio = opening.audio_for(text) if opening is not None else None
-            handles.append(
-                session.say(
-                    text,
-                    allow_interruptions=interruptible,
-                    **({"audio": audio} if audio is not None else {}),
-                )
+            handle = session.say(
+                text,
+                allow_interruptions=interruptible,
+                **({"audio": audio} if audio is not None else {}),
             )
-        for i, handle in enumerate(handles):
-            await handle
             # The first part holds the AI line and the recording notice. Cut
-            # off (the session closed), it told nobody: nothing is recorded.
-            if i == 0 and on_told is not None:
-                if getattr(handle, "interrupted", False):
-                    logger.warning(
-                        "opening cut off before its recording notice: not recorded"
-                    )
-                else:
+            # off (the voice failed), it told nobody: say the notice again,
+            # once. Still not said: no audio is kept. The next part is queued
+            # only then, so a repeated notice never plays after it.
+            if i > 0 or on_told is None:
+                handles.append(handle)
+            else:
+                await handle
+                if (
+                    said_whole(handle)
+                    and (opening is None or parts[0][0] not in opening.cut_short)
+                    or await say_recording_notice(session, language)
+                ):
                     on_told()
+                else:
+                    logger.warning("the recording notice did not play: no audio kept")
+        for handle in handles:
+            await handle
         if first_message:
             return
         if wait_for_answer is not None and told:
@@ -2647,6 +2934,83 @@ _STATUS_TO_CALL_EVENT: dict[str, str] = {
 # than the connect event.
 SIP_CALL_STATUS_ATTRIBUTE = "sip.callStatus"
 SIP_CALL_STATUS_ACTIVE = "active"
+
+
+# How long the person who pressed the button may take to join the room: as
+# long as their way in is valid.
+BROWSER_JOIN_SECONDS = float(SETUP_SECONDS)
+
+
+async def _browser_person_joined(
+    room: rtc.Room, identity: str, joined: asyncio.Event
+) -> bool:
+    """True once the person of a call from the browser is in the room. They
+    join while the agent does, so either can come first."""
+    if identity in room.remote_participants:
+        return True
+    try:
+        await asyncio.wait_for(joined.wait(), BROWSER_JOIN_SECONDS)
+    except TimeoutError:
+        return False
+    # They may have left again while this waited.
+    return identity in room.remote_participants
+
+
+async def _browser_talk_open(call_id: UUID) -> bool:
+    """False once the call's row is closed (or gone)."""
+    async with session_scope() as session:
+        status = await session.scalar(select(Call.status).where(Call.id == call_id))
+    return status is not None and status not in TERMINAL_CALL_STATUSES
+
+
+async def _browser_talk_answered(call_id: UUID) -> bool:
+    """Answer a call from the browser in the database, the one place that
+    decides: a session runs only on a row that is ``in_progress``, so every
+    conversation has the answer time its billing and free minutes count from.
+    The join handler may have written it first."""
+    if await mark_call_answered(call_id):
+        return True
+    async with session_scope() as session:
+        status = await session.scalar(select(Call.status).where(Call.id == call_id))
+    return status == "in_progress"
+
+
+async def _leave_closed_talk(ctx: JobContext, call_id: UUID) -> None:
+    """The conversation was closed before the agent could answer: nobody
+    talks. Its row is final, so only the room and the job are left to end."""
+    logger.info("call_id=%s closed before the agent answered", call_id)
+    await _delete_talk_room(ctx, call_id)
+    ctx.shutdown(reason="call_closed")
+
+
+async def _fail_talk(ctx: JobContext, call_id: UUID) -> None:
+    """The conversation could not be read or answered in the database: end
+    it, so the person does not wait in a silent room. The stale-call sweep
+    closes the row when this cannot."""
+    logger.exception("call_id=%s conversation not answered", call_id)
+    await _delete_talk_room(ctx, call_id)
+    try:
+        await on_call_end(
+            call_id,
+            ctx.room.name,
+            status_override="failed",
+            end_reason_override=CallEndReason.AGENT_ERROR.value,
+            talked=False,
+        )
+    except Exception as exc:
+        logger.warning("call_id=%s row not closed (%s)", call_id, type(exc).__name__)
+    ctx.shutdown(reason="call_failed")
+
+
+async def _delete_talk_room(ctx: JobContext, call_id: UUID) -> None:
+    try:
+        await ctx.delete_room()
+    except Exception as exc:
+        logger.warning(
+            "call_id=%s room of a closed conversation not deleted (%s)",
+            call_id,
+            type(exc).__name__,
+        )
 
 
 def is_sip_answer_signal(participant: rtc.Participant) -> bool:
@@ -2904,6 +3268,29 @@ async def finish_room_teardown(bridge_state: dict[str, Any], call_id: UUID) -> N
         bridge_state["room_disconnected"] = task.result()
 
 
+def handle_browser_disconnect(
+    ctx: JobContext,
+    participant: rtc.RemoteParticipant,
+    captured: dict[str, str | None],
+    bridge_state: dict[str, Any],
+    call_id: UUID,
+) -> None:
+    """The person of a call from the browser left: they pressed End, closed
+    the page or lost the connection for good. That is a hang-up: the call
+    and its billed time end now. A browser that reconnects joins again under
+    the same identity, which removes its earlier self: not a hang-up."""
+    if (
+        bridge_state.get("ending")
+        or participant.disconnect_reason == rtc.DisconnectReason.DUPLICATE_IDENTITY
+    ):
+        return
+    logger.info("call_id=%s person left the browser, ending call", call_id)
+    if captured["end_reason"] is None:
+        captured["end_reason"] = CallEndReason.NORMAL_HANGUP.value
+    sip_legs.start_room_teardown(ctx, bridge_state, call_id)
+    ctx.shutdown(reason="caller_left")
+
+
 def handle_sip_disconnect(
     ctx: JobContext,
     participant: rtc.RemoteParticipant,
@@ -2971,6 +3358,9 @@ def handle_sip_disconnect(
         sip_legs.start_room_teardown(ctx, bridge_state, call_id)
         ctx.shutdown(reason="handover_ended")
         return
+    # Whatever the reason: a lost connection does not end the call at once
+    # below, and the recording notice can still play out to an empty line.
+    bridge_state["caller_left"] = True
     leg_open = handover_leg_open(bridge_state)
     status, end_reason = disconnect_reason_to_status(participant.disconnect_reason)
     if status is not None:
@@ -3188,10 +3578,11 @@ async def say_fixed_line(
     line: str,
     language: str | None,
     seconds: float,
-) -> None:
+) -> bool:
     """Say ``line`` once in Hail's house voice for ``language`` (no STT or
     LLM, no recording) on call ``call_id``. Best effort, at most
-    ``seconds``. Errors are logged by type only: a line may hold a code."""
+    ``seconds``. True when it played to its end. Errors are logged by type
+    only: a line may hold a code."""
     session: AgentSession | None = None
     try:
         async with asyncio.timeout(seconds):
@@ -3203,7 +3594,9 @@ async def say_fixed_line(
                 room_options=room_io.RoomOptions(audio_input=False, text_input=False),
                 session_host=False,
             )
-            await session.say(line, allow_interruptions=False)
+            handle = session.say(line, allow_interruptions=False)
+            await handle
+            return said_whole(handle)
     except Exception as exc:
         logger.warning(
             "call_id=%s fixed line not played (%s)", call_id, type(exc).__name__
@@ -3216,6 +3609,7 @@ async def say_fixed_line(
                 logger.warning(
                     "fixed line session did not close (%s)", type(exc).__name__
                 )
+    return False
 
 
 async def play_check_line(
@@ -3653,12 +4047,21 @@ async def mark_call_answered(call_id: UUID) -> bool:
                 Call.to_e164,
                 Call.agent_id,
                 Call.metadata_,
+                Call.transport,
             )
         )
         row = result.one_or_none()
         transitioned = row is not None
         if transitioned:
-            organization_id, direction, from_e164, to_e164, agent_id, meta = row
+            (
+                organization_id,
+                direction,
+                from_e164,
+                to_e164,
+                agent_id,
+                meta,
+                transport,
+            ) = row
             # Outbound calls are `dialing` here (we never write `ringing` for
             # them); inbound rows are written `ringing` by `open_inbound_call`.
             session.add(
@@ -3683,6 +4086,7 @@ async def mark_call_answered(call_id: UUID) -> bool:
                     "from": from_e164,
                     "to": to_e164,
                     "agent_id": str(agent_id) if agent_id else None,
+                    **transport_data(transport),
                     **caller_hidden_data(direction, meta),
                 },
             )
@@ -3714,14 +4118,20 @@ async def on_call_end(
     end_reason_override: str | None = None,
     *,
     failure_code: str | None = None,
+    talked: bool = True,
+    ended_at: datetime | None = None,
 ) -> None:
     """Finalize the ``Call`` row when the session ends.
 
     Called from a shutdown callback registered against ``ctx``. Egress handles
     the recording on its own (see :mod:`hailhq.voicebot.recording`). This marks
     the call with the final status (``"completed"`` by default), sets
-    ``ended_at = now()``, and records one raw ``usage_events`` row with the
-    call duration in milliseconds.
+    ``ended_at``, and records one raw ``usage_events`` row with the call
+    duration in milliseconds.
+
+    ``ended_at``: when the line went down (``start_room_teardown`` notes it).
+    The shutdown runs later, after the job's set-up or opening line was
+    waited for. Without it the call ended now.
 
     ``status_override`` lets the entrypoint pass a SIP-derived terminal
     status (e.g. ``"no_answer"`` from ``DisconnectReason.USER_UNAVAILABLE``)
@@ -3729,6 +4139,9 @@ async def on_call_end(
     ``end_reason_override`` carries the lowercased DisconnectReason name
     for operational triage. ``None`` for both keeps the existing happy-path
     behavior (``status="completed"``, ``end_reason`` unchanged).
+
+    ``talked=False``: no agent ever ran for the person (a conversation from
+    the browser that ended first), so nothing is billed.
 
     Idempotent against a row that is already terminal: the status UPDATE is
     guarded ``status NOT IN terminal``, so if the reconciler sweeper (or a
@@ -3745,6 +4158,8 @@ async def on_call_end(
     can query directly.
     """
     now = datetime.now(timezone.utc)
+    if ended_at is not None:
+        now = min(ended_at, now)
 
     async with session_scope() as session:
         # Pull started_at + organization_id in the same txn we'll write back.
@@ -3761,6 +4176,7 @@ async def on_call_end(
             Call.from_e164,
             Call.to_e164,
             Call.agent_id,
+            Call.transport,
         ).where(Call.id == call_id)
         row = (await session.execute(stmt)).one_or_none()
         if row is None:
@@ -3777,6 +4193,7 @@ async def on_call_end(
             from_e164,
             to_e164,
             agent_id,
+            transport,
         ) = row
 
         # Bill from pickup (answered_at) when we have it, ring time before the
@@ -3785,6 +4202,8 @@ async def on_call_end(
         # recorded answer.
         billed_from = answered_at or started_at
         if billed_from is not None:
+            # A hang-up noted while the answer was still being written.
+            now = max(now, billed_from)
             duration_ms = max(0, int((now - billed_from).total_seconds() * 1000))
         elif recording_duration_ms is not None:
             duration_ms = int(recording_duration_ms)
@@ -3868,6 +4287,7 @@ async def on_call_end(
                         "to": to_e164,
                         "agent_id": str(agent_id) if agent_id else None,
                         "end_reason": final_end_reason,
+                        **transport_data(transport),
                         **caller_hidden_data(direction, call_metadata),
                         **(
                             {"failure_message": failure_message}
@@ -3897,12 +4317,15 @@ async def on_call_end(
         # A genuine no-answer satisfies neither and stays unbilled. An
         # already-terminal row (transitioned is False) was billed, or
         # deliberately not, by whoever closed it first. Hail's own welcome
-        # call and a free trial call (hailhq.core.call_trial) are never
+        # call, a free trial call (hailhq.core.call_trial) and a talk from the
+        # browser on the free minutes (hailhq.core.browser_calls) are never
         # billed: no usage row, so the rater charges nothing.
         billable = (
-            (answered_at is not None or final_status == "completed")
+            talked
+            and (answered_at is not None or final_status == "completed")
             and not hail_pays(call_metadata)
             and not (call_metadata or {}).get(CALL_TRIAL_META)
+            and not is_free_talk(transport, call_metadata)
         )
         if transitioned and billable and duration_ms > 0:
             usage = UsageEvent(
@@ -3915,10 +4338,18 @@ async def on_call_end(
             session.add(usage)
             await session.flush()
             usage_event_id = str(usage.id)
+        if transitioned and (not talked or duration_ms == 0):
+            # Nothing will be billed (no talk, or a hang-up before the answer
+            # was written): give the money back to the next call now.
+            await session.execute(
+                delete(CallBalanceHold).where(CallBalanceHold.call_id == call_id)
+            )
         await session.commit()
 
     await _revive_skipped_texts(call_id)
     if usage_event_id is not None:
+        # The caller waits for it once the line is down (finish_pending): a
+        # slow website must not hold up the end of the call.
         notify_usage_event_recorded(usage_event_id)
 
 
@@ -4182,23 +4613,40 @@ def recording_role(identity: str, call_id: UUID) -> str:
     return "caller"
 
 
-async def start_call_recording(ctx: JobContext, call_id: UUID) -> CallRecorder | None:
+async def start_call_recording(
+    ctx: JobContext, call_id: UUID, told: asyncio.Event
+) -> CallRecorder | None:
     """Start recording an answered call: in this process (``RECORDED_BY``
-    "hail", the recorder is returned) or with LiveKit Egress (None)."""
+    "hail", the recorder is returned) or with LiveKit Egress (None).
+
+    This process records at once: it uploads nothing at the end unless the
+    person was ``told`` (:meth:`CallRecorder.finish`). An Egress uploads by
+    itself, also when this process dies, so it waits for ``told``."""
     if call_recording.RECORDED_BY == "hail":
         return await CallRecorder.start(
             call_id,
             ctx.room,
             role_of=lambda identity: recording_role(identity, call_id),
         )
+    await told.wait()
     await start_recording(call_id, ctx.room.name, ctx.api)
     return None
 
 
-def stop_walk_capture(task: asyncio.Future | None) -> None:
-    """The call ended: a recording the call flow walk started adds no more
-    audio, also one whose start is still running (it stops the moment the
-    start returns). The upload comes later (:func:`finish_walk_recording`)."""
+async def record_answered_call(
+    ctx: JobContext, call_id: UUID, answered: asyncio.Event, told: asyncio.Event
+) -> CallRecorder | None:
+    """Record the call from its answer: nothing during ringing, and nothing
+    on a call nobody answers. ``answered`` is the phone's own answer signal:
+    an answer the database could not save is still recorded."""
+    await answered.wait()
+    return await start_call_recording(ctx, call_id, told)
+
+
+def stop_recording_capture(task: asyncio.Future | None) -> None:
+    """The call ended: its recording adds no more audio, also one whose start
+    is still running (it stops the moment the start returns). The upload
+    comes later (:func:`finish_call_recording`)."""
     if task is None:
         return
 
@@ -4215,19 +4663,25 @@ def stop_walk_capture(task: asyncio.Future | None) -> None:
         task.add_done_callback(_stop)
 
 
-def agent_stops_egress(walk_recording: asyncio.Future | None) -> bool:
-    """The agent's shutdown stops a LiveKit Egress it started itself; one the
-    call flow walk started is stopped once, by :func:`finish_walk_recording`."""
-    return call_recording.RECORDED_BY != "hail" and walk_recording is None
-
-
-async def finish_walk_recording(
-    ctx: JobContext, call_id: UUID, task: asyncio.Future | None
+async def finish_call_recording(
+    ctx: JobContext,
+    call_id: UUID,
+    task: asyncio.Future | None,
+    *,
+    answered: bool,
+    told: bool,
 ) -> None:
-    """End a recording the call flow walk started, when no agent took the
-    call over: stop it and save the file (or stop the Egress). A slow or
-    failed start never holds the shutdown more than a few seconds."""
+    """Last in every shutdown chain: stop the recording ``task`` started and
+    save the file (or stop the Egress). When the person was never ``told``
+    the call is recorded, its audio is deleted instead. A slow or failed
+    start never holds the shutdown more than a few seconds."""
     if task is None:
+        return
+    waits_for_told = call_recording.RECORDED_BY != "hail" and not told
+    if not task.done() and (not answered or waits_for_told):
+        # Still waiting for the answer or the notice: nothing was recorded.
+        task.cancel()
+        await asyncio.wait({task}, timeout=6)
         return
     started: CallRecorder | None = None
     # Only a cancel sent during the wait below is for this task: it stops
@@ -4252,27 +4706,12 @@ async def finish_walk_recording(
     elif started is not None:
         started.stop_capture()
         try:
-            await started.finish()
+            await started.finish(told=told)
         finally:
             if own_cancel is not None:
                 raise own_cancel
     if own_cancel is not None:
         raise own_cancel
-
-
-async def finish_recorders(
-    ctx: JobContext,
-    call_id: UUID,
-    recorder: list[CallRecorder],
-    walk_recording: asyncio.Future | None,
-) -> None:
-    """Last in an agent's shutdown chain: save this agent's recording, and a
-    recording the call flow walk started before the agent took the call."""
-    try:
-        if recorder:
-            await recorder[0].finish()
-    finally:
-        await finish_walk_recording(ctx, call_id, walk_recording)
 
 
 def flow_records(metadata: dict[str, Any]) -> bool:
@@ -4306,16 +4745,19 @@ def stop_ringback_at_speech(
         task.add_done_callback(tasks.discard)
 
 
-async def say_recording_notice(session: AgentSession, language: str | None) -> None:
+async def say_recording_notice(session: AgentSession, language: str | None) -> bool:
     """Tell the caller the call is recorded, in the flow's language, and
-    wait until it is said. Best effort: an error is logged."""
+    wait until it is said. True when it played to its end. Best effort: an
+    error is logged."""
     try:
         handle = session.say(
             spoken_lines(language).recording_notice, allow_interruptions=False
         )
         await handle
+        return said_whole(handle)
     except Exception as exc:
         logger.warning("recording notice not said (%s)", type(exc).__name__)
+        return False
 
 
 async def opening_tells_recording(
@@ -4325,7 +4767,7 @@ async def opening_tells_recording(
     line: when the agent records the call and no call flow told the caller
     (a flow that records says it before the greeting, or in its walk).
     Read after the walk: an agent step can turn recording on."""
-    if flow_records(metadata) or bridge_state.get("recording_notice_said"):
+    if flow_records(metadata) or recording_told(bridge_state).is_set():
         return False
     return await will_record(call_id)
 
@@ -4360,6 +4802,7 @@ async def _walk_flow(
     legs: LegTracker,
     *,
     answer_event: asyncio.Event,
+    sip_answered: asyncio.Event,
     answer_tasks: set[asyncio.Task[None]],
     telemetry_span: Any,
     settlement_registered: list[bool] | None,
@@ -4379,11 +4822,12 @@ async def _walk_flow(
         else None
     )
     shutdown_identity = get_identity()
+    told = recording_told(bridge_state)
 
     async def _walk_shutdown_body() -> None:
         recorded = False
         # The recording ends with the call, before the walk's cleanup.
-        stop_walk_capture(bridge_state.get("recording_task"))
+        stop_recording_capture(bridge_state.get("recording_task"))
         try:
             walk = bridge_state.get("walk_task")
             if walk is not None and not walk.done():
@@ -4392,7 +4836,7 @@ async def _walk_flow(
             await cancel_flow_cap(bridge_state)
             recording = bridge_state.pop("recording_task", None)
             # A start that finished meanwhile: stop its capture too.
-            stop_walk_capture(recording)
+            stop_recording_capture(recording)
             # Worker shutdown while a leg rings or is connected: drop both.
             await drop_handover_leg(ctx, bridge_state, call_id)
             await record_call_legs(call_id, legs.records())
@@ -4408,12 +4852,19 @@ async def _walk_flow(
                 status_override=captured["status"],
                 end_reason_override=captured["end_reason"],
                 failure_code=captured.get("failure_code"),
+                ended_at=bridge_state.get("ended_at"),
             )
             # A ring room close or room teardown still running must not die
             # with the job process, nor wait behind the recording upload.
             await finish_room_teardown(bridge_state, call_id)
             # After the call row: billing never waits on the upload.
-            await finish_walk_recording(ctx, call_id, recording)
+            await finish_call_recording(
+                ctx,
+                call_id,
+                recording,
+                answered=sip_answered.is_set(),
+                told=told.is_set(),
+            )
         finally:
             if not recorded:
                 await record_call_legs(call_id, legs.records())
@@ -4426,6 +4877,7 @@ async def _walk_flow(
                 )
                 telemetry_span.end()
             await asyncio.to_thread(flush_telemetry)
+            await finish_pending()
 
     async def _walk_shutdown() -> None:
         if bridge_state.get("agent_started"):
@@ -4437,8 +4889,8 @@ async def _walk_flow(
     if settlement_registered is not None:
         settlement_registered[0] = True
 
-    async def _say(line: str, language: str | None, seconds: float) -> None:
-        await say_fixed_line(ctx, call_id, line, language, seconds)
+    async def _say(line: str, language: str | None, seconds: float) -> bool:
+        return await say_fixed_line(ctx, call_id, line, language, seconds)
 
     walk = asyncio.ensure_future(
         walk_until_agent(
@@ -4451,7 +4903,7 @@ async def _walk_flow(
             org_cfgs=await _detect_configs(metadata),
             vad=ctx.proc.userdata.get("vad"),
             api=api,
-            record=lambda: start_call_recording(ctx, call_id),
+            record=lambda: record_answered_call(ctx, call_id, sip_answered, told),
         )
     )
     bridge_state["walk_task"] = walk
@@ -4510,16 +4962,18 @@ def follow_caller_language(
     speaks: Callable[[str], bool],
 ) -> tuple[str, ...]:
     """Let the call follow the person into other languages
-    (``hailhq.voicebot.call_languages``): on unless the call's
-    ``follow_caller_language`` is false (the agent's setting, or the call's
-    own), and only where every recognizer hears many languages in one
-    stream. Speech recognition then hears every language a voice of the
+    (``hailhq.voicebot.call_languages``): only when the call's
+    ``follow_caller_language`` is true (the call's own value, else the
+    agent's setting, else the workspace's, set by the API), and only where
+    every recognizer hears many languages in one stream. Missing or false
+    keeps the call in its one language: recognition in one language hears
+    it better. Speech recognition then hears every language a voice of the
     call speaks (``speaks``), each reply gets the voice for the language its
     text is in, and the opening is in the greeting's language. Runs before
     the session starts, so recognition never reconnects mid-call. Returns
     the other languages, for the instructions. Any failure keeps the
     configured language: logged, never raised."""
-    if metadata.get("follow_caller_language") is False:
+    if metadata.get("follow_caller_language") is not True:
         return ()
     try:
         if not stt_follows_language(session.stt):
@@ -4549,13 +5003,19 @@ async def _run_call(
     """The function ``WorkerOptions.entrypoint_fnc`` points at."""
     metadata = parse_metadata(ctx.job.metadata)
 
-    if metadata.get("transport") == "browser":
-        await run_browser_session(
-            ctx, metadata["call_id"], attach_handlers=attach_event_handlers
-        )
-        return
-
     await ctx.connect()
+
+    if metadata.get("transport") == BROWSER:
+        # Connecting takes a moment, and the person may have ended it by now.
+        browser_call = metadata["call_id"]
+        try:
+            is_open = await _browser_talk_open(browser_call)
+        except Exception:
+            await _fail_talk(ctx, browser_call)
+            return
+        if not is_open:
+            await _leave_closed_talk(ctx, browser_call)
+            return
 
     if metadata.get("pbx_check_send"):
         # Ownership check call: only the code sender. The API finalizes the
@@ -4619,11 +5079,19 @@ async def _run_call(
     bridge_state: dict[str, Any] = {"human": None, "connected": False}
 
     # Every SIP leg of the call, for its carrier cost (hailhq.core.call_legs).
+    # On a call from the browser the caller is this participant, not a phone.
+    browser_person: str | None = (
+        metadata.get("browser_identity")
+        if metadata.get("transport") == BROWSER
+        else None
+    )
+    browser_joined = asyncio.Event()
     legs = LegTracker(
         inbound,
         lambda identity: is_handover_leg(identity, call_id),
         lambda identity: is_forward_leg(identity, call_id),
         bridge_state.setdefault("live_legs", {}),
+        browser_person=browser_person,
     )
     # Ring rooms report their legs here too (hailhq.voicebot.ring_room).
     bridge_state["legs"] = legs
@@ -4631,6 +5099,9 @@ async def _run_call(
     @ctx.room.on("participant_disconnected")
     def _on_participant_disconnected(participant: rtc.RemoteParticipant) -> None:
         legs.left(participant)
+        if browser_person is not None and participant.identity == browser_person:
+            handle_browser_disconnect(ctx, participant, captured, bridge_state, call_id)
+            return
         handle_sip_disconnect(ctx, participant, captured, bridge_state, call_id)
 
     # Answer detection: flip the call to `in_progress` + stamp `answered_at`
@@ -4648,10 +5119,16 @@ async def _run_call(
     sip_answered = asyncio.Event()
 
     def _maybe_mark_answered(participant: rtc.Participant) -> None:
-        if answered["done"] or not is_sip_answer_signal(participant):
+        # The person in the browser is on the line as soon as they join.
+        in_browser = (
+            browser_person is not None and participant.identity == browser_person
+        )
+        if in_browser:
+            browser_joined.set()
+        if answered["done"] or not (in_browser or is_sip_answer_signal(participant)):
             return
         sip_answered.set()
-        logger.info("call_id=%s sip participant answered, marking in_progress", call_id)
+        logger.info("call_id=%s participant answered, marking in_progress", call_id)
 
         async def _run() -> None:
             # Latch the dedupe flag only once the row actually transitioned, so
@@ -4684,10 +5161,38 @@ async def _run_call(
         legs.seen(_participant)
         _maybe_mark_answered(_participant)
 
-    if inbound and not any(
-        p.kind == rtc.ParticipantKind.PARTICIPANT_KIND_SIP
-        for p in ctx.room.remote_participants.values()
-    ):
+    # The person left after the row was answered and before the agent ran.
+    left_unheard = False
+    if browser_person is not None:
+        caller_here = await _browser_person_joined(
+            ctx.room, browser_person, browser_joined
+        )
+        if caller_here:
+            try:
+                talk_answered = await _browser_talk_answered(call_id)
+            except Exception:
+                await _fail_talk(ctx, call_id)
+                return
+            if not talk_answered:
+                await _leave_closed_talk(ctx, call_id)
+                return
+            answered["done"] = True
+            sip_answered.set()
+            answer_event.set()
+        if bridge_state.get("ending"):
+            # They joined and left again: the disconnect handler started the
+            # hang-up, and no session will close the row.
+            caller_here = False
+        if not caller_here:
+            # The join handler may still be writing the answer.
+            await asyncio.gather(*list(answer_tasks), return_exceptions=True)
+            left_unheard = answered["done"]
+    else:
+        caller_here = not inbound or any(
+            p.kind == rtc.ParticipantKind.PARTICIPANT_KIND_SIP
+            for p in ctx.room.remote_participants.values()
+        )
+    if not caller_here:
         # The caller hung up while the Call row was being opened (DB plus
         # the org-name lookup), before the disconnect handler existed. Close
         # the row now instead of starting a session in an empty room that
@@ -4696,10 +5201,15 @@ async def _run_call(
         await on_call_end(
             call_id,
             ctx.room.name,
-            status_override="canceled",
+            # `call.answered` went out, so an answered one completes.
+            status_override="completed" if left_unheard else "canceled",
             end_reason_override=CallEndReason.NORMAL_HANGUP.value,
+            talked=browser_person is None,
         )
         await record_call_legs(call_id, legs.records())
+        if browser_person is not None:
+            await _delete_talk_room(ctx, call_id)
+        await finish_pending()
         ctx.shutdown(reason="caller_left")
         return
 
@@ -4712,6 +5222,7 @@ async def _run_call(
             captured,
             legs,
             answer_event=answer_event,
+            sip_answered=sip_answered,
             answer_tasks=answer_tasks,
             telemetry_span=telemetry_span,
             settlement_registered=settlement_registered,
@@ -4719,6 +5230,31 @@ async def _run_call(
         if walked is None:
             return
         metadata = walked
+
+    # Recorded from the answer on, before the agent is set up or speaks. The
+    # audio is kept only when the person is told the call is recorded; every
+    # path that ends the call passes ``told`` to finish_call_recording. A
+    # recording the call flow walk started goes on through this agent.
+    told = recording_told(bridge_state)
+    if bridge_state.get("recording_task") is None:
+        bridge_state["recording_task"] = asyncio.ensure_future(
+            record_answered_call(ctx, call_id, sip_answered, told)
+        )
+
+        async def _finish_unowned_recording() -> None:
+            # An error in the agent's setup below leaves the recording to no
+            # other shutdown: every path that ends it takes the task out.
+            task = bridge_state.pop("recording_task", None)
+            stop_recording_capture(task)
+            await finish_call_recording(
+                ctx,
+                call_id,
+                task,
+                answered=sip_answered.is_set(),
+                told=told.is_set(),
+            )
+
+        ctx.add_shutdown_callback(_finish_unowned_recording)
 
     vad = ctx.proc.userdata["vad"]
     voice_cfg = metadata.get("voice_config") or {}
@@ -4796,6 +5332,12 @@ async def _run_call(
                     ),
                 ),
             )
+            language_switch = LanguageSwitch(
+                session,
+                call_voices,
+                recognizer=partial(call_recognizer, org_cfgs.get("stt")),
+                speaks=partial(org_tts_speaks, org_cfgs.get("tts")),
+            )
         except ProviderKeyError:
             raise
         except (
@@ -4821,14 +5363,15 @@ async def _run_call(
         # This path ends the call itself: a call flow walk before it no
         # longer does.
         bridge_state["agent_started"] = True
-        # A recording the walk started ends with the call, not after the
-        # steps below.
-        stop_walk_capture(bridge_state.get("recording_task"))
+        # The recording ends with the call, not after the steps below.
+        stop_recording_capture(bridge_state.get("recording_task"))
         await on_call_end(
             call_id,
             ctx.room.name,
             status_override=captured["status"],
             end_reason_override=captured["end_reason"],
+            # No agent ran: a conversation from the browser costs nothing.
+            talked=browser_person is None,
         )
         # Shutdown alone leaves the phone leg on a silent line.
         if legs.any_up():
@@ -4841,10 +5384,14 @@ async def _run_call(
                     type(exc).__name__,
                 )
         await record_call_legs(call_id, legs.records())
-        # A recording the call flow walk started ends with the call.
-        await finish_walk_recording(
-            ctx, call_id, bridge_state.pop("recording_task", None)
+        await finish_call_recording(
+            ctx,
+            call_id,
+            bridge_state.pop("recording_task", None),
+            answered=sip_answered.is_set(),
+            told=told.is_set(),
         )
+        await finish_pending()
         ctx.shutdown(reason="provider_key_error")
         return
 
@@ -4921,8 +5468,8 @@ async def _run_call(
                 await say_fixed_line(
                     ctx,
                     call_id,
-                    spoken_lines(language).llm_failure,
-                    language,
+                    spoken_lines(call_voices.current).llm_failure,
+                    call_voices.current,
                     SESSION_CLOSED_LINE_SECONDS,
                 )
         except Exception:
@@ -5007,8 +5554,15 @@ async def _run_call(
             agent_speaking=session.agent_state == "speaking",
         )
 
+    @session.on("error")
+    def _on_reply_error(ev: Any) -> None:
+        agent.on_session_error(ev)
+
     @session.on("agent_state_changed")
     def _on_agent_state(ev: Any) -> None:
+        if getattr(ev, "new_state", None) == "speaking":
+            # The reply that carried the hold note plays: the note is said.
+            agent._hold_note_unsaid = False
         agent.speech_length.on_agent_state(
             getattr(ev, "old_state", None),
             getattr(ev, "new_state", None),
@@ -5196,6 +5750,7 @@ async def _run_call(
                 and not agent._opening_pending
                 and (agent.phone_menu is None or not agent.phone_menu.active)
             ),
+            switch_language=language_switch,
         )
         search_tool = next((t for t in agent_tools if t.info.name == SEARCH_TOOL), None)
         agent_tools = [t for t in agent_tools if t.info.name != SEARCH_TOOL]
@@ -5204,8 +5759,6 @@ async def _run_call(
         agent_tools = for_other_party(agent_tools, member=member)
         agent_tools = without_trial_extend(agent_tools, metadata)
         tool_names = [t.info.name for t in agent_tools]
-        if agent_tools:
-            logger.info("call_id=%s agent tools enabled: %s", call_id, tool_names)
     finally:
         # A lookup still running here (setup failed or was cancelled) must not
         # outlive the call setup.
@@ -5215,20 +5768,16 @@ async def _run_call(
         # The STT then spells the known name right. Keyterm detection stays
         # off: a wrong detected term degrades recognition for the whole call.
         session.update_options(keyterms=[known.name])
+    if known is not None:
+        language_switch.keyterms = [known.name]
 
-    def instructions_for(also: Sequence[str]) -> str:
+    def instructions_for(also: Sequence[str], spoken: str | None = language) -> str:
         return build_instructions(
             metadata.get("system_prompt"),
             instructions_direction(metadata),
-            language=language,
+            language=spoken,
             # send_email reaches members and contacts that have an email.
-            other_party=(
-                other_party_section(
-                    known.name, can_email=known.has_email, tool_names=tool_names
-                )
-                if known is not None
-                else None
-            ),
+            other_party=other_party_text(metadata, known, tool_names),
             clock=_call_clock(metadata, inbound),
             tool_names=tool_names,
             # Absent (an older API during a rollout) means on, its default.
@@ -5257,7 +5806,9 @@ async def _run_call(
                 (metadata.get("from_e164"), metadata.get("to_e164"))
                 if inbound
                 else (metadata.get("to_e164"), metadata.get("from_e164"))
-            )
+            ),
+            # A conversation from the browser has neither number.
+            metadata.get("business_e164"),
         ),
         instructions=instructions_for(also),
         tools=agent_tools,
@@ -5265,6 +5816,13 @@ async def _run_call(
     agent.hold = hold
     agent.voicemail = voicemail
     agent.call_voices = call_voices
+
+    async def name_language(code: str) -> None:
+        await agent.update_instructions(instructions_for((), code))
+
+    language_switch.agent = agent
+    language_switch.on_switched = name_language
+    language_switch.follows = bool(also)
     if also:
 
         async def name_again(left: Sequence[str]) -> None:
@@ -5278,6 +5836,12 @@ async def _run_call(
         if call_voices.opening is not None:
             # The greeting's voice, made off the loop while the call connects.
             call_voices.prepare(call_voices.opening)
+    # The hold check's house classifier also checks words said before a reply
+    # was heard (short_speech.answered_by_reply). Not on a call with the
+    # customer's own model: its text goes to no other model for an optional
+    # check, and those words always get a reply.
+    if not customer_model(org_cfgs, llm_override=llm_cfg is not None):
+        agent.waited_words_llm = hold_classifier
     search_task = (
         asyncio.create_task(_add_search_tool(agent, knowledge, search_tool))
         if knowledge is not None and search_tool is not None
@@ -5309,77 +5873,13 @@ async def _run_call(
         session_host=False,
     )
 
-    # A call flow that records the call tells the caller before the
-    # recording starts: just before the greeting, unless the walk did.
-    notice_done = asyncio.Event()
-    if not flow_records(metadata) or bridge_state.get("recording_notice_said"):
-        notice_done.set()
-    # When the agent's opening says the call is recorded (recording_notice,
-    # see speak_greeting), the recording starts once that part has played.
-    opening_told = asyncio.Event()
-    if not metadata.get("recording_notice"):
-        opening_told.set()
-    # The in-process recorder, once the call is answered and records.
-    recorder: list[CallRecorder] = []
-    # Set when shutdown begins: a recorder that starts later adds no audio.
-    capture_over = {"done": False}
+    # The person in the browser left while the agent was set up: it never
+    # spoke, so the shutdown bills nothing.
+    talked = browser_person is None or not bridge_state.get("ending")
 
-    # The call flow walk's recording, read now: the same recording goes on
-    # through this agent, and this agent's shutdown stops and saves it
-    # (finish_recorders), whatever happens to record_answered_call.
-    walk_recording = bridge_state.get("recording_task")
-
-    async def record_answered_call() -> None:
-        if walk_recording is not None:
-            return
-        # Record nothing during ringing or on unanswered calls.
-        await answer_event.wait()
-        await notice_done.wait()
-        await opening_told.wait()
-        started = await start_call_recording(ctx, call_id)
-        if started is not None:
-            recorder.append(started)
-            if capture_over["done"]:
-                started.stop_capture()
-
-    recording_task = asyncio.create_task(record_answered_call())
-
-    async def finish_recording() -> None:
-        # Runs after _shutdown (chained below): billing never waits on upload.
-        if not answered["done"] or not opening_told.is_set():
-            # Unanswered, or the opening never told the person the call is
-            # recorded: nothing was recorded.
-            recording_task.cancel()
-            await asyncio.gather(recording_task, return_exceptions=True)
-            return
-        # This runs in finally blocks after an earlier cancel: only a cancel
-        # sent during the wait below (cancelling() goes up) is for this task.
-        cancels = asyncio.current_task().cancelling()
-        own_cancel: asyncio.CancelledError | None = None
-        try:
-            await asyncio.wait_for(asyncio.shield(recording_task), timeout=6)
-        except (Exception, asyncio.CancelledError) as exc:
-            # A job shutdown that cancels this task stops it, after the
-            # cleanup below. A start that ended on its own cancel does not.
-            if (
-                isinstance(exc, asyncio.CancelledError)
-                and asyncio.current_task().cancelling() > cancels
-            ):
-                own_cancel = exc
-            # A failed or slow start never stops the shutdown chain.
-            logger.warning("call_id=%s recording start did not finish", call_id)
-            recording_task.cancel()
-            # Bounded: the start's cleanup writes to the database and can
-            # wait on the call's row lock. The stale recording sweep fixes a
-            # row it leaves behind.
-            await asyncio.wait({recording_task}, timeout=6)
-        # The hail upload runs after the room teardown (below). An Egress
-        # is stopped even on a cancel: LiveKit may have started it, and the
-        # row must not stay "starting".
-        if agent_stops_egress(walk_recording):
-            await stop_recording(call_id, ctx.api, ctx.room.name)
-        if own_cancel is not None:
-            raise own_cancel
+    # This agent's shutdown stops and saves the call's recording, also one the
+    # call flow walk started.
+    recording_task = bridge_state.get("recording_task")
 
     room_name = ctx.room.name
 
@@ -5413,6 +5913,10 @@ async def _run_call(
     )
     # The bridge handle cancels it when the handover contact answers.
     bridge_state["soft_cap_task"] = soft_cap_task
+
+    def in_phone_menu() -> bool:
+        return agent.phone_menu is not None and agent.phone_menu.active
+
     # The private note shortly before the limit: finish, confirm the
     # outcome, or extend. Only once the agent may speak freely.
     soft_end_task = asyncio.create_task(
@@ -5421,8 +5925,16 @@ async def _run_call(
             call_limit,
             call_id,
             has_extend_tool=extend_call.NAME in tool_names,
-            ready=lambda: not agent._opening_pending
-            and not (agent.phone_menu is not None and agent.phone_menu.active),
+            # In a phone menu the model gets no turn while a prompt plays or
+            # is being checked (Agent.llm_node).
+            ready=lambda: (
+                not agent._opening_pending
+                and (
+                    not in_phone_menu()
+                    or (agent.phone_menu.can_navigate and not agent.phone_menu.checking)
+                )
+            ),
+            in_menu=in_phone_menu,
         )
     )
 
@@ -5495,8 +6007,10 @@ async def _run_call(
             if amd_models is not None:
                 await amd_models.aclose()
             await close_models(hold_classifier.owned)
-            # The voices made for the other languages the call followed.
+            # The voices and recognizers made for the other languages of the
+            # call.
             await call_voices.aclose()
+            await language_switch.aclose()
             if soft_end_task is not None and not soft_end_task.done():
                 soft_end_task.cancel()
                 await asyncio.gather(soft_end_task, return_exceptions=True)
@@ -5540,7 +6054,10 @@ async def _run_call(
                 status_override=captured["status"],
                 end_reason_override=captured["end_reason"],
                 failure_code=captured.get("failure_code"),
+                ended_at=bridge_state.get("ended_at"),
+                talked=talked,
             )
+            await send_steps_after(agent_api, metadata, call_id, session)
         finally:
             # Also when a step above raised: the carrier still billed the legs.
             if not legs_recorded:
@@ -5561,33 +6078,47 @@ async def _run_call(
 
     async def _shutdown_then_finish_recording() -> None:
         # Shutdown callbacks run concurrently in the agents SDK, so chain
-        # explicitly: finalizer and usage write first, recording stop after.
+        # explicitly: finalizer and usage write first, the recording file last.
         # The recording ends with the call, not after the slow steps below.
-        capture_over["done"] = True
-        if recorder:
-            recorder[0].stop_capture()
-        stop_walk_capture(walk_recording)
+        stop_recording_capture(recording_task)
         try:
             await _shutdown()
         finally:
             try:
-                await finish_recording()
+                # A room teardown still running must not die with the job
+                # process, nor wait behind a recording upload.
+                await finish_room_teardown(bridge_state, call_id)
             finally:
+                # The upload needs no room, and can take seconds.
                 try:
-                    # A room teardown still running must not die with the
-                    # job process, nor wait behind a recording upload.
-                    await finish_room_teardown(bridge_state, call_id)
+                    await finish_call_recording(
+                        ctx,
+                        call_id,
+                        recording_task,
+                        answered=sip_answered.is_set(),
+                        told=told.is_set(),
+                    )
                 finally:
-                    # Last: the upload needs no room, and can take seconds.
-                    await finish_recorders(ctx, call_id, recorder, walk_recording)
+                    # Last: the job process exits after this, and a price
+                    # request still on its way would be lost.
+                    await finish_pending()
 
     # From here this shutdown ends the call; a call flow walk's no longer.
-    # It also ends a recording the walk started (finish_recorders).
+    # It also ends a recording the walk started.
     bridge_state["agent_started"] = True
     bridge_state.pop("recording_task", None)
     ctx.add_shutdown_callback(_shutdown_then_finish_recording)
     if settlement_registered is not None:
         settlement_registered[0] = True
+
+    # The opening says the call is recorded (recording_notice): the person is
+    # told once that part has played. Without the notice in it, the opening
+    # tells nothing.
+    on_told = (
+        partial(mark_recording_told, bridge_state)
+        if metadata.get("recording_notice")
+        else None
+    )
 
     # Answering machine detection: classify the greeting before we say
     # anything. The event is written on every call, machine or not, so
@@ -5825,7 +6356,7 @@ async def _run_call(
             classifier=models.llm,
             opening=opening_language,
             fitted=fitted_line,
-            on_told=opening_told.set,
+            on_told=on_told,
         )
         session.generate_reply(
             instructions=ivr_navigation_instructions(amd_result.transcript, tool_names)
@@ -5852,20 +6383,19 @@ async def _run_call(
                 # written, would play in it. speak_greeting makes them again.
                 await opening.aclose()
                 opening = None
-            if not notice_done.is_set():
-                try:
-                    # In the opening's language when it is not the call's:
-                    # the voice speaks that language now.
-                    await say_recording_notice(
-                        session,
-                        (
-                            spoken
-                            if spoken != call_voices.configured
-                            else flow_language(metadata)
-                        ),
-                    )
-                finally:
-                    notice_done.set()
+            # A call flow that records the call tells the caller before the
+            # greeting, unless its walk did. In the opening's language when
+            # it is not the call's: the voice speaks that language now.
+            if flow_records(metadata) and not told.is_set():
+                notice_language = (
+                    spoken
+                    if spoken != call_voices.configured
+                    else flow_language(metadata)
+                )
+                await tell_recording(
+                    bridge_state,
+                    lambda: say_recording_notice(session, notice_language),
+                )
             await speak_greeting(
                 session,
                 metadata,
@@ -5874,7 +6404,7 @@ async def _run_call(
                 language=spoken,
                 fitted=opening_language.fitted(fitted_line),
                 opening=opening,
-                on_told=opening_told.set,
+                on_told=on_told,
                 # Nobody spoke at pickup (a no-speech timeout, or another
                 # unsure verdict with no words). Wait as long as an unclassified
                 # menu turn does before greeting (see PhoneMenu).
@@ -5928,6 +6458,7 @@ __all__ = [
     "entrypoint",
     "follow_caller_language",
     "follow_heard_language",
+    "handle_browser_disconnect",
     "is_sip_answer_signal",
     "make_agent_hangup",
     "make_agent_send_dtmf",

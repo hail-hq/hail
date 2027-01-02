@@ -1646,3 +1646,37 @@ def test_0125_agents_answer_from_documents_unless_turned_off(empty_db: str) -> N
         ).fetchone()[0]
         assert new is True
     _run_alembic(empty_db, ["downgrade", "0124"])
+
+
+def test_0129_knowledge_file_bytes(empty_db: str) -> None:
+    """0129 raises the file limit to 100 MB. Rows at the old default move
+    with it; a row with its own limit keeps it."""
+    url = _to_libpq_url(to_sync_url(empty_db))
+    read = "SELECT max_file_bytes FROM organization_knowledge ORDER BY max_documents"
+    mib = 1024 * 1024
+    _run_alembic(empty_db, ["upgrade", "0128"])
+    with psycopg.connect(url, autocommit=True) as conn:
+        conn.execute(
+            "INSERT INTO organization_knowledge (organization_id, max_documents) "
+            "VALUES (gen_random_uuid(), 1)"
+        )
+        conn.execute(
+            "INSERT INTO organization_knowledge (organization_id, max_documents, "
+            "max_file_bytes) VALUES (gen_random_uuid(), 2, %s)",
+            (5 * mib,),
+        )
+    _run_alembic(empty_db, ["upgrade", "0129"])
+    with psycopg.connect(url, autocommit=True) as conn:
+        conn.execute(
+            "INSERT INTO organization_knowledge (organization_id, max_documents) "
+            "VALUES (gen_random_uuid(), 3)"
+        )
+        assert conn.execute(read).fetchall() == [(100 * mib,), (5 * mib,), (100 * mib,)]
+        with pytest.raises(psycopg.errors.CheckViolation):
+            conn.execute(
+                "UPDATE organization_knowledge SET max_file_bytes = %s",
+                (100 * mib + 1,),
+            )
+    _run_alembic(empty_db, ["downgrade", "0128"])
+    with psycopg.connect(url) as conn:
+        assert conn.execute(read).fetchall() == [(20 * mib,), (5 * mib,), (20 * mib,)]

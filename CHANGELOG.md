@@ -6,14 +6,144 @@ All notable changes to Hail are documented here. The format is based on [Keep a 
 
 ### Added
 
-- Number registrations: check an address before you send the papers (`POST /verifications/address-check`).
+- Keep a phone number on hold for a few minutes while you decide: no other workspace can take it until then (`PUT /v1/numbers/hold`).
 - Agents: when a call your agent places reaches voicemail, it leaves one short message after the tone. It is on by default; `leave_voicemail: false` on the agent or the call hangs up instead (API, MCP, CLI, SDK).
+
+## [0.81.0] (2027-01-02)
+
+Your agent switches language when the person asks for it, and a person trying it from the browser gets their next setup steps sent to them.
+
+Component versions cut alongside this release:
+**SDK `0.51.2`**, **CLI `0.69.1`**, **MCP server `0.27.2`**.
+
+### Added
+
+- Calls: your agent switches to another language when the person asks for it, in any language the call supports; on a conversation from the browser it knows who is signed in and sends the next setup steps by text or email.
+
+### Fixed
+
+- Knowledge base: spreadsheets and CSV files with millions of rows are read to the end.
+
+## [0.80.1] (2027-01-01)
+
+Long files go into the knowledge base whole, and your agent answers from every page.
+
+Component versions cut alongside this release:
+**SDK `0.51.1`**, **MCP server `0.27.1`**. The CLI is unchanged.
+
+### Fixed
+
+- Knowledge base: files of any length are read to the end, like manuals with thousands of pages and spreadsheets with hundreds of thousands of rows.
+- Knowledge base: finding tags in a whole long file finishes in the SDK and the MCP server, which now wait for the full read.
+
+## [0.80.0] (2027-01-01)
+
+A new agent gets its own email inbox, named after it, and answers mail from the first minute. Calls stop being charged the moment someone hangs up.
+
+Component versions cut alongside this release:
+**SDK `0.51.0`**, **CLI `0.69.0`**, **MCP server `0.27.0`**.
+
+### Added
+
+- Signup: ask your agent for a person while you talk to it in the browser, and your phone rings with a test customer the agent passes on to you (internal API for the console).
+- Agents: a new agent gets its own email inbox, named after it. The agent response lists its addresses in `email_inboxes`. Create it with `email_enabled: false` for no email inbox.
+
+### Fixed
+
+- Calls: a call ends, and stops being charged, the moment someone hangs up, also when they leave while the agent is still starting.
+
+## [0.79.1] (2026-12-31)
+
+Your agent can stay on hold longer, and routine health checks no longer fill the server logs.
+
+Component versions cut alongside this release:
+**MCP server `0.26.1`**. The SDK and CLI are unchanged.
+
+### Changed
+
+- Server logs: successful health checks, routine MCP setup and idle HTTP measurements no longer repeat. Failed checks and worker errors stay visible.
+
+### Fixed
+
+- Calls: your agent can add time while it waits in a phone queue, so a long queue no longer ends the call before a person answers.
+
+## [0.79.0] (2026-12-31)
+
+You can choose who answers a number while it waits for approval: an agent, your own phone, or your phone first and then the agent. Your agent can work in GoHighLevel, and the knowledge base takes files as large as your plan's storage.
+
+Component versions cut alongside this release:
+**SDK `0.50.0`**, **CLI `0.68.0`**, **MCP server `0.26.0`**.
+
+### Added
+
+- Numbers: a number Hail buys once your documents are approved can carry a call flow, so it rings your phone or an agent from the first call. Change it while you wait with `PATCH /numbers/pending-purchases/{id}`, `hail numbers pending update`, or the MCP tool `update_pending_purchase`.
+- Numbers: a waiting number says whether it takes calls, texts or both (`capabilities`).
+- Integrations: connect GoHighLevel, and your agent knows returning customers, saves new leads with what they need, and books appointments in your calendars.
+- Agents: a conversation held from the browser runs like a phone call, with the same agent, tools, time limit and billing. Its webhook events carry `"transport": "browser"`.
+
+### Changed
+
+- Call recordings start when the call is answered, so the first words are in the audio. A call that ends before the notice that it is recorded keeps no audio.
+
+### Fixed
+
+- Numbers: a number whose country asks for an address is bought with the address of your approved registration.
+- Phone check codes: after a few codes in a row, the next one is ready within 30 seconds.
+- Integrations: searching for a tool is faster.
+- Texts: when you have no credits yet, the error says how to send a free trial text to your own phone.
+- Texts and emails: after your agent books an appointment, its next replies remember it and stand by the time.
+- Knowledge base: add PDFs and Word files as large as your plan's storage from the console, like manuals full of photos, and PDFs with stray accent marks are read.
+
+## [0.78.0] (2026-12-29)
+
+A number waiting for approval now says which registration it will be bought with.
+
+Component versions cut alongside this release:
+**SDK `0.49.0`**, **CLI `0.67.0`**, **MCP server `0.25.0`**.
+
+### Added
+
+- Numbers: a number Hail buys on approval says which registration buys it, and its state (`verification_id` and `verification_state` in the API, MCP and SDK, a DOCUMENTS column in the CLI). When an approval you already have buys it after 24 hours, `buys_after` says from when.
+
+## [0.77.0] (2026-12-29)
+
+Your agent keeps to its own language for the whole call, and you can read and change your workspace call settings from the API, MCP, CLI and SDK.
+
+Component versions cut alongside this release:
+**SDK `0.48.0`**, **CLI `0.66.0`**, **MCP server `0.24.0`**.
+
+### Added
+
+- Calls: read and change your workspace call settings (caller language, recording, time limit, AI line) with `GET` and `PATCH /v1/call-settings`, MCP, CLI (`hail call settings`) and SDK.
+
+### Changed
+
+- Numbers: a list of numbers comes sooner: paperwork rules are read once for the list.
+- Calls: your agent answers in its own language unless you turn on Follow the caller's language (`follow_caller_language`) for the agent, the call or your workspace. Existing agents go back to their own language.
+
+### Fixed
+
+- Calls: when the caller says something while the agent gets its answer ready, and that answer already covers it, like "Are you there?", the agent does not reply to it again a turn late. New questions said meanwhile still get their answer.
+- Numbers: a number you picked from the list is found again when you buy it or check its price again, also in countries where the carrier does not answer a search for the whole number.
+
+## [0.76.0] (2026-12-28)
+
+An address the carrier does not know no longer stops your number registration, your agent never says it is you, and a number search answers sooner.
+
+Component versions cut alongside this release:
+**CLI `0.65.0`**.
+
+### Added
+
+- Number registrations: check an address before you send the papers (`POST /verifications/address-check`).
+- API: `GET /numbers/places?stock=false` answers sooner, with the matching places and no stock check.
 
 ### Changed
 
 - Call events: a key press's `tool_call` event now records how many keys were pressed (`{"keys": 2}`), not which, and says `ok: false` when the press did not go out. `hail tail` shows "pressed 2 keys" or "key press failed".
 - Calls: the built-in AI line says only that the agent is an AI, with no role like "assistant", in every language, so your greeting can name the agent's role.
-- Number registrations: an address the carrier does not know no longer stops you. Your papers are saved and Hail settles the address.
+- Number registrations: an address the carrier does not know no longer stops you. Your papers are saved and Hail settles the address. When the API names a closest address and yours is right, send `keep_address=true` to keep yours (API).
+- Numbers: prices and paperwork for a list of numbers come sooner.
 
 ### Fixed
 
@@ -33,6 +163,10 @@ Component versions cut alongside this release:
 
 - Agents: every agent answers from your documents as soon as your knowledge base has one, unless you turn its `knowledge` setting off. In a workspace that never had a paid plan, agents set to off are switched on, since the setting did nothing there before; turn one off again with `knowledge` set to false. Workspaces that have or had a plan keep their setting (API, MCP, CLI, SDK).
 
+### Fixed
+
+- Calls: when the agent stops working mid-call, the caller hears a short line and the call ends, instead of silence on an open line.
+
 ## [0.74.0] (2026-12-27)
 
 Pick a number that needs documents, send them, and Hail buys it for you once they are approved. You no longer come back to buy it.
@@ -48,7 +182,6 @@ Component versions cut alongside this release:
 ### Fixed
 
 - Agents: an agent with no language of its own can save any of Hail's voices for the workspace's language.
-- Calls: when the agent stops working mid-call, the caller hears a short line and the call ends, instead of silence on an open line.
 - Number registrations: an address written another way ("07" for "7", a comma after the number, a postal code without its space) is accepted. When the address is not found, the closest one comes back in `ctx.suggested_address` (API), and an address problem shows before you pay.
 
 ## [0.73.2] (2026-12-27)

@@ -3,15 +3,29 @@
 from __future__ import annotations
 
 import datetime
+import errno
 import io
 import json
 import re
+import sys
+import tracemalloc
 import zipfile
 
 import openpyxl
 import pytest
 from hailhq.core.isolated_process import run_isolated
-from hailhq.core.knowledge.decode import DOCX, XLSX, DecodeError, decode
+from hailhq.core.knowledge import decode as decode_module
+from hailhq.core.knowledge import ingest as ingest_module
+from hailhq.core.knowledge import tag_parts as tag_parts_module
+from hailhq.core.knowledge.cut import Job, cut, read_decoded
+from hailhq.core.knowledge.decode import (
+    DOCX,
+    XLSX,
+    DecodeError,
+    cpu_seconds,
+    decode,
+    memory_limit,
+)
 
 
 def make_pdf(pages: list[str]) -> bytes:
@@ -267,13 +281,14 @@ def test_xlsx_reads_every_sheet_as_a_table() -> None:
     }
 
 
-def test_xlsx_rows_are_capped_across_sheets(monkeypatch: pytest.MonkeyPatch) -> None:
-    from hailhq.core.knowledge import decode as module
+def test_a_workbook_may_have_any_number_of_sheets() -> None:
+    raw = _workbook({f"S{i}": [["h"], [str(i)]] for i in range(60)})
+    assert len(decode(XLSX, raw)["tables"]) == 60
 
-    monkeypatch.setattr(module, "MAX_CSV_ROWS", 3)
-    raw = _workbook({"A": [["h"], ["1"], ["2"]], "B": [["h"], ["3"], ["4"]]})
-    with pytest.raises(DecodeError, match="more than 3 rows"):
-        decode(XLSX, raw)
+
+def test_a_long_pdf_is_read_to_its_last_page() -> None:
+    raw = make_pdf([f"Page {i} of the service manual" for i in range(2_500)])
+    assert decode("application/pdf", raw)["blocks"][-1]["p"] == 2_500
 
 
 def test_xlsx_with_a_dtd_is_refused_before_parsing() -> None:
@@ -432,31 +447,37 @@ def test_text_size_is_capped(monkeypatch: pytest.MonkeyPatch) -> None:
         decode("text/plain", ("word " * 100).encode())
 
 
-async def test_child_process_reads_and_reports_errors() -> None:
-    out = await run_isolated(
-        "hailhq.core.knowledge.decode",
-        "text/plain",
-        stdin=b"Hello there.",
-        timeout_s=30,
-        max_output=1024 * 1024,
+async def test_child_process_reads_and_reports_errors(tmp_path) -> None:
+    async def read(content_type: str, data: bytes) -> dict:
+        path = tmp_path / "file"
+        path.write_bytes(data)
+        out = tmp_path / "out"
+        said = await run_isolated(
+            "hailhq.core.knowledge.decode",
+            content_type,
+            str(path),
+            str(out),
+            stdin=b"",
+            timeout_s=30,
+            max_output=1024 * 1024,
+        )
+        if report := json.loads(said):
+            return report
+        with read_decoded(str(out)) as decoded:
+            for table in decoded.get("tables", []):
+                table["rows"] = list(table["rows"])
+            return decoded
+
+    assert (await read("text/plain", b"Hello there."))["blocks"][0]["t"] == (
+        "Hello there."
     )
-    assert json.loads(out)["blocks"][0]["t"] == "Hello there."
-    out = await run_isolated(
-        "hailhq.core.knowledge.decode",
-        "image/png",
-        stdin=b"x",
-        timeout_s=30,
-        max_output=1024 * 1024,
-    )
-    assert json.loads(out) == {"error": "this file type cannot be read"}
-    out = await run_isolated(
-        "hailhq.core.knowledge.decode",
-        XLSX,
-        stdin=_workbook({"Sheet": [["Serial"], ["SNTEST00017"]]}),
-        timeout_s=30,
-        max_output=1024 * 1024,
-    )
-    assert json.loads(out)["tables"][0]["rows"] == [{"r": 2, "c": ["SNTEST00017"]}]
+    assert await read("image/png", b"x") == {"error": "this file type cannot be read"}
+    word = make_docx("<w:p><w:r><w:t>Hello there.</w:t></w:r></w:p>")
+    assert (await read(DOCX, word))["blocks"][0]["t"] == "Hello there."
+    sheet = _workbook({"Sheet": [["Serial"], ["SNTEST00017"]]})
+    assert (await read(XLSX, sheet))["tables"][0]["rows"] == [
+        {"r": 2, "c": ["SNTEST00017"]}
+    ]
 
 
 def test_docx_reads_through_content_controls_and_nested_tables() -> None:
@@ -586,6 +607,22 @@ def test_a_merged_cell_never_passes_the_table_s_own_columns() -> None:
     assert block["t"] == "Model |  | Price | \nNS-WB-02 | 40 |  | "
 
 
+def test_a_long_word_table_keeps_only_its_cells_text_in_memory() -> None:
+    cell = (
+        '<w:tc><w:tcPr><w:tcW w:w="2000"/></w:tcPr><w:p><w:pPr><w:spacing/></w:pPr>'
+        "<w:r><w:rPr><w:b/></w:rPr><w:t>NS-</w:t></w:r><w:r><w:t>WB-02</w:t></w:r>"
+        "</w:p></w:tc>"
+    )
+    raw = make_docx(f"<w:tbl>{f'<w:tr>{cell}{cell}</w:tr>' * 3}</w:tbl>")
+    with zipfile.ZipFile(io.BytesIO(raw)) as archive:
+        xml = archive.read("word/document.xml")
+    (table,) = (len(list(part.iter())) for part in decode_module._docx_body(xml))
+    # The table, its rows, and per cell: the cell, a paragraph and its text.
+    assert table == 1 + 3 + 6 * 3
+    (block,) = decode(DOCX, raw)["blocks"]
+    assert block["t"] == "\n".join(["NS-WB-02 | NS-WB-02"] * 3)
+
+
 def test_a_very_wide_word_table_stops_at_the_text_limit(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -602,3 +639,90 @@ def test_a_very_wide_word_table_stops_at_the_text_limit(
     raw = make_docx(f"<w:tbl>{grid}{wide * 50}</w:tbl>")
     with pytest.raises(DecodeError, match="of text"):
         decode(DOCX, raw)
+
+
+def test_only_a_large_file_is_read_with_more_memory() -> None:
+    assert memory_limit(500_000) == memory_limit(10 * 1024**2) == 1024**3
+    assert memory_limit(20 * 1024**2) > 1024**3
+
+
+def test_a_larger_file_gets_more_time_up_to_a_cap() -> None:
+    mb = 1024**2
+    assert cpu_seconds(1000) < cpu_seconds(10 * mb) < cpu_seconds(100 * mb)
+    assert cpu_seconds(100 * mb) == cpu_seconds(1024 * mb)
+    # Both children at their limit, and the waits, fit in the claim's lease.
+    longest = 2 * (cpu_seconds(1024 * mb) + ingest_module._CHILD_WAIT_SECONDS)
+    assert longest < 0.75 * ingest_module.LEASE.total_seconds()
+
+
+def test_a_word_file_may_hold_thousands_of_photos() -> None:
+    files = {f"word/media/image{i}.jpg": b"x" for i in range(3000)}
+    raw = make_docx("<w:p><w:r><w:t>Hello there.</w:t></w:r></w:p>")
+    out = io.BytesIO(raw)
+    with zipfile.ZipFile(out, "a") as archive:
+        for name, data in files.items():
+            archive.writestr(name, data)
+    assert decode(DOCX, out.getvalue())["blocks"][0]["t"] == "Hello there."
+
+
+def test_a_large_pdf_is_opened_again_but_never_too_often() -> None:
+    mb = 1024**2
+    # Small: one open. Large: about one open for 50 MB.
+    assert decode_module._pages_per_open(2000, 10 * mb, 0.01) == 2000
+    assert decode_module._pages_per_open(2000, 1000 * mb, 0.01) == 100
+    # Slow to open: 15 seconds of opening in all, at least one open.
+    assert decode_module._pages_per_open(2000, 1000 * mb, 5.0) == 667
+    assert decode_module._pages_per_open(2000, 1000 * mb, 40.0) == 2000
+
+
+def test_a_long_table_is_read_and_cut_a_row_at_a_time(tmp_path, monkeypatch) -> None:
+    """Memory does not grow with the rows: each goes to disk once read."""
+    monkeypatch.setattr(tag_parts_module, "MAX_VALUES", 1_000)
+    out = tmp_path / "out"
+    monkeypatch.setattr(decode_module, "limit_process", lambda size: None)
+    job = Job(pieces_path=str(tmp_path / "pieces"), max_pieces=100_000, tags="first")
+
+    def peaks(rows: int) -> tuple[int, int]:
+        raw = tmp_path / "file"
+        raw.write_text("Serial,Kind\n" + "".join(f"{i},k\n" for i in range(rows)))
+        monkeypatch.setattr(sys, "argv", ["decode", "text/csv", str(raw), str(out)])
+        tracemalloc.start()
+        try:
+            decode_module.main()
+            read = tracemalloc.get_traced_memory()[1]
+            tracemalloc.reset_peak()
+            with read_decoded(str(out)) as decoded:
+                assert cut(decoded, job)["pieces"] == rows / 25
+            return read, tracemalloc.get_traced_memory()[1]
+        finally:
+            tracemalloc.stop()
+
+    (read, made), (read_more, made_more) = peaks(1_000), peaks(11_000)
+    # The text itself and the pieces grow, far less than the rows would: a
+    # row in memory takes some 300 bytes.
+    assert (read_more - read) / 10_000 < 60
+    assert (made_more - made) / 10_000 < 60
+
+
+def test_a_disk_filled_by_a_sheet_s_rows_is_not_a_damaged_file() -> None:
+    class Full:
+        def append(self, row) -> None:
+            raise OSError(errno.ENOSPC, "no space left")
+
+    raw = _workbook({"Sheet": [["Serial"], ["SNTEST00017"]]})
+    with pytest.raises(OSError) as full:
+        decode(XLSX, raw, Full)
+    assert full.value.errno == errno.ENOSPC
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="Linux sets the memory limit")
+async def test_millions_of_rows_are_read_within_the_real_limits(tmp_path) -> None:
+    """In the real children, with a small file's memory: 4 million rows."""
+    path = tmp_path / "file"
+    path.write_text("Count\n" + "1\n" * 4_000_000)
+    decoded = await ingest_module.decode_file("text/csv", str(path))
+    made = await ingest_module.cut_file(
+        decoded, name="counts.csv", max_pieces=10, tags="first"
+    )
+    assert made.count == 11
+    assert "1 (4000000)" in made.parts[0]

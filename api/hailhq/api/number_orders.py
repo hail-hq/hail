@@ -43,6 +43,7 @@ from hailhq.core.models import (
     OnboardingSetup,
     PhoneNumber,
 )
+from hailhq.core.number_holds import drop_hold, held_by_others, lock_number
 from hailhq.core.number_offers import CarrierOffer, discover_offers
 from hailhq.core.plans import (
     OVER_PLAN_REF_SUFFIX,
@@ -266,6 +267,10 @@ async def finish_order(
             db, number, offer, nothing_ordered, number_gone, stop_pending
         )
     number.provisioning_metadata = meta
+    if not failed or number_gone:
+        # Kept when the order failed for another reason: the buyer can try
+        # again in the time that is left.
+        await drop_hold(db, number.organization_id, number.e164)
     await db.commit()
     if stopped_for is not None:
         # The approval email then names the next step (pick another number).
@@ -299,7 +304,7 @@ async def finish_order(
             logger.exception("setup anchor for number %s failed", number_id)
             await db.refresh(number)
     if not failed and not await org_is_closed(db, number.organization_id):
-        # The agent named for this number goes on it, else the setup chosen
+        # The agent or call flow named for this number goes on it, else the setup chosen
         # at onboarding when this is the workspace's first new number, before
         # the email says the number is ready. Neither fails the order; the
         # background pass retries them. Read first: a rollback expires the row.
@@ -955,6 +960,7 @@ async def acquire_offer(
         kind,
         row.offer.get("requested_capabilities") or offer.capabilities,
         e164=offer.e164,
+        city=offer.locality,
         providers=[offer.provider],
         approvals=approvals,
     )
@@ -988,9 +994,13 @@ async def acquire_offer(
     # Every check before the order has passed (quote, price, readiness,
     # funds): only now may an unchecked connected-number claim give way. The
     # carrier can still refuse the order after this; the claim stays released.
-    # No transaction is open here, and this runs before the buyer's org lock.
+    # A number on hold elsewhere is refused below: its claim stays.
+    if await held_by_others(db, org, [offer.e164]):
+        raise RetryableError(NUMBER_TAKEN_DETAIL, status_code=409)
+    # No lock is held here, and this runs before the buyer's org lock.
     await _free_unchecked_claim(db, org, quote_id, lk)
     await org_lock(db, org)
+    await lock_number(db, offer.e164)
     row = await load_quote(db, org, quote_id)
     if row.number_id:
         # A concurrent request consumed this quote while we were checking.
@@ -1016,6 +1026,10 @@ async def acquire_offer(
     ).first()
     if existing:
         raise HTTPException(status_code=409, detail=NUMBER_TAKEN_DETAIL)
+    if await held_by_others(db, org, [offer.e164]):
+        # Only for a few minutes: the same request can work after that, and a
+        # pending purchase does not skip the number.
+        raise RetryableError(NUMBER_TAKEN_DETAIL, status_code=409)
     if approval is not None:
         # The verification's hold goes back in the same commit as the
         # order's own hold below: the order now holds the money. If the
@@ -1084,6 +1098,7 @@ async def acquire_offer(
                 "order_id": placed,
                 "order_state": "pending",
             }
+            await drop_hold(db, org, offer.e164)
             await db.commit()
             # The carrier took the order: its reservation stands.
             notify_balance_debited(str(org))
@@ -1471,7 +1486,7 @@ async def purge_expired_quotes() -> int:
                     & NumberOffer.number_id.is_(None)
                 ),
                 # A bought one stays while its order is pending, while its
-                # agent is not on the number yet, or while the workspace's
+                # agent or call flow is not on the number yet, or while the workspace's
                 # onboarding setup waits: the setup finds that number
                 # through it (hailhq.api.number_setup).
                 ~(
@@ -1480,6 +1495,7 @@ async def purge_expired_quotes() -> int:
                     & NumberOffer.number_id.is_not(None)
                     & (
                         NumberOffer.buy_connect_agent_id.is_not(None)
+                        | NumberOffer.buy_call_flow.is_not(None)
                         | exists().where(
                             PhoneNumber.id == NumberOffer.number_id,
                             PhoneNumber.provisioning_state == "pending",

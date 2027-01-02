@@ -58,7 +58,11 @@ hail call list
 hail call tail <id>       # follow the event stream for one call
 hail call suppressions list                 # numbers that asked not to be called
 hail call suppressions delete +15555550142  # call this number again (fix a mistake)
+hail call settings                          # the workspace call settings
+hail call settings set --follow-caller-language --max-minutes 15
 ```
+
+`hail call settings set` flags (only the flags you pass change): `--follow-caller-language`, `--recording`, `--recording-days` (7, 30 or 365), `--max-minutes` (1 to 60, `0` returns to the default) and `--ai-line` (`''` returns to the built-in line). See [Workspace call settings](call-controls.md#workspace-call-settings).
 
 `hail call` flags: `--prompt` (mode A), `--agent` (a saved agent) and/or `--llm-url`/`--llm-key`/`--llm-model` (mode B) — at least one is required, and passing a prompt with `--llm-*` runs your prompt on your own endpoint — `--context` (details for this call only, such as a lead's name and request), `--from`, `--first-message`, `--ai-disclosure`, `--tools`, `--idempotency-key`, plus the consent flags.
 
@@ -97,7 +101,9 @@ hail numbers acquire --country US --e164 +14155550123   # buys one exact number 
 hail numbers acquire --country GB --quote-id <quote-id> --verification-id <id>  # buys with one approved verification
 hail numbers pending create --quote-id <quote-id> --subject-type person  # Hail buys it once your documents are approved
 hail numbers pending create --quote-id <quote-id> --subject-type person --agent-id <agent-id>  # that agent answers it from then on
-hail numbers pending list                                # numbers Hail buys on approval, with their state
+hail numbers pending create --quote-id <quote-id> --subject-type person --flow-file flow.json  # its calls follow this flow, e.g. your phone rings first
+hail numbers pending update <purchase-id> --agent-id <agent-id>  # change who answers it while it waits
+hail numbers pending list                                # numbers Hail buys on approval, with their state and where their documents stand
 hail numbers pending cancel <purchase-id>                # stop one: Hail does not buy the number
 hail numbers list
 hail numbers get <id>
@@ -113,7 +119,7 @@ hail numbers flow delete <id>                            # the number takes no c
 
 `quotes` takes the same `--country`, `--type`, `--area-code`, `--city`, `--region`, `--contains`, `--ends-with`, `--e164`, `--voice-only` and `--sms-only` flags and buys nothing. A digit search returns a longer list; `(no offers)` means no free number has those digits now, or that the `--e164` number is no longer available. Each offer prints its number, type, monthly and setup price, readiness and `quote_id`. `(requires re-verification)` means you are already approved for this kind of number, but this one needs another check. Under it are the verifications that can buy it: id, name (or `(no name)`), person or company, and state. Pass an approved one's id as `--verification-id`. `--json` prints the raw [`POST /numbers/quotes`](../../openapi/openapi.yaml) response.
 
-`pending create` is for an offer that needs documents first (`verification_required` in `quotes`). Hail buys the number once a verification of `--subject-type` (`person` or `business`) for its country and type is approved, or the closest one of the same type at the quoted price or less ([`POST /numbers/pending-purchases`](../../openapi/openapi.yaml)). `--expected-total-cents` refuses with 409 if the quoted monthly plus setup differs. `--agent-id` names the agent that answers the number's calls and texts once it is bought; run it again with another agent to change it. File the verification in the console. With none sent for this number, an approval you already have buys it after 24 hours.
+`pending create` is for an offer that needs documents first (`verification_required` in `quotes`). Hail buys the number once a verification of `--subject-type` (`person` or `business`) for its country and type is approved, or the closest one of the same type at the quoted price or less ([`POST /numbers/pending-purchases`](../../openapi/openapi.yaml)). `--expected-total-cents` refuses with 409 if the quoted monthly plus setup differs. `--agent-id` names the agent that answers the number's calls and texts once it is bought. `--flow-file` says what happens when someone calls it, in the file format of `flow set` below: the agent then answers its texts only. While the purchase waits, `pending update <purchase-id>` changes either one ([`PATCH /numbers/pending-purchases/{purchase_id}`](../../openapi/openapi.yaml)): `--agent-id none` removes the agent, and `--no-flow` the call flow. File the verification in the console. With none sent for this number, an approval you already have buys it after 24 hours.
 
 `places <query>` turns what you typed (2 to 64 characters: a city, a nickname like `nyc`, a borough) into up to 5 places with local numbers in stock, best match first ([`GET /numbers/places`](../../openapi/openapi.yaml)). Each line shows the city, the region (a US state or Canadian province, or empty) and the place in words. Send them to `quotes` or `acquire` as `--type local --city <city> --region <region>`, and leave out `--region` when it is empty. Ask `quotes` for the same channels: both by default, `--voice-only` for `--capability voice`, `--sms-only` for `--capability sms`. When the place lookup names the city a borough belongs to, the line shows that city (New York for Brooklyn) and names the borough in the place column. A last line says when the place lookup or a carrier did not answer and the list may be short: search again in a moment. Flags: `--country` (required), `--capability` (`voice` or `sms`, repeat for both; default both), `--json`.
 

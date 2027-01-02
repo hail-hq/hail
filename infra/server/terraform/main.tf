@@ -84,8 +84,7 @@ resource "aws_key_pair" "admin" {
 }
 
 # Docker's own firewall rules bypass ufw, so the security group is the
-# firewall. SSH is open to all addresses because GitHub's deploy runners have
-# no fixed ones; Ubuntu's image accepts keys only, no passwords.
+# firewall. SSH accepts keys only, no passwords.
 resource "aws_security_group" "server" {
   name        = "hail-server"
   description = "Hail server: SSH, HTTP, HTTPS"

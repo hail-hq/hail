@@ -308,11 +308,11 @@ async def test_numbers_without_plus_are_normalised(
     monkeypatch.setattr(agent_mod, "open_inbound_call", fake_open)
     attrs = {
         **_ATTRS,
-        "sip.trunkPhoneNumber": "351300509184",
+        "sip.trunkPhoneNumber": "351300550184",
         "sip.phoneNumber": "33612345678",
     }
     await agent_mod.open_inbound_from_room(_Ctx(_SipParticipant(attrs)))  # type: ignore[arg-type]
-    assert seen[0].dialed == "+351300509184"
+    assert seen[0].dialed == "+351300550184"
     # The caller goes to core raw; core normalises it per number type.
     assert seen[0].caller == "33612345678"
 

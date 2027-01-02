@@ -33,7 +33,7 @@ MCP does not set or show which tools a saved agent may use on its calls and repl
 
 `route_number`, `set_call_flow`, `delete_call_flow`, `route_email_domain`, `update_email_inbox`, `set_email_domain_sending`, `set_hail_mail_address`, `update_agent`, `set_knowledge_document_tags` and `find_knowledge_document_tags` are also marked destructive because they replace or remove active routing, a call flow, an email address, agent settings or a document's tags. Hosts may ask for approval before these updates; the tools do not require a separate confirmation argument. Phone routing (`route_number`, `set_call_flow` and `delete_call_flow`) has `openWorldHint: true` because registering or unregistering inbound voice can change carrier and call routing. `find_knowledge_document_tags` has `openWorldHint: true` because it sends the whole file to Hail's tagging model.
 
-`place_call` and `send_sms` use a number of the workspace's own. With none, they return an `error` that names the console Numbers page. A workspace with no number can still place a few free trial calls to its own phone, once that phone is verified with a code. In MCP, numbers come from `quote_numbers`, then `acquire_number`.
+`place_call` and `send_sms` use a number of the workspace's own. With none, they return an `error` that names the console Numbers page. A new workspace with no number can still place a few free trial calls to its own phone, once that phone is verified with a code. In MCP, numbers come from `quote_numbers`, then `acquire_number`.
 
 `place_call`, `send_sms` and `send_email` need `recipient_consent` set to the JSON boolean `true`. Strings such as `"true"` and numbers such as `1` are refused before any request is sent.
 
@@ -44,6 +44,8 @@ A `place_call` or `send_sms` that reads like a sales or promotional message must
 | `place_call`                   | Originate an outbound phone call.                                                                                              |
 | `get_call`                     | Fetch the current state and transcript of one call.                                                                            |
 | `list_calls`                   | List recent calls (cursor-paginated).                                                                                          |
+| `get_call_settings`            | Read the workspace call settings: caller language, recording, time limit, AI line.                                             |
+| `update_call_settings`         | Change them (owners and admins). `clear_fields` returns a value to its default.                                                |
 | `send_sms`                     | Send an outbound SMS (recipient consent is required).                                                                          |
 | `get_sms`                      | Fetch the current state of one SMS.                                                                                            |
 | `list_sms`                     | List recent SMS messages (cursor-paginated).                                                                                   |
@@ -64,7 +66,7 @@ A `place_call` or `send_sms` that reads like a sales or promotional message must
 | `create_contact`               | Add a manual contact: phone, email, or an extension on a connected phone system.                                               |
 | `list_agents`                  | List saved agents.                                                                                                             |
 | `get_agent`                    | Fetch one saved agent.                                                                                                         |
-| `create_agent`                 | Save an agent that answers calls and texts.                                                                                    |
+| `create_agent`                 | Save an agent that answers calls, texts and email. It gets its own email inbox ([agents](agents.md#email-inboxes)).            |
 | `update_agent`                 | Change an agent. `clear_fields` removes optional values.                                                                       |
 | `delete_agent`                 | Delete an agent. Destructive. Needs `confirm_name`.                                                                            |
 | `add_knowledge_document`       | Add an uploaded file to the knowledge base agents answer from ([agents](agents.md#answer-from-your-documents-knowledge-base)). |
@@ -96,7 +98,8 @@ A `place_call` or `send_sms` that reads like a sales or promotional message must
 | `list_number_regions`          | List the US/CA state codes `quote_numbers` takes as optional `region` (read-only).                                             |
 | `acquire_number`               | Buy a quoted number. Spends money. Needs `confirm_total_cents`.                                                                |
 | `create_pending_purchase`      | Buy a quoted number once its registration is approved. Spends money then. Needs `confirm_total_cents`.                         |
-| `list_pending_purchases`       | List the numbers Hail buys on approval, with their state (read-only).                                                          |
+| `list_pending_purchases`       | List the numbers Hail buys on approval, with their state and the registration that buys each (read-only).                      |
+| `update_pending_purchase`      | Change who answers a waiting one: `connect_agent_id`, `call_flow`, `clear_agent` or `clear_call_flow`.                         |
 | `cancel_pending_purchase`      | Stop one, so the number is not bought. The registration stays.                                                                 |
 | `list_numbers`                 | List the org's numbers (cursor-paginated).                                                                                     |
 | `get_number`                   | Fetch one number.                                                                                                              |
@@ -208,7 +211,7 @@ Some numbers, for example a UK mobile, need a carrier check of the person or com
 4. On `approved`: `quote_numbers` again. The offer is now `ready`. An offer with `reverification: true` needs another registration, so pick a `ready` one. Then `acquire_number` and `route_number` as above. When more than one registration is approved, each entry in the offer's `verifications` has a `subject_name`. Show the user the names and pass the chosen `id` as `verification_id` to `acquire_number`.
 5. On `rejected`, or when a registration waits on the user (a carrier code with `confirmation: "code"`, or `step: "needs_information"`), the user fixes it at the registration's `console_url`. `cancel_verification` dismisses a rejected one.
 
-To let Hail buy the number by itself on approval, call `create_pending_purchase` after step 1: `{"quote_id": "<quote_id>", "subject_type": "person", "confirm_total_cents": 1200}`, with the offer's `setup_cents + monthly_cents`. It charges nothing now. Add `connect_agent_id` to name the agent that answers the number's calls and texts once it is bought. Once the registration is approved, Hail buys the number, or the closest one of the same type at that price or less, and charges the workspace's credits. The user still files the registration at `register_url`. With none filed for this number, an approval the workspace already has buys it after 24 hours. `list_pending_purchases` shows `waiting`, `bought` or `stopped`; `cancel_pending_purchase` stops one.
+To let Hail buy the number by itself on approval, call `create_pending_purchase` after step 1: `{"quote_id": "<quote_id>", "subject_type": "person", "confirm_total_cents": 1200}`, with the offer's `setup_cents + monthly_cents`. It charges nothing now. Add `connect_agent_id` to name the agent that answers the number's calls and texts once it is bought. To ring a person's phone, first or alone, add `call_flow` with the `nodes` and `edges` of `set_call_flow`: the agent then answers the texts only. `update_pending_purchase` changes either one while the purchase waits. Once the registration is approved, Hail buys the number, or the closest one of the same type at that price or less, and charges the workspace's credits. The user still files the registration at `register_url`. With none filed for this number, an approval the workspace already has buys it after 24 hours. `list_pending_purchases` shows `waiting`, `bought` or `stopped`; `cancel_pending_purchase` stops one.
 
 US texting registrations (`purpose: "sms"`) work the same way: the user files them in the console, and `list_verifications` with `purpose: "sms"` follows them. A registration with `waiting_for_credit: true` files its campaign once the credit covers the review fee. Its `credit_needed_cents` is its own share of the credit still needed, so the user adds the sum of `credit_needed_cents` over those rows.
 

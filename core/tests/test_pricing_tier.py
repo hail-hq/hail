@@ -48,8 +48,7 @@ def test_germany_number_is_row_tier() -> None:
 def test_foreign_nanp_country_is_row_tier(npa: str, country: str) -> None:
     """+1 is not a synonym for US/Canada — ~20 NANP countries bill at row.
 
-    These used to fall through to "us" (2.5¢) despite wholesale cost running
-    at or above the 20¢ row rate, i.e. negative margin on every segment.
+    They must not fall through to "us": carriers charge far more there.
     """
     assert classify_pricing_tier(f"+1{npa}5551234") == "row", country
 
