@@ -742,6 +742,26 @@ async def test_agents_answer_from_documents_by_default(
 
 
 @respx.mock
+async def test_agents_leave_voicemail_is_sent_only_when_given(
+    base_url: str, api_key: str
+) -> None:
+    """Left out of the body unless given, so the server's default holds and
+    an API that does not know the field yet still creates the agent."""
+    create = respx.post(f"{base_url}/agents").mock(
+        return_value=httpx.Response(201, json=_agent_json())
+    )
+    async with Client(api_key=api_key, base_url=base_url) as client:
+        await client.agents.create(name="Front desk", system_prompt="Book.")
+        assert "leave_voicemail" not in json.loads(create.calls.last.request.content)
+        for value in (False, True):
+            await client.agents.create(
+                name="Desk", system_prompt="Book.", leave_voicemail=value
+            )
+            sent = json.loads(create.calls.last.request.content)
+            assert sent["leave_voicemail"] is value
+
+
+@respx.mock
 async def test_agents_http_tools_and_secret(base_url: str, api_key: str) -> None:
     tool = {
         "name": "lookup_order",

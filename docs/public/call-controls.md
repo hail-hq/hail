@@ -45,8 +45,8 @@ Every field on `POST /v1/calls` applies to that call only.
   call. `[]` keeps only the tools every call has: `end_call`,
   `extend_call`, `send_dtmf`, `switch_language` and
   `wait_for_other_party`, plus
-  `opt_out_of_calls` on calls Hail places. These stay on whatever the list
-  says. Hail's settings guide is added when a workspace
+  `reached_voicemail` and `opt_out_of_calls` on calls Hail places. These stay
+  on whatever the list says. Hail's settings guide is added when a workspace
   member is on the line, and `search_knowledge` when the agent answers from
   your documents. The agent's [HTTP tools](agents.md#call-your-api-http-tools) and
   [connected tools](agents.md#connect-your-own-tools-integrations) stay on too.
@@ -60,6 +60,9 @@ Every field on `POST /v1/calls` applies to that call only.
   already says so. A call flow that records says it first, and the agent
   does not repeat it.
 - `ai_disclosure`: speak the AI line first (default `true`).
+- `leave_voicemail`: leave one short message if the call reaches voicemail
+  (default `true`). `false` hangs up without a message. Omitted with
+  `agent_id`, the agent's setting applies. See [Voicemail](agents.md#voicemail).
 - `follow_caller_language`: answer in the caller's language when they
   switch to another one the call can hear and speak. Omitted, the agent's
   setting decides, then the workspace setting (off unless turned on).
@@ -167,9 +170,12 @@ speech, and turn taking in all three.
   reminded to finish the task, and it can add time with `extend_call`. At
   the limit the agent says goodbye and the call hangs up. `end_reason` is
   `soft_cap_reached`.
-- **A machine answers an outbound call.** Hail hangs up without leaving a
-  message. `status` is `no_answer` and `end_reason` is `voicemail_reached`
-  or `machine_unavailable`.
+- **A voicemail box answers an outbound call.** The agent leaves one short
+  message after the tone, unless `leave_voicemail` is off. `end_reason` is
+  `voicemail_reached`. `status` is `completed` after a message, or when a
+  person spoke with the agent before the call reached voicemail; otherwise
+  it is `no_answer`. A machine that takes no message hangs up at once:
+  `status` is `no_answer` and `end_reason` is `machine_unavailable`.
   See [answering machine detection](architecture.md#answering-machine-detection-and-dtmf).
 - **Your own model keeps failing.** After three failed turns in a row on a
   per-call `llm`, Hail says goodbye and ends the call with
@@ -245,4 +251,8 @@ All event names and payloads: [Webhooks](webhooks.md#event-types).
   `wait_for_other_party` until the other person speaks again. After every
   two minutes of silence it asks once whether they are still there. See
   [Holds](architecture.md#holds).
-- **Voicemail.** Outbound calls detect voicemail and hang up without a message.
+- **Voicemail.** Outbound calls detect voicemail, also behind a phone menu
+  option for leaving a message. The agent leaves one short message after the
+  tone: who is calling and why, plus a number to call back when its
+  instructions give one, in words its instructions shape. Set `leave_voicemail` to `false` on the agent or the call to hang
+  up without a message. See [Voicemail](agents.md#voicemail).

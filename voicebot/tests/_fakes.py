@@ -386,8 +386,9 @@ __all__ = [
 
 class ScriptedLLM(LLM):
     """An LLM that answers each ``chat`` call with the next scripted step:
-    ``("text", reply)`` or ``("tool", name, arguments_json)``. Records what
-    each call saw (chat items, tools, tool_choice)."""
+    ``("text", reply)``, ``("tool", name, arguments_json)``, or
+    ``("tools", [(name, arguments_json), ...])`` for tool calls made in one
+    reply. Records what each call saw (chat items, tools, tool_choice)."""
 
     def __init__(
         self, steps: list[tuple[str, ...]], *, text_with_tool: str = ""
@@ -445,7 +446,11 @@ class _ScriptedStream(LLMStream):
         if self._step[0] == "text":
             delta = ChoiceDelta(role="assistant", content=self._step[1])
         else:
-            _, name, arguments = self._step
+            calls = (
+                self._step[1]
+                if self._step[0] == "tools"
+                else [(self._step[1], self._step[2])]
+            )
             delta = ChoiceDelta(
                 role="assistant",
                 content=self._scripted._text_with_tool or None,
@@ -453,8 +458,13 @@ class _ScriptedStream(LLMStream):
                     FunctionToolCall(
                         name=name,
                         arguments=arguments,
-                        call_id=f"call_{len(self._scripted.calls)}",
+                        call_id=(
+                            f"call_{len(self._scripted.calls)}_{index}"
+                            if index
+                            else f"call_{len(self._scripted.calls)}"
+                        ),
                     )
+                    for index, (name, arguments) in enumerate(calls)
                 ],
             )
         self._event_ch.send_nowait(ChatChunk(id=str(id(self)), delta=delta))

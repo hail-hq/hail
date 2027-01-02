@@ -987,6 +987,9 @@
      "knowledge": {
       "type": "boolean"
      },
+     "leave_voicemail": {
+      "type": "boolean"
+     },
      "max_duration_seconds": {
       "anyOf": [
        {
@@ -1934,6 +1937,9 @@
       "type": "string"
      },
      "knowledge": {
+      "type": "boolean"
+     },
+     "leave_voicemail": {
       "type": "boolean"
      },
      "max_duration_seconds": {
@@ -4149,6 +4155,9 @@
          "type": "string"
         },
         "knowledge": {
+         "type": "boolean"
+        },
+        "leave_voicemail": {
          "type": "boolean"
         },
         "max_duration_seconds": {
@@ -8424,6 +8433,9 @@
       "type": "string"
      },
      "knowledge": {
+      "type": "boolean"
+     },
+     "leave_voicemail": {
       "type": "boolean"
      },
      "max_duration_seconds": {

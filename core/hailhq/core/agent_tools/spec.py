@@ -160,6 +160,12 @@ class ToolContext:
     # text for the model. None when the agent or workspace does not use the
     # knowledge base (search_knowledge).
     search_knowledge: Callable[[list[str]], Awaitable[str]] | None = None
+    # A voicemail box answered a call Hail placed (reached_voicemail), with
+    # the key a menu named for leaving a message, if any. The call's
+    # leave_voicemail setting decides: one message after the key and the
+    # tone, or a hang-up. Returns the note for the message turn, or None when
+    # the call ends. None on calls that did not place the call.
+    voicemail: Callable[[str | None], Awaitable[str | None]] | None = None
     # Move the call's speech recognition and voice to a language (a key of
     # ``hailhq.core.languages.SUPPORTED_LANGUAGES``). None outside a live
     # session.

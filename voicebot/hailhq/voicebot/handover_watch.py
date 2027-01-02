@@ -19,7 +19,7 @@ from livekit.agents.utils.participant import wait_for_track_publication
 from livekit.agents.vad import VAD, VADEventType
 
 
-async def _contact_audio(room: rtc.Room, identity: str) -> rtc.AudioStream | None:
+async def contact_audio(room: rtc.Room, identity: str) -> rtc.AudioStream | None:
     """The contact's audio as 16 kHz mono, or None when they publish none."""
     publication = await wait_for_track_publication(
         room=room,
@@ -49,7 +49,7 @@ async def contact_speaks(
 
     async def _listen() -> bool:
         nonlocal stream, vad_stream, feeder
-        stream = await _contact_audio(room, identity)
+        stream = await contact_audio(room, identity)
         if stream is None:
             return False
         vad_stream = vad.stream()

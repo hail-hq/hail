@@ -102,6 +102,36 @@ func TestAgentsUpdate_SendsExplicitNulls(t *testing.T) {
 	}
 }
 
+func TestAgentsUpdate_LeaveVoicemailFlag(t *testing.T) {
+	srv := newFakeServer(t, http.StatusOK, sampleAgent())
+	_, _, err := runRoot(t,
+		map[string]string{"HAIL_API_KEY": "sk_test", "HAIL_API_URL": srv.URL},
+		"agents", "update", "33333333-3333-3333-3333-333333333333", "--leave-voicemail=false",
+	)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	var body map[string]any
+	_ = json.Unmarshal(srv.lastBody, &body)
+	if body["leave_voicemail"] != false {
+		t.Errorf("leave_voicemail: %v", body)
+	}
+	// Left out unless the flag is given: the saved setting stays.
+	srv = newFakeServer(t, http.StatusOK, sampleAgent())
+	_, _, err = runRoot(t,
+		map[string]string{"HAIL_API_KEY": "sk_test", "HAIL_API_URL": srv.URL},
+		"agents", "update", "33333333-3333-3333-3333-333333333333", "--knowledge",
+	)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	body = map[string]any{}
+	_ = json.Unmarshal(srv.lastBody, &body)
+	if _, present := body["leave_voicemail"]; present {
+		t.Errorf("leave_voicemail must be left out: %v", body)
+	}
+}
+
 func TestAgentsUpdate_FollowCallerLanguage(t *testing.T) {
 	for _, tc := range []struct {
 		args []string

@@ -849,6 +849,8 @@ func TestRenderToolCalls_KeyCount(t *testing.T) {
 		{call("send_dtmf", map[string]interface{}{"keys": float64(7)}), "send_dtmf: pressed 7 keys"},
 		{call("send_dtmf_events", map[string]interface{}{"keys": float64(3)}), "send_dtmf_events: pressed 3 keys"},
 		{call("send_dtmf", map[string]interface{}{"keys": float64(0)}), "send_dtmf: pressed no keys"},
+		{call("reached_voicemail", map[string]interface{}{"keys": float64(1)}), "reached_voicemail: pressed 1 key"},
+		{call("reached_voicemail", map[string]interface{}{"keys": float64(0)}), "reached_voicemail: pressed no keys"},
 		{call("send_dtmf", map[string]interface{}{"digits": "2"}), "send_dtmf(digits=2)"},
 		{call("send_dtmf", map[string]interface{}{"keys": "2"}), "send_dtmf(keys=2)"},
 		{call("end_call", map[string]interface{}{"keys": float64(2)}), "end_call(keys=2)"},

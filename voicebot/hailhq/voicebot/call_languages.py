@@ -444,6 +444,17 @@ class OpeningLanguage:
             self._voices.use(self._agent, self._chosen)
         return self._chosen
 
+    def spoken(self) -> str:
+        """For a line said into the call at any time (the AI line a
+        voicemail message starts with): the opening's language while the
+        opening is not said yet, then the language the call speaks now, with
+        the voice it already has. A call that changed language after its
+        opening keeps that language and voice: ``now`` would set the
+        opening's voice again. Await ``ready`` first."""
+        if self._chosen is None:
+            return self.now()
+        return self._voices.current
+
     def fitted(
         self, fitted: Callable[[], str | None] | None
     ) -> Callable[[], str | None] | None:

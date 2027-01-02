@@ -5,6 +5,7 @@ from __future__ import annotations
 import uuid
 
 import pytest
+from hailhq.core.agent_tools import reached_voicemail
 from hailhq.core.agent_tools.send_dtmf import (
     DTMF_CODES,
     KEYPAD_TOOLS,
@@ -168,6 +169,8 @@ async def test_logs_never_hold_the_digits(
         ({"events": ["4", "4", "8"]}, 3),
         # Refused or malformed: nothing was pressed.
         ({"digits": "hello"}, 0),
+        ({"key": "2"}, 1),
+        ({"key": "hello"}, 0),
         ({"digits": 2}, 0),
         ({"events": ["4", "x"]}, 0),
         ("448812", 0),
@@ -180,7 +183,7 @@ def test_key_count_never_returns_the_keys(args: object, count: int) -> None:
 
 
 def test_keypad_tools_cover_hail_and_livekit() -> None:
-    assert KEYPAD_TOOLS == {"send_dtmf", "send_dtmf_events"}
+    assert KEYPAD_TOOLS == {"send_dtmf", "send_dtmf_events", reached_voicemail.NAME}
 
 
 async def test_a_failed_press_is_a_refusal_without_the_keys(

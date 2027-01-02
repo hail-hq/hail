@@ -109,6 +109,9 @@ class CallCreate(BaseModel):
     # on 47 CFR 64.1200(b)(1) and state AI bot-disclosure laws.
     recording_enabled: bool | None = None
     ai_disclosure: bool = True
+    # Leave a short message on a voicemail box. None: the saved agent's
+    # setting, else on.
+    leave_voicemail: bool | None = None
     # Answer in the caller's language when they speak another one. None:
     # the saved agent's setting, else the workspace's (off unless turned on).
     follow_caller_language: bool | None = None
@@ -673,6 +676,7 @@ class AgentResponse(BaseModel):
     # of its own: "email_off", "plan_limit" or "unavailable".
     no_email_inbox_reason: str | None = None
     knowledge: bool = True
+    leave_voicemail: bool = True
     status: AgentStatus = "live"
     # People emailed a summary after each call: contact ids and
     # ``member:<user id>`` ids.

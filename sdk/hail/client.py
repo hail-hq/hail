@@ -128,6 +128,7 @@ class _CallsResource:
         language: str | None = None,
         ai_disclosure: bool = True,
         recording_enabled: bool | None = None,
+        leave_voicemail: bool | None = None,
         follow_caller_language: bool | None = None,
         metadata: dict[str, Any] | None = None,
         consent_source: str | None = None,
@@ -158,6 +159,9 @@ class _CallsResource:
         ``ai_disclosure=False`` skips the spoken AI self-disclosure line —
         disabling is your responsibility (US artificial-voice calls and
         several AI bot-disclosure laws require it).
+        ``leave_voicemail`` says whether a call that reaches voicemail leaves
+        a short message. Omitted: the saved agent's setting, else on.
+        ``False``: Hail hangs up without a message.
         ``follow_caller_language`` answers in the caller's language when
         they switch to another one the call can hear and speak (see
         https://hail.so/docs/languages); ``False`` keeps the call in
@@ -185,6 +189,8 @@ class _CallsResource:
             body["recording_enabled"] = recording_enabled
         if not ai_disclosure:
             body["ai_disclosure"] = False
+        if leave_voicemail is not None:
+            body["leave_voicemail"] = leave_voicemail
         if follow_caller_language is not None:
             body["follow_caller_language"] = follow_caller_language
         if language is not None:
@@ -1378,6 +1384,7 @@ class _AgentsResource:
         sms_enabled: bool = True,
         email_enabled: bool = True,
         knowledge: bool | None = None,
+        leave_voicemail: bool | None = None,
         status: str = "live",
         http_tools: list[dict[str, Any]] | None = None,
         call_summary_to: list[str] | None = None,
@@ -1393,6 +1400,9 @@ class _AgentsResource:
         only once. ``knowledge`` makes the agent answer from the
         workspace's knowledge base once it is on and has a document; left
         out, the server's default applies (on); ``False`` turns it off.
+        ``leave_voicemail``: a call the agent places that reaches voicemail
+        leaves a short message; left out, the server's default applies (on);
+        ``False`` hangs up without one.
         ``follow_caller_language`` answers in the caller's language when they
         switch to another one the call can hear and speak (see
         https://hail.so/docs/languages); left out, the server's default
@@ -1413,6 +1423,10 @@ class _AgentsResource:
         }
         if knowledge is not None:
             body["knowledge"] = knowledge
+        if leave_voicemail is not None:
+            # Left out unless given: an API that does not know the field yet
+            # refuses a body that holds it.
+            body["leave_voicemail"] = leave_voicemail
         if follow_caller_language is not None:
             body["follow_caller_language"] = follow_caller_language
         if first_message is not None:

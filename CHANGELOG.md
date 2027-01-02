@@ -4,6 +4,10 @@ All notable changes to Hail are documented here. The format is based on [Keep a 
 
 ## [Unreleased]
 
+### Added
+
+- Agents: when a call your agent places reaches voicemail, it leaves one short message after the tone. It is on by default; `leave_voicemail: false` on the agent or the call hangs up instead (API, MCP, CLI, SDK).
+
 ## [0.82.0] (2027-01-02)
 
 The phone number you pick stays yours for a few minutes while you decide.

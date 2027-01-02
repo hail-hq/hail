@@ -135,21 +135,23 @@ SPEC = ToolSpec(
     on_every_call=True,
 )
 
-# Tools that press keypad keys: Hail's own and LiveKit's send_dtmf_events
-# (from its phone menu support). Their keys can spell an account number or a
-# code, one key at a time too, so no Hail log line or call event keeps which
-# keys (LLM traces keep the model's messages, as for the rest of the prompt).
-KEYPAD_TOOLS = frozenset({SPEC.name, "send_dtmf_events"})
+# Tools that press keypad keys: Hail's own, LiveKit's send_dtmf_events
+# (from its phone menu support), and reached_voicemail (the key a menu names
+# for leaving a message). Their keys can spell an account number or a code,
+# one key at a time too, so no Hail log line or call event keeps which keys
+# (LLM traces keep the model's messages, as for the rest of the prompt).
+KEYPAD_TOOLS = frozenset({SPEC.name, "send_dtmf_events", "reached_voicemail"})
 
 
 def key_count(args: Any) -> int:
     """How many keys a keypad tool's arguments press: ``digits`` for Hail's
-    tool, the ``events`` list for LiveKit's. Never the keys themselves. 0
-    when the arguments press nothing: a value the tool refuses (see
-    :func:`normalize_digits`), or arguments that are not an object."""
+    tool, ``key`` for reached_voicemail, the ``events`` list for LiveKit's.
+    Never the keys themselves. 0 when the arguments press nothing: a value
+    the tool refuses (see :func:`normalize_digits`), or arguments that are
+    not an object."""
     if not isinstance(args, dict):
         return 0
-    digits = normalize_digits(args.get("digits"))
+    digits = normalize_digits(args.get("digits", args.get("key")))
     if digits is not None:
         return len(digits)
     events = args.get("events")

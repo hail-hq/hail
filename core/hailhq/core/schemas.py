@@ -450,6 +450,14 @@ class CallCreate(ConsentAttestationMixin):
             "itself as an AI if asked."
         ),
     )
+    leave_voicemail: bool = Field(
+        default=True,
+        description=(
+            "Leave a short message if this call reaches voicemail. On by "
+            "default. With agent_id, omitted: the agent's setting. False: "
+            "Hail hangs up without a message."
+        ),
+    )
     follow_caller_language: bool | None = Field(
         default=None,
         description=(
@@ -527,7 +535,8 @@ class CallCreate(ConsentAttestationMixin):
             "automatically). Empty list: only the tools every call keeps "
             "(end_call, extend_call, send_dtmf, switch_language and "
             "wait_for_other_party, "
-            "plus opt_out_of_calls on calls Hail places, Hail's settings "
+            "plus reached_voicemail and opt_out_of_calls on calls Hail "
+            "places, Hail's settings "
             "guide when a workspace member is on the line, "
             "send_setup_steps on a free conversation from the browser, and "
             "search_knowledge when the agent answers from the "
@@ -555,8 +564,8 @@ class CallCreate(ConsentAttestationMixin):
         description=(
             "Place the call with a saved agent (POST /agents). The agent "
             "supplies system_prompt, first_message, ai_disclosure, recording_enabled, "
-            "follow_caller_language, voice_config, tools and max duration; "
-            "any of those given "
+            "leave_voicemail, follow_caller_language, voice_config, tools and "
+            "max duration; any of those given "
             "explicitly on this request wins. voice_config merges key by "
             "key: a request that keeps the agent's language and names no "
             "voice keeps the agent's voice. Satisfies the system_prompt "
@@ -1924,6 +1933,7 @@ RESERVED_TOOL_NAMES = frozenset(
         "read_browser_inbox",
         "read_browser_texts",
         "read_email",
+        "reached_voicemail",
         "search_knowledge",
         "send_dtmf",
         "send_email",
@@ -2396,7 +2406,8 @@ class AgentCreate(BaseModel):
             "channels support. Empty list: only the tools every call keeps "
             "(end_call, extend_call, send_dtmf, switch_language and "
             "wait_for_other_party, "
-            "plus opt_out_of_calls on calls Hail places, Hail's settings "
+            "plus reached_voicemail and opt_out_of_calls on calls Hail "
+            "places, Hail's settings "
             "guide when a workspace member is on the line, "
             "send_setup_steps on a free conversation from the browser, and "
             "search_knowledge when the agent answers from the "
@@ -2453,6 +2464,17 @@ class AgentCreate(BaseModel):
             "workspace's knowledge base is on (on Hail's cloud, with the Pro, "
             "Business or Enterprise plan) and has a document. On by default; "
             "false keeps this agent from answering from documents."
+        ),
+    )
+    leave_voicemail: bool = Field(
+        default=True,
+        description=(
+            "Leave a short message when a call this agent places reaches "
+            "voicemail. On by default. The message comes after the tone: "
+            "the AI line first when the call says one, then who is calling "
+            "and why, plus a number to call back when the instructions give "
+            "one, in words shaped by the instructions. Off: Hail hangs up "
+            "without a message."
         ),
     )
     integration_tools: list[str] = Field(
@@ -2577,7 +2599,8 @@ class AgentUpdate(BaseModel):
             "New allowed tools; null allows every tool. Calls always keep "
             "end_call, extend_call, send_dtmf, switch_language and "
             "wait_for_other_party, plus "
-            "opt_out_of_calls on calls Hail places, Hail's settings guide "
+            "reached_voicemail and opt_out_of_calls on calls Hail places, "
+            "Hail's settings guide "
             "when a workspace member is on the line, send_setup_steps on a "
             "free conversation from the browser, and search_knowledge when "
             "the agent answers from the "
@@ -2611,6 +2634,13 @@ class AgentUpdate(BaseModel):
         description=(
             "Whether the agent answers from the workspace's knowledge base, "
             "once it is on for the workspace. Can be set before that."
+        ),
+    )
+    leave_voicemail: bool | None = Field(
+        default=None,
+        description=(
+            "Whether a call this agent places leaves a short message when it "
+            "reaches voicemail. Off: Hail hangs up without a message."
         ),
     )
     integration_tools: list[str] | None = Field(
@@ -2742,6 +2772,13 @@ class AgentResponse(BaseModel):
     knowledge: bool = Field(
         default=False,
         description="Whether the agent answers from the workspace's knowledge base.",
+    )
+    leave_voicemail: bool = Field(
+        default=True,
+        description=(
+            "Whether a call this agent places leaves a short message when it "
+            "reaches voicemail."
+        ),
     )
     integration_tools: list[str] = Field(
         default_factory=list,

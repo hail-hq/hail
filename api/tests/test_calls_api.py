@@ -891,6 +891,8 @@ async def test_post_calls_happy_path_201(
     assert dispatch_kwargs["metadata"]["system_prompt"] == "Be brief."
     # Disclosure defaults on and always reaches the voicebot explicitly.
     assert dispatch_kwargs["metadata"]["ai_disclosure"] is True
+    # A voicemail gets a message by default: the setting, never the prompt.
+    assert dispatch_kwargs["metadata"]["leave_voicemail"] is True
     # A call without an agent stays in its language: the workspace has not
     # turned following on.
     assert dispatch_kwargs["metadata"]["follow_caller_language"] is False
@@ -2692,6 +2694,7 @@ async def test_post_calls_with_agent_id_fills_defaults(
         first_message="Hi, is now a good time?",
         ai_disclosure=False,
         ai_disclosure_line="AI for {org}.",
+        leave_voicemail=False,
         follow_caller_language=False,
         voice_config={"voice_id": "v9"},
         tools=["end_call"],
@@ -2718,6 +2721,7 @@ async def test_post_calls_with_agent_id_fills_defaults(
     assert md["first_message"] == "Hi, is now a good time?"
     assert md["ai_disclosure"] is False
     assert md["ai_disclosure_line"] == "AI for {org}."
+    assert md["leave_voicemail"] is False
     assert md["follow_caller_language"] is False
     assert md["tools"] == ["end_call"]
     assert md["voice_config"]["voice_id"] == "v9"
@@ -2733,6 +2737,7 @@ async def test_post_calls_with_agent_id_fills_defaults(
             "agent_id": agent_id,
             "first_message": "Different opener.",
             "ai_disclosure": True,
+            "leave_voicemail": True,
             "follow_caller_language": True,
         },
         headers=headers,
@@ -2741,6 +2746,7 @@ async def test_post_calls_with_agent_id_fills_defaults(
     md = livekit_mock.dispatch_agent.await_args.kwargs["metadata"]
     assert md["first_message"] == "Different opener."
     assert md["ai_disclosure"] is True
+    assert md["leave_voicemail"] is True
     assert md["follow_caller_language"] is True
     assert md["system_prompt"] == "Screen the candidate."
 
@@ -2883,6 +2889,7 @@ def test_agent_voice_config_merges_key_by_key() -> None:
             first_message=None,
             ai_disclosure=True,
             recording_enabled=None,
+            leave_voicemail=True,
             follow_caller_language=True,
             voice_config=voice_config,
             tools=None,

@@ -280,6 +280,7 @@ hail knowledge list --serial-id "nx 3600"                # documents with one ta
 hail knowledge find-tags <id>                            # read the whole file for tags
 hail knowledge delete <id>
 hail agents update <agent_id> --knowledge=false          # agents answer from documents unless turned off
+hail agents update <agent_id> --leave-voicemail=false    # hang up on voicemail instead of leaving a message
 ```
 
 ## Providers
