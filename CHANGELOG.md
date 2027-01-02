@@ -4,6 +4,13 @@ All notable changes to Hail are documented here. The format is based on [Keep a 
 
 ## [Unreleased]
 
+## [0.82.0] (2027-01-02)
+
+The phone number you pick stays yours for a few minutes while you decide.
+
+Component versions cut alongside this release:
+**CLI `0.69.2`**. The SDK and the MCP server are unchanged.
+
 ### Added
 
 - Keep a phone number on hold for a few minutes while you decide: no other workspace can take it until then (`PUT /v1/numbers/hold`).
