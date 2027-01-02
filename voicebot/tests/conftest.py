@@ -6,6 +6,7 @@ from unittest.mock import AsyncMock
 
 import pytest
 from hailhq.core import voice_catalog
+from hailhq.core.config import settings
 from hailhq.core.testing.fixtures import (  # noqa: F401
     async_session,
     database_schemas,
@@ -38,3 +39,10 @@ def no_live_voice_lists(monkeypatch: pytest.MonkeyPatch):
     )
     yield
     voice_catalog.reset_preset_voice_cache()
+
+
+@pytest.fixture(autouse=True)
+def no_live_reranker(monkeypatch: pytest.MonkeyPatch):
+    """Tests never call the real re-ranker: no key, unless a test sets one
+    (a COHERE_API_KEY in the .env would otherwise send billed requests)."""
+    monkeypatch.setattr(settings, "cohere_api_key", "")

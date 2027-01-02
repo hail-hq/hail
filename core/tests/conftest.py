@@ -6,6 +6,7 @@ from unittest.mock import AsyncMock
 
 import pytest
 from hailhq.core import carrier_places, compliance_gate, voice_catalog
+from hailhq.core.config import settings
 from hailhq.core.knowledge import tagger
 from hailhq.core.providers.voice import twilio
 
@@ -47,3 +48,10 @@ def no_live_tag_model(monkeypatch: pytest.MonkeyPatch):
     """Tests never call a real model for automatic tags: no answer, unless a
     test sets one."""
     monkeypatch.setattr(tagger, "read_text", AsyncMock(return_value=None))
+
+
+@pytest.fixture(autouse=True)
+def no_live_reranker(monkeypatch: pytest.MonkeyPatch):
+    """Tests never call the real re-ranker: no key, unless a test sets one
+    (a COHERE_API_KEY in the .env would otherwise send billed requests)."""
+    monkeypatch.setattr(settings, "cohere_api_key", "")
