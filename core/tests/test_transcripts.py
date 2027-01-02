@@ -97,7 +97,9 @@ def test_no_choice_or_an_unknown_value_snapshots_nothing(days) -> None:
 @pytest.mark.parametrize("days", [0, 7, 30, 365])
 def test_a_choice_is_snapshotted(days) -> None:
     workspace = OrganizationCallSettings(
-        organization_id=uuid.uuid4(), transcript_retention_days=days
+        organization_id=uuid.uuid4(),
+        transcript_enabled=days != 0,
+        transcript_retention_days=days or None,
     )
     meta = transcript_call_metadata(workspace)
     assert meta == {TRANSCRIPT_RETENTION_META: days}
@@ -172,7 +174,7 @@ async def test_a_later_workspace_change_does_not_reach_an_older_call(
     await _keep_for(async_session, call, 30)
     async_session.add(
         OrganizationCallSettings(
-            organization_id=call.organization_id, transcript_retention_days=0
+            organization_id=call.organization_id, transcript_enabled=False
         )
     )
     await async_session.commit()
