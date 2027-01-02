@@ -48,7 +48,11 @@ from hailhq.core.email_sender import from_address_for
 from hailhq.core.handover import caller_extension
 from hailhq.core.models import Agent, Call, Email
 from hailhq.core.providers.email import EmailProvider
-from hailhq.core.schemas import BROWSER, TERMINAL_CALL_STATUSES
+from hailhq.core.schemas import (
+    BROWSER,
+    TERMINAL_CALL_STATUSES,
+    TRANSCRIPT_ERASED_META,
+)
 from hailhq.core.threads import is_e164
 from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy import and_, func, or_, select
@@ -222,6 +226,18 @@ async def call_summary_email(
         await key_lock(
             db, f"call-summary:{call_id}:{normalize_recipient(person.email)}"
         )
+        # Cleared since the worker read the transcript
+        # (hailhq.core.transcripts): no summary of it is stored again. The
+        # call row is locked for the read, so a sweep that clears the call
+        # either finished before it, or skips the call until this person's
+        # row is committed and clears that row on a later pass.
+        if await db.scalar(
+            select(Call.metadata_.has_key(TRANSCRIPT_ERASED_META))
+            .where(Call.id == call_id)
+            .with_for_update(read=True)
+        ):
+            await db.rollback()
+            break
         if (earlier := await _earlier(db, org, call_id, person)) is not None:
             await db.rollback()
             results[wire] = earlier

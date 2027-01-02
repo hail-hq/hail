@@ -381,13 +381,21 @@ async def send_call_summarized(
     summary was written from (:func:`call_transcript`). Returns True when
     deliveries were enqueued. A call already marked, or one with an empty
     transcript, gets no event (the latter still gets the marker, so it is
-    not picked again)."""
+    not picked again). Neither does a call whose transcript was cleared
+    since the worker read it (``hailhq.core.transcripts``): nothing of it
+    is stored again."""
     call = (
         await db.execute(
             select(Call).where(Call.id == call_id).with_for_update(key_share=True)
         )
     ).scalar_one_or_none()
-    if call is None or await db.scalar(select(_summarized(call_id))):
+    # Read after the lock: it waits for a sweep that is clearing the call,
+    # so the mark that sweep wrote is seen here.
+    if call is None or await db.scalar(
+        select(
+            or_(_summarized(Call.id), Call.metadata_.has_key(TRANSCRIPT_ERASED_META))
+        ).where(Call.id == call_id)
+    ):
         await db.rollback()
         return False
     db.add(

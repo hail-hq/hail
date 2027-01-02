@@ -672,6 +672,20 @@ async def test_a_cleared_call_is_never_picked_for_a_summary_again(
     assert await claim_call_to_analyze(async_session) is None
 
 
+async def test_a_summary_written_after_the_clear_is_not_stored(
+    async_session,
+) -> None:
+    """A worker can read the transcript, lose its claim and find the call
+    cleared when it comes to send: no event is stored for it then."""
+    call = await _seed_call(async_session, ended_ago=timedelta(hours=25))
+    call_id = call.id
+    turns = await call_transcript(async_session, call_id)
+    await _keep_for(async_session, call, 0)
+    assert await _sweep(async_session) == [call_id]
+    assert not await send_call_summarized(async_session, call_id, turns, SUMMARY)
+    assert await _deliveries(async_session, call_id) == []
+
+
 async def _never_post(url, payload, headers, **kwargs):
     raise AssertionError("nothing may be posted for a cleared call")
 
