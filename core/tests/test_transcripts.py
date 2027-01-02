@@ -52,9 +52,12 @@ SUMMARY = "Moved the appointment."
 
 
 async def _keep_for(session, call: Call, days: int | None) -> None:
-    """Give ``call`` the snapshot a workspace with ``days`` writes."""
+    """Give ``call`` the snapshot a workspace writes: 0 for one that keeps
+    no transcripts, else one that keeps them for ``days``."""
     workspace = OrganizationCallSettings(
-        organization_id=call.organization_id, transcript_retention_days=days
+        organization_id=call.organization_id,
+        transcript_enabled=days != 0,
+        transcript_retention_days=days or None,
     )
     await session.execute(
         update(Call)
@@ -852,3 +855,63 @@ async def test_a_call_held_since_the_pass_read_it_is_not_cleared(
     assert delivery.status == "pending"
     assert delivery.payload["data"]["summary"] == SUMMARY
     assert len(await call_transcript(async_session, call_id)) == 2
+
+
+@pytest.mark.parametrize(
+    ("enabled", "days", "snapshot"),
+    [
+        # Kept with no period, the default: the call carries nothing.
+        (True, None, {}),
+        (True, 7, {"transcript_retention_days": 7}),
+        (True, 30, {"transcript_retention_days": 30}),
+        (True, 365, {"transcript_retention_days": 365}),
+        # Off: cleared at the call's end, whatever period is saved.
+        (False, None, {"transcript_retention_days": 0}),
+        (False, 30, {"transcript_retention_days": 0}),
+        # A row not read back from the database yet: on, the default.
+        (None, 30, {"transcript_retention_days": 30}),
+        (None, None, {}),
+        # Never a period the settings do not offer.
+        (True, 0, {}),
+        (True, 14, {}),
+        (True, True, {}),
+    ],
+)
+def test_the_snapshot_follows_the_switch_then_the_days(enabled, days, snapshot) -> None:
+    workspace = OrganizationCallSettings(
+        organization_id=uuid.uuid4(),
+        transcript_enabled=enabled,
+        transcript_retention_days=days,
+    )
+    assert transcript_call_metadata(workspace) == snapshot
+    assert transcript_call_metadata(None) == {}
+
+
+async def test_a_new_workspace_row_keeps_transcripts(async_session) -> None:
+    """The column default: a row saved without the two settings keeps
+    transcripts while the account is open."""
+    org = uuid.uuid4()
+    async_session.add(OrganizationCallSettings(organization_id=org))
+    await async_session.commit()
+    row = await async_session.get(OrganizationCallSettings, org)
+    await async_session.refresh(row)
+    assert row.transcript_enabled is True
+    assert row.transcript_retention_days is None
+    assert transcript_call_metadata(row) == {}
+
+
+async def test_the_saved_period_counts_again_once_turned_back_on(
+    async_session,
+) -> None:
+    org = uuid.uuid4()
+    row = OrganizationCallSettings(
+        organization_id=org, transcript_enabled=False, transcript_retention_days=30
+    )
+    async_session.add(row)
+    await async_session.commit()
+    await async_session.refresh(row)
+    assert transcript_call_metadata(row) == {"transcript_retention_days": 0}
+    row.transcript_enabled = True
+    await async_session.commit()
+    await async_session.refresh(row)
+    assert transcript_call_metadata(row) == {"transcript_retention_days": 30}

@@ -393,10 +393,24 @@ def test_call_create_keeps_a_callers_own_transcript_keys(key):
 
 @pytest.mark.parametrize("switch", [False, True])
 def test_call_settings_refuse_a_switch_value_for_transcript_days(switch):
-    """``false`` equals 0 in Python, and 0 days clears a call's transcript
-    when it ends: it is refused, never read as a number of days."""
+    """A true or false is never read as a number of days: the switch is
+    ``transcript_enabled``."""
     with pytest.raises(ValidationError, match="transcript_retention_days"):
         CallSettingsUpdate(transcript_retention_days=switch)
-    assert (
-        CallSettingsUpdate(transcript_retention_days=0).transcript_retention_days == 0
-    )
+
+
+def test_call_settings_take_the_transcript_switch_and_three_periods():
+    """The same pair recording has: a switch, and 7, 30 or 365 days. 0 is no
+    period (the switch turns transcripts off), and null days is the default,
+    kept while the account is open."""
+    assert CallSettingsUpdate(transcript_enabled=False).transcript_enabled is False
+    for days in (7, 30, 365, None):
+        got = CallSettingsUpdate(transcript_retention_days=days)
+        assert got.transcript_retention_days == days
+    for body in (
+        {"transcript_retention_days": 0},
+        {"transcript_retention_days": 14},
+        {"transcript_enabled": None},
+    ):
+        with pytest.raises(ValidationError):
+            CallSettingsUpdate(**body)

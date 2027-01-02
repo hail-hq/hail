@@ -62,7 +62,7 @@ hail call settings                          # the workspace call settings
 hail call settings set --follow-caller-language --max-minutes 15
 ```
 
-`hail call settings set` flags (only the flags you pass change): `--follow-caller-language`, `--recording`, `--recording-days` (7, 30 or 365), `--transcript-days` (7, 30 or 365 days a transcript and summary are kept, `0` clears them when the call ends, `keep` holds them while the account is open), `--max-minutes` (1 to 60, `0` returns to the default) and `--ai-line` (`''` returns to the built-in line). See [Workspace call settings](call-controls.md#workspace-call-settings).
+`hail call settings set` flags (only the flags you pass change): `--follow-caller-language`, `--recording`, `--recording-days` (7, 30 or 365), `--transcript` (`--transcript=false` clears each call's transcript and summary when it ends), `--transcript-days` (7, 30 or 365, or `keep` to hold them while the account is open), `--max-minutes` (1 to 60, `0` returns to the default) and `--ai-line` (`''` returns to the built-in line). See [Workspace call settings](call-controls.md#workspace-call-settings).
 
 `hail call` flags: `--prompt` (mode A), `--agent` (a saved agent) and/or `--llm-url`/`--llm-key`/`--llm-model` (mode B) — at least one is required, and passing a prompt with `--llm-*` runs your prompt on your own endpoint — `--context` (details for this call only, such as a lead's name and request), `--from`, `--first-message`, `--ai-disclosure`, `--tools`, `--idempotency-key`, plus the consent flags.
 

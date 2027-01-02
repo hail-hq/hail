@@ -42,6 +42,7 @@ async def _view(db: AsyncSession, principal: Principal) -> dict:
         "recording_enabled": saved["recording_enabled"],
         "recording_available": saved["recording_available"],
         "recording_retention_days": saved["recording_retention_days"],
+        "transcript_enabled": saved["transcript_enabled"],
         "transcript_retention_days": saved["transcript_retention_days"],
         # The saved limit; null when the workspace uses the default.
         "max_duration_seconds": (

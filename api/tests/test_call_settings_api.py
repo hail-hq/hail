@@ -48,12 +48,14 @@ async def test_a_new_workspace_reads_the_defaults(
     assert body["ai_disclosure_line"] is None
     assert body["recording_retention_days"] == settings.hail_recording_retention_days
     # No choice: transcripts and summaries are kept while the account is open.
+    assert body["transcript_enabled"] is True
     assert body["transcript_retention_days"] is None
     assert set(body) == {
         "follow_caller_language",
         "recording_enabled",
         "recording_available",
         "recording_retention_days",
+        "transcript_enabled",
         "transcript_retention_days",
         "max_duration_seconds",
         "default_max_duration_seconds",
@@ -96,7 +98,11 @@ async def test_patch_changes_only_the_fields_sent(
         {"recording_retention_days": 14},
         {"transcript_retention_days": 14},
         {"transcript_retention_days": -1},
-        # Never read as 0 days, which clears a call when it ends.
+        # 0 is no period: ``transcript_enabled`` turns transcripts off.
+        {"transcript_retention_days": 0},
+        {"transcript_enabled": None},
+        {"transcript_enabled": "sometimes"},
+        # A true or false is never read as a number of days.
         {"transcript_retention_days": False},
         {"transcript_retention_days": True},
         {"max_duration_seconds": 30},
@@ -111,7 +117,37 @@ async def test_bad_values_are_refused(client: httpx.AsyncClient, headers, body) 
     assert r.status_code == 422, r.text
 
 
-@pytest.mark.parametrize("days", [0, 7, 30, 365])
+async def test_the_transcript_switch_is_saved_and_keeps_the_days(
+    client: httpx.AsyncClient,
+    async_session: AsyncSession,
+    org_and_key,
+    headers,
+) -> None:
+    r = await client.patch(
+        URL,
+        json={"transcript_enabled": False, "transcript_retention_days": 30},
+        headers=headers,
+    )
+    assert r.status_code == 200, r.text
+    assert r.json()["transcript_enabled"] is False
+    assert r.json()["transcript_retention_days"] == 30
+    saved = select(
+        OrganizationCallSettings.transcript_enabled,
+        OrganizationCallSettings.transcript_retention_days,
+        OrganizationCallSettings.recording_enabled,
+    ).where(OrganizationCallSettings.organization_id == org_and_key[0])
+    # Recording has its own switch: it was not sent, so it is not saved.
+    assert (await async_session.execute(saved)).one() == (False, 30, None)
+
+    r = await client.patch(URL, json={"transcript_enabled": True}, headers=headers)
+    assert r.status_code == 200, r.text
+    got = (await client.get(URL, headers=headers)).json()
+    assert got["transcript_enabled"] is True
+    assert got["transcript_retention_days"] == 30
+    assert (await async_session.execute(saved)).one() == (True, 30, None)
+
+
+@pytest.mark.parametrize("days", [7, 30, 365])
 async def test_transcript_days_are_saved_and_null_keeps_them_again(
     client: httpx.AsyncClient,
     async_session: AsyncSession,
@@ -124,6 +160,7 @@ async def test_transcript_days_are_saved_and_null_keeps_them_again(
     )
     assert r.status_code == 200, r.text
     assert r.json()["transcript_retention_days"] == days
+    assert r.json()["transcript_enabled"] is True
     assert (await client.get(URL, headers=headers)).json()[
         "transcript_retention_days"
     ] == days

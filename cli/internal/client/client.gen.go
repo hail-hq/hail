@@ -209,7 +209,6 @@ func (e CallSettingsUpdateRecordingRetentionDays) Valid() bool {
 
 // Defines values for CallSettingsUpdateTranscriptRetentionDays.
 const (
-	CallSettingsUpdateTranscriptRetentionDaysN0   CallSettingsUpdateTranscriptRetentionDays = 0
 	CallSettingsUpdateTranscriptRetentionDaysN30  CallSettingsUpdateTranscriptRetentionDays = 30
 	CallSettingsUpdateTranscriptRetentionDaysN365 CallSettingsUpdateTranscriptRetentionDays = 365
 	CallSettingsUpdateTranscriptRetentionDaysN7   CallSettingsUpdateTranscriptRetentionDays = 7
@@ -218,8 +217,6 @@ const (
 // Valid indicates whether the value is a known member of the CallSettingsUpdateTranscriptRetentionDays enum.
 func (e CallSettingsUpdateTranscriptRetentionDays) Valid() bool {
 	switch e {
-	case CallSettingsUpdateTranscriptRetentionDaysN0:
-		return true
 	case CallSettingsUpdateTranscriptRetentionDaysN30:
 		return true
 	case CallSettingsUpdateTranscriptRetentionDaysN365:
@@ -3551,7 +3548,10 @@ type CallSettingsResponse struct {
 	// RecordingRetentionDays Days a recording is kept: 7, 30 or 365.
 	RecordingRetentionDays int `json:"recording_retention_days"`
 
-	// TranscriptRetentionDays Days a call's transcript and summary are kept after it ends: 7, 30 or 365. 0: cleared when the call ends, after the summary was sent. Null: kept while the account is open.
+	// TranscriptEnabled A call's transcript and summary are kept after it ends. False: cleared when the call ends, after the summary was sent.
+	TranscriptEnabled bool `json:"transcript_enabled"`
+
+	// TranscriptRetentionDays Days a kept transcript and summary stay after the call ends: 7, 30 or 365. Null: kept while the account is open.
 	TranscriptRetentionDays *int `json:"transcript_retention_days"`
 }
 
@@ -3572,14 +3572,17 @@ type CallSettingsUpdate struct {
 	// RecordingRetentionDays Days a recording is kept: 7, 30 or 365.
 	RecordingRetentionDays *CallSettingsUpdateRecordingRetentionDays `json:"recording_retention_days,omitempty"`
 
-	// TranscriptRetentionDays Days a call's transcript and summary are kept after it ends: 7, 30 or 365. 0 clears them when the call ends, after the summary was sent. Null keeps them while the account is open. Calls started before the change keep the value they started with. Cleared: what was said, what the agent passed to its tools, and the summary. Kept: the call's times, length, status and charges, the texts and emails the agent sent, and the recording, which has its own setting.
+	// TranscriptEnabled Whether the transcript and summary of the workspace's calls are kept. False clears them when each call ends, after the summary was sent. Calls started before the change keep the value they started with. Cleared: what was said, what the agent passed to its tools, and the summary. Kept: the call's times, length, status and charges, the texts and emails the agent sent, and the recording, which has its own setting.
+	TranscriptEnabled *bool `json:"transcript_enabled,omitempty"`
+
+	// TranscriptRetentionDays Days a kept transcript and summary stay after the call ends: 7, 30 or 365. Null keeps them while the account is open.
 	TranscriptRetentionDays *CallSettingsUpdateTranscriptRetentionDays `json:"transcript_retention_days,omitempty"`
 }
 
 // CallSettingsUpdateRecordingRetentionDays Days a recording is kept: 7, 30 or 365.
 type CallSettingsUpdateRecordingRetentionDays int
 
-// CallSettingsUpdateTranscriptRetentionDays Days a call's transcript and summary are kept after it ends: 7, 30 or 365. 0 clears them when the call ends, after the summary was sent. Null keeps them while the account is open. Calls started before the change keep the value they started with. Cleared: what was said, what the agent passed to its tools, and the summary. Kept: the call's times, length, status and charges, the texts and emails the agent sent, and the recording, which has its own setting.
+// CallSettingsUpdateTranscriptRetentionDays Days a kept transcript and summary stay after the call ends: 7, 30 or 365. Null keeps them while the account is open.
 type CallSettingsUpdateTranscriptRetentionDays int
 
 // CallTranscriptTurn defines model for CallTranscriptTurn.

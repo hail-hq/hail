@@ -3084,14 +3084,26 @@ async def test_call_snapshots_workspace_recording_retention(
     assert call.metadata_["recording_retention_days"] == 7
 
 
-@pytest.mark.parametrize("days", [0, 30])
+@pytest.mark.parametrize(
+    ("enabled", "saved_days", "days"),
+    [(False, None, 0), (False, 30, 0), (True, 30, 30), (True, 7, 7)],
+)
 async def test_call_snapshots_workspace_transcript_retention(
-    client, async_session, org_and_key, livekit_mock, add_phone_number, days
+    client,
+    async_session,
+    org_and_key,
+    livekit_mock,
+    add_phone_number,
+    enabled,
+    saved_days,
+    days,
 ):
     org_id, _, plain = org_and_key
     await add_phone_number(async_session, org_id)
     preference = OrganizationCallSettings(
-        organization_id=org_id, transcript_retention_days=days
+        organization_id=org_id,
+        transcript_enabled=enabled,
+        transcript_retention_days=saved_days,
     )
     async_session.add(preference)
     await async_session.commit()
@@ -3107,6 +3119,7 @@ async def test_call_snapshots_workspace_transcript_retention(
     assert response.status_code == 201, response.text
     call = await async_session.get(Call, uuid.UUID(response.json()["id"]))
     assert call.metadata_["transcript_retention_days"] == days
+    preference.transcript_enabled = True
     preference.transcript_retention_days = 365
     await async_session.commit()
     await async_session.refresh(call)

@@ -16,6 +16,7 @@ func sampleCallSettings() client.CallSettingsResponse {
 		RecordingEnabled:          true,
 		RecordingAvailable:        true,
 		RecordingRetentionDays:    30,
+		TranscriptEnabled:         true,
 		DefaultMaxDurationSeconds: 300,
 	}
 }
@@ -32,7 +33,7 @@ func TestCallSettings_Show(t *testing.T) {
 	if srv.lastReq.Method != http.MethodGet || srv.lastReq.URL.Path != "/v1/call-settings" {
 		t.Fatalf("unexpected route: %s %s", srv.lastReq.Method, srv.lastReq.URL.Path)
 	}
-	for _, want := range []string{"Follow caller: no", "Transcripts:   kept while the account is open", "Max length:    5 min (default)", "AI line:       (built-in)"} {
+	for _, want := range []string{"Follow caller: no", "Transcripts:   yes, kept while the account is open", "Max length:    5 min (default)", "AI line:       (built-in)"} {
 		if !strings.Contains(stdout, want) {
 			t.Errorf("want %q in %q", want, stdout)
 		}
@@ -50,7 +51,8 @@ func TestCallSettingsSet_SendsOnlyGivenFlags(t *testing.T) {
 		{[]string{"--max-minutes", "0"}, map[string]any{"max_duration_seconds": nil}},
 		{[]string{"--recording=false", "--recording-days", "7"}, map[string]any{"recording_enabled": false, "recording_retention_days": float64(7)}},
 		{[]string{"--ai-line", ""}, map[string]any{"ai_disclosure_line": ""}},
-		{[]string{"--transcript-days", "0"}, map[string]any{"transcript_retention_days": float64(0)}},
+		{[]string{"--transcript=false"}, map[string]any{"transcript_enabled": false}},
+		{[]string{"--transcript", "--transcript-days", "7"}, map[string]any{"transcript_enabled": true, "transcript_retention_days": float64(7)}},
 		{[]string{"--transcript-days", "30"}, map[string]any{"transcript_retention_days": float64(30)}},
 		{[]string{"--transcript-days", "keep"}, map[string]any{"transcript_retention_days": nil}},
 	} {

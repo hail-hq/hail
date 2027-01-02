@@ -112,10 +112,11 @@ with `PATCH /v1/call-settings`, sending only the fields to change.
   language when they switch. Off by default. See
   [Calls in more than one language](languages.md#calls-in-more-than-one-language).
 - `recording_enabled` and `recording_retention_days` (7, 30 or 365).
-- `transcript_retention_days`: how long a call's transcript and summary are
-  kept after the call ends: 7, 30 or 365 days, or `0` to clear them when the
-  call ends. `null` keeps them while the account is open, which is the
-  default. See [Transcripts and summaries](#transcripts-and-summaries).
+- `transcript_enabled` and `transcript_retention_days` (7, 30 or 365):
+  whether a call's transcript and summary are kept after the call ends, and
+  for how many days. On by default, and `null` days keeps them while the
+  account is open, which is the default. See
+  [Transcripts and summaries](#transcripts-and-summaries).
 - `max_duration_seconds` (60 to 3600): the limit for agents without their
   own. `null` returns to the default.
 - `ai_disclosure_line`: the workspace AI line. It must tell the person they
@@ -128,13 +129,15 @@ in the SDK (`client.call_settings`).
 
 ### Transcripts and summaries
 
-A call keeps the `transcript_retention_days` saved when it starts, so a
-later change applies to future calls only, as for recordings.
+A call keeps the two settings saved when it starts, so a later change
+applies to future calls only, as for recordings. The days count only while
+`transcript_enabled` is on.
 
-With `0`, everything you set up still arrives first: the `call.summarized`
-webhook with the transcript and summary, and the summary email. The
-transcript and summary are cleared after that, within about a minute of the
-last delivery. With 7, 30 or 365 the days count from the end of the call.
+With `transcript_enabled` off, everything you set up still arrives first:
+the `call.summarized` webhook with the transcript and summary, and the
+summary email. The transcript and summary are cleared after that, within
+about a minute of the last delivery. With 7, 30 or 365 the days count from
+the end of the call.
 
 What is cleared:
 

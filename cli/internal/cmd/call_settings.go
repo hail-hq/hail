@@ -40,11 +40,11 @@ func newCallSettingsCmd(opts *Options) *cobra.Command {
 
 func newCallSettingsSetCmd(opts *Options) *cobra.Command {
 	var (
-		follow, recording bool
-		recordingDays     int
-		transcriptDays    string
-		maxMinutes        int
-		aiLine            string
+		follow, recording, transcript bool
+		recordingDays                 int
+		transcriptDays                string
+		maxMinutes                    int
+		aiLine                        string
 	)
 	cmd := &cobra.Command{
 		Use:   "set",
@@ -62,13 +62,16 @@ func newCallSettingsSetCmd(opts *Options) *cobra.Command {
 			if changed("recording-days") {
 				body["recording_retention_days"] = recordingDays
 			}
+			if changed("transcript") {
+				body["transcript_enabled"] = transcript
+			}
 			if changed("transcript-days") {
 				if transcriptDays == "keep" {
 					body["transcript_retention_days"] = nil // null: kept while the account is open
 				} else {
 					days, err := strconv.Atoi(transcriptDays)
 					if err != nil {
-						return fmt.Errorf("--transcript-days takes 0, 7, 30, 365 or keep")
+						return fmt.Errorf("--transcript-days takes 7, 30, 365 or keep")
 					}
 					body["transcript_retention_days"] = days
 				}
@@ -105,7 +108,8 @@ func newCallSettingsSetCmd(opts *Options) *cobra.Command {
 	cmd.Flags().BoolVar(&follow, "follow-caller-language", false, "Calls without an agent answer in the caller's language when they switch to another one the call can hear and speak, see hail.so/docs/languages (off by default: a call changes language when the person asks); --follow-caller-language=false turns it off")
 	cmd.Flags().BoolVar(&recording, "recording", false, "Record the workspace's calls with --recording, or not with --recording=false. Recording is included in the call price")
 	cmd.Flags().IntVar(&recordingDays, "recording-days", 30, "Days a recording is kept: 7, 30 or 365")
-	cmd.Flags().StringVar(&transcriptDays, "transcript-days", "keep", "Days a call's transcript and summary are kept after it ends: 7, 30 or 365; 0 clears them when the call ends, after the summary was sent; keep holds them while the account is open")
+	cmd.Flags().BoolVar(&transcript, "transcript", true, "Keep the transcript and summary of the workspace's calls with --transcript, or clear them when each call ends, after the summary was sent, with --transcript=false")
+	cmd.Flags().StringVar(&transcriptDays, "transcript-days", "keep", "Days a transcript and summary are kept: 7, 30 or 365; keep holds them while the account is open")
 	cmd.Flags().IntVar(&maxMinutes, "max-minutes", 0, "Soft cap per call, 1..60 minutes, for agents without their own limit (0 = the default)")
 	cmd.Flags().StringVar(&aiLine, "ai-line", "", "Workspace AI line; {org} is your organization's name. It must tell the person they are talking to an AI ('' = the built-in line)")
 	return cmd
@@ -127,12 +131,12 @@ func printCallSettings(opts *Options, s *client.CallSettingsResponse) error {
 	if !s.RecordingAvailable {
 		recording = "no (turned off on this server)"
 	}
-	transcripts := "kept while the account is open"
+	transcripts := "yes, kept while the account is open"
 	if s.TranscriptRetentionDays != nil {
-		transcripts = fmt.Sprintf("kept %d days", *s.TranscriptRetentionDays)
-		if *s.TranscriptRetentionDays == 0 {
-			transcripts = "cleared when the call ends"
-		}
+		transcripts = fmt.Sprintf("yes, kept %d days", *s.TranscriptRetentionDays)
+	}
+	if !s.TranscriptEnabled {
+		transcripts = "no (cleared when the call ends)"
 	}
 	fmt.Fprintf(opts.Stdout, "Call settings\n")
 	fmt.Fprintf(opts.Stdout, "  Follow caller: %s\n", yesNo(s.FollowCallerLanguage))

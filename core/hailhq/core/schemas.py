@@ -6307,9 +6307,9 @@ class NumberHoldState(BaseModel):
 
 # Days a call recording is kept; the same choices as the console.
 RecordingRetentionDays = Literal[7, 30, 365]
-# Days a call's transcript and summary are kept; 0 clears them when the call
-# ends. The same choices as the console.
-TranscriptRetentionDays = Literal[0, 7, 30, 365]
+# Days a call's transcript and summary are kept, while the workspace keeps
+# them at all (``transcript_enabled``). The same choices as the console.
+TranscriptRetentionDays = Literal[7, 30, 365]
 
 
 class CallSettingsResponse(BaseModel):
@@ -6336,11 +6336,16 @@ class CallSettingsResponse(BaseModel):
     recording_retention_days: int = Field(
         description="Days a recording is kept: 7, 30 or 365."
     )
+    transcript_enabled: bool = Field(
+        description=(
+            "A call's transcript and summary are kept after it ends. False: "
+            "cleared when the call ends, after the summary was sent."
+        )
+    )
     transcript_retention_days: int | None = Field(
         description=(
-            "Days a call's transcript and summary are kept after it ends: 7, "
-            "30 or 365. 0: cleared when the call ends, after the summary was "
-            "sent. Null: kept while the account is open."
+            "Days a kept transcript and summary stay after the call ends: 7, "
+            "30 or 365. Null: kept while the account is open."
         )
     )
     max_duration_seconds: int | None = Field(
@@ -6380,17 +6385,23 @@ class CallSettingsUpdate(BaseModel):
     recording_retention_days: RecordingRetentionDays | None = Field(
         default=None, description="Days a recording is kept: 7, 30 or 365."
     )
+    transcript_enabled: bool | None = Field(
+        default=None,
+        description=(
+            "Whether the transcript and summary of the workspace's calls are "
+            "kept. False clears them when each call ends, after the summary "
+            "was sent. Calls started before the change keep the value they "
+            "started with. Cleared: what was said, what the agent passed to "
+            "its tools, and the summary. Kept: the call's times, length, "
+            "status and charges, the texts and emails the agent sent, and "
+            "the recording, which has its own setting."
+        ),
+    )
     transcript_retention_days: TranscriptRetentionDays | None = Field(
         default=None,
         description=(
-            "Days a call's transcript and summary are kept after it ends: 7, "
-            "30 or 365. 0 clears them when the call ends, after the summary "
-            "was sent. Null keeps them while the account is open. Calls "
-            "started before the change keep the value they started with. "
-            "Cleared: what was said, what the agent passed to its tools, and "
-            "the summary. Kept: the call's times, length, status and "
-            "charges, the texts and emails the agent sent, and the "
-            "recording, which has its own setting."
+            "Days a kept transcript and summary stay after the call ends: 7, "
+            "30 or 365. Null keeps them while the account is open."
         ),
     )
     max_duration_seconds: int | None = Field(
@@ -6415,18 +6426,6 @@ class CallSettingsUpdate(BaseModel):
 
     _clean_ai_line = field_validator("ai_disclosure_line", mode="before")(clean_ai_line)
 
-    @field_validator("transcript_retention_days", mode="before")
-    @classmethod
-    def _transcript_days_is_no_switch(cls, v: Any) -> Any:
-        # ``false`` equals 0 in Python, and 0 clears every new call's
-        # transcript when it ends. A true or false is refused, never read
-        # as a number of days.
-        if isinstance(v, bool):
-            raise ValueError(
-                "Input should be 0, 7, 30 or 365"
-            )  # noqa: TRY004 (the validator reports ValueError only)
-        return v
-
     @model_validator(mode="after")
     def _no_null_switches(self) -> "CallSettingsUpdate":
         # A switch has no default to return to: null would be a silent no-op.
@@ -6434,6 +6433,7 @@ class CallSettingsUpdate(BaseModel):
             "follow_caller_language",
             "recording_enabled",
             "recording_retention_days",
+            "transcript_enabled",
         ):
             if name in self.model_fields_set and getattr(self, name) is None:
                 raise ValueError(f"{name} cannot be null")

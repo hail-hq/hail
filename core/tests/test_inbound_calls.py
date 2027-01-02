@@ -478,9 +478,7 @@ async def test_inbound_call_snapshots_recording_retention(async_session):
 
 async def test_inbound_call_snapshots_transcript_retention(async_session):
     org, _, _ = await _seed(async_session)
-    workspace = OrganizationCallSettings(
-        organization_id=org, transcript_retention_days=0
-    )
+    workspace = OrganizationCallSettings(organization_id=org, transcript_enabled=False)
     async_session.add(workspace)
     await async_session.commit()
     result = await inbound_calls.open_inbound_call(async_session, _attrs())
@@ -489,6 +487,7 @@ async def test_inbound_call_snapshots_transcript_retention(async_session):
         await async_session.execute(select(Call).where(Call.organization_id == org))
     ).scalar_one()
     assert call.metadata_["transcript_retention_days"] == 0
+    workspace.transcript_enabled = True
     workspace.transcript_retention_days = 30
     await async_session.commit()
     await async_session.refresh(call)

@@ -1,9 +1,11 @@
-"""A workspace chooses how long call transcripts and summaries are kept.
+"""A workspace chooses whether call transcripts and summaries are kept, and
+for how long.
 
-``organization_call_settings.transcript_retention_days``, next to
-``recording_retention_days``: 0 (cleared when the call ends), 7, 30 or 365
-days. NULL, the value of every existing row, keeps them while the account is
-open, as before.
+Two columns on ``organization_call_settings``, next to the two recording
+has: ``transcript_enabled`` (true on every existing row: kept, as before;
+false clears them when each call ends) and ``transcript_retention_days``
+(7, 30 or 365 days; NULL, the value of every existing row, keeps them while
+the account is open).
 
 A call carries its own value in ``calls.metadata`` from its start. The
 indexes the sweep reads (``hailhq.core.transcripts``) are built in 0132 and
@@ -28,13 +30,17 @@ depends_on = None
 def upgrade() -> None:
     op.execute(
         "ALTER TABLE organization_call_settings "
+        "ADD COLUMN transcript_enabled BOOLEAN NOT NULL DEFAULT TRUE, "
         "ADD COLUMN transcript_retention_days INTEGER "
         "CONSTRAINT organization_transcript_retention_days_check "
-        "CHECK (transcript_retention_days IN (0, 7, 30, 365))"
+        "CHECK (transcript_retention_days IS NULL "
+        "OR transcript_retention_days IN (7, 30, 365))"
     )
 
 
 def downgrade() -> None:
     op.execute(
-        "ALTER TABLE organization_call_settings DROP COLUMN transcript_retention_days"
+        "ALTER TABLE organization_call_settings "
+        "DROP COLUMN transcript_retention_days, "
+        "DROP COLUMN transcript_enabled"
     )

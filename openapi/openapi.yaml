@@ -11883,15 +11883,20 @@ components:
           type: integer
           title: Recording Retention Days
           description: "Days a recording is kept: 7, 30 or 365."
+        transcript_enabled:
+          type: boolean
+          title: Transcript Enabled
+          description:
+            "A call's transcript and summary are kept after it ends. False:
+            cleared when the call ends, after the summary was sent."
         transcript_retention_days:
           anyOf:
             - type: integer
             - type: "null"
           title: Transcript Retention Days
           description:
-            "Days a call's transcript and summary are kept after it ends:
-            7, 30 or 365. 0: cleared when the call ends, after the summary was sent.
-            Null: kept while the account is open."
+            "Days a kept transcript and summary stay after the call ends:
+            7, 30 or 365. Null: kept while the account is open."
         max_duration_seconds:
           anyOf:
             - type: integer
@@ -11919,6 +11924,7 @@ components:
         - recording_enabled
         - recording_available
         - recording_retention_days
+        - transcript_enabled
         - transcript_retention_days
         - max_duration_seconds
         - default_max_duration_seconds
@@ -11955,24 +11961,30 @@ components:
             - type: "null"
           title: Recording Retention Days
           description: "Days a recording is kept: 7, 30 or 365."
+        transcript_enabled:
+          anyOf:
+            - type: boolean
+            - type: "null"
+          title: Transcript Enabled
+          description:
+            "Whether the transcript and summary of the workspace's calls
+            are kept. False clears them when each call ends, after the summary was
+            sent. Calls started before the change keep the value they started with.
+            Cleared: what was said, what the agent passed to its tools, and the summary.
+            Kept: the call's times, length, status and charges, the texts and emails
+            the agent sent, and the recording, which has its own setting."
         transcript_retention_days:
           anyOf:
             - type: integer
               enum:
-                - 0
                 - 7
                 - 30
                 - 365
             - type: "null"
           title: Transcript Retention Days
           description:
-            "Days a call's transcript and summary are kept after it ends:
-            7, 30 or 365. 0 clears them when the call ends, after the summary was
-            sent. Null keeps them while the account is open. Calls started before
-            the change keep the value they started with. Cleared: what was said, what
-            the agent passed to its tools, and the summary. Kept: the call's times,
-            length, status and charges, the texts and emails the agent sent, and the
-            recording, which has its own setting."
+            "Days a kept transcript and summary stay after the call ends:
+            7, 30 or 365. Null keeps them while the account is open."
         max_duration_seconds:
           anyOf:
             - type: integer

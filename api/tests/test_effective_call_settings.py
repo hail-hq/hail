@@ -26,6 +26,7 @@ async def test_reads_current_service_default(monkeypatch):
     assert result["uses_default"] is True
     assert result["recording_retention_days"] == settings.hail_recording_retention_days
     # No server default: transcripts are kept unless the workspace chose.
+    assert result["transcript_enabled"] is True
     assert result["transcript_retention_days"] is None
     assert result["ai_disclosure_line"] is None
     assert result["recording_confirmed"] is False
@@ -65,6 +66,7 @@ async def test_workspace_override_wins(monkeypatch):
     db.get.return_value = SimpleNamespace(
         recording_enabled=None,
         recording_retention_days=None,
+        transcript_enabled=True,
         transcript_retention_days=None,
         recording_confirmed_at=None,
         max_duration_seconds=120,
@@ -88,6 +90,7 @@ async def test_a_blank_workspace_line_reads_as_not_set(blank):
         follow_caller_language=False,
         recording_enabled=None,
         recording_retention_days=None,
+        transcript_enabled=True,
         transcript_retention_days=None,
         recording_confirmed_at=None,
         max_duration_seconds=None,
@@ -105,6 +108,7 @@ async def test_line_only_row_keeps_default_duration(monkeypatch):
         follow_caller_language=False,
         recording_enabled=None,
         recording_retention_days=None,
+        transcript_enabled=True,
         transcript_retention_days=None,
         recording_confirmed_at=None,
         max_duration_seconds=None,
@@ -158,6 +162,7 @@ async def test_workspace_recording_retention_wins(monkeypatch, days):
         follow_caller_language=False,
         recording_enabled=True,
         recording_retention_days=days,
+        transcript_enabled=True,
         transcript_retention_days=None,
         recording_confirmed_at=None,
         max_duration_seconds=None,
@@ -167,19 +172,23 @@ async def test_workspace_recording_retention_wins(monkeypatch, days):
     assert result["recording_retention_days"] == days
 
 
-@pytest.mark.parametrize("days", [None, 0, 7, 30, 365])
-async def test_workspace_transcript_retention_is_reported(days):
+@pytest.mark.parametrize("enabled", [True, False])
+@pytest.mark.parametrize("days", [None, 7, 30, 365])
+async def test_workspace_transcript_retention_is_reported(enabled, days):
     db = AsyncMock()
     db.get.return_value = SimpleNamespace(
         follow_caller_language=False,
         recording_enabled=True,
         recording_retention_days=None,
+        transcript_enabled=enabled,
         transcript_retention_days=days,
         recording_confirmed_at=None,
         max_duration_seconds=None,
         ai_disclosure_line=None,
     )
     result = await get_call_settings(uuid4(), db)
+    # The saved days are reported also while the switch is off.
+    assert result["transcript_enabled"] is enabled
     assert result["transcript_retention_days"] == days
 
 
@@ -192,6 +201,7 @@ async def test_confirmed_recording_choice_is_reported():
         follow_caller_language=False,
         recording_enabled=True,
         recording_retention_days=30,
+        transcript_enabled=True,
         transcript_retention_days=None,
         recording_confirmed_at=datetime.now(timezone.utc),
         max_duration_seconds=None,

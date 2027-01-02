@@ -1896,16 +1896,6 @@ def _unique_list(value: Any) -> Any:
     return list(dict.fromkeys(value)) if isinstance(value, list) else value
 
 
-def _no_switch_value(value: Any) -> Any:
-    """Refuse true or false where a number is asked for: ``false`` equals 0
-    in Python and would be read as that number."""
-    if isinstance(value, bool):
-        raise ValueError(
-            "Input should be a number, not true or false"
-        )  # noqa: TRY004 (the validator reports ValueError only)
-    return value
-
-
 def _d(text: str) -> Any:
     return Field(description=text)
 
@@ -5119,9 +5109,9 @@ def register_tools(
         Returns ``follow_caller_language`` (calls without an agent answer in
         the caller's language when they switch), ``recording_enabled``,
         ``recording_available``, ``recording_retention_days``,
-        ``transcript_retention_days`` (days a call's transcript and summary
-        are kept; 0: cleared when the call ends; null: kept while the
-        account is open), ``max_duration_seconds`` (null:
+        ``transcript_enabled`` (false: a call's transcript and summary are
+        cleared when it ends), ``transcript_retention_days`` (days they are
+        kept; null: kept while the account is open), ``max_duration_seconds`` (null:
         ``default_max_duration_seconds``)
         and ``ai_disclosure_line`` (null: the built-in line). An agent's own
         setting and a call's own value win over each of them."""
@@ -5160,17 +5150,23 @@ def register_tools(
         recording_retention_days: Annotated[
             Literal[7, 30, 365] | None, _d("Days a recording is kept.")
         ] = None,
-        transcript_retention_days: Annotated[
-            Literal[0, 7, 30, 365] | None,
-            BeforeValidator(_no_switch_value),
+        transcript_enabled: Annotated[
+            bool | None,
             _d(
-                "Days a call's transcript and summary are kept after it "
-                "ends. 0 clears them when the call ends, after the summary "
-                "was sent. To keep them while the account is open, name "
-                "this setting in clear_fields. Cleared: what was said, what "
-                "the agent passed to its tools, and the summary. Kept: the "
-                "call's times, length, status and charges, the texts and "
-                "emails the agent sent, and the recording (its own setting)."
+                "Whether the transcript and summary of the workspace's calls "
+                "are kept. False clears them when each call ends, after the "
+                "summary was sent. Cleared: what was said, what the agent "
+                "passed to its tools, and the summary. Kept: the call's "
+                "times, length, status and charges, the texts and emails "
+                "the agent sent, and the recording (its own setting)."
+            ),
+        ] = None,
+        transcript_retention_days: Annotated[
+            Literal[7, 30, 365] | None,
+            _d(
+                "Days a kept transcript and summary stay after the call "
+                "ends. To keep them while the account is open, name this "
+                "setting in clear_fields."
             ),
         ] = None,
         max_duration_seconds: Annotated[
@@ -5209,6 +5205,7 @@ def register_tools(
                     follow_caller_language=follow_caller_language,
                     recording_enabled=recording_enabled,
                     recording_retention_days=recording_retention_days,
+                    transcript_enabled=transcript_enabled,
                     transcript_retention_days=transcript_retention_days,
                     max_duration_seconds=max_duration_seconds,
                     ai_disclosure_line=ai_disclosure_line,

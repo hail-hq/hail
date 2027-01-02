@@ -2458,6 +2458,9 @@
      "recording_retention_days": {
       "type": "integer"
      },
+     "transcript_enabled": {
+      "type": "boolean"
+     },
      "transcript_retention_days": {
       "anyOf": [
        {
@@ -8557,6 +8560,9 @@
      },
      "recording_retention_days": {
       "type": "integer"
+     },
+     "transcript_enabled": {
+      "type": "boolean"
      },
      "transcript_retention_days": {
       "anyOf": [

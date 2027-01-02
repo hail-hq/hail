@@ -51,7 +51,10 @@ async def get_call_settings(
             override.recording_retention_days if override else None
         )
         or settings.hail_recording_retention_days,
-        # Null: transcripts and summaries are kept while the account is open.
+        # Effective value: kept unless the workspace turned it off.
+        "transcript_enabled": (override.transcript_enabled if override else None)
+        is not False,
+        # Null: kept transcripts and summaries stay while the account is open.
         "transcript_retention_days": (
             override.transcript_retention_days if override else None
         ),

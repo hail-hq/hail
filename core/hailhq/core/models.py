@@ -60,9 +60,13 @@ class OrganizationCallSettings(Base):
     max_duration_seconds: Mapped[int | None] = mapped_column(Integer, nullable=True)
     recording_enabled: Mapped[bool | None] = mapped_column(Boolean, nullable=True)
     recording_retention_days: Mapped[int | None] = mapped_column(Integer, nullable=True)
-    # Days a call's transcript and summary are kept after it ends
-    # (hailhq.core.transcripts). 0 = cleared when the call ends. NULL = kept
-    # while the account is open.
+    # Whether a call's transcript and summary are kept after it ends
+    # (hailhq.core.transcripts). Off = cleared when the call ends.
+    transcript_enabled: Mapped[bool] = mapped_column(
+        Boolean, server_default=text("TRUE"), nullable=False
+    )
+    # Days they are kept, while kept at all. NULL = while the account is
+    # open.
     transcript_retention_days: Mapped[int | None] = mapped_column(
         Integer, nullable=True
     )
@@ -96,7 +100,7 @@ class OrganizationCallSettings(Base):
         ),
         CheckConstraint(
             "transcript_retention_days IS NULL "
-            "OR transcript_retention_days IN (0, 7, 30, 365)",
+            "OR transcript_retention_days IN (7, 30, 365)",
             name="organization_transcript_retention_days_check",
         ),
     )

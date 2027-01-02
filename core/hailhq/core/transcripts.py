@@ -1,10 +1,12 @@
 """How long a call's transcript and summary are kept.
 
-A workspace picks ``transcript_retention_days`` in its call settings, next
-to ``recording_retention_days``: 0 (cleared when the call ends), 7, 30 or
-365 days. No choice keeps them while the account is open.
+A workspace has two call settings for it, the same pair recording has:
+``transcript_enabled`` (off clears them when each call ends) and
+``transcript_retention_days`` (7, 30 or 365 days; none keeps them while the
+account is open). The days count only while the switch is on.
 
-A call carries the choice of its start in ``calls.metadata``
+A call carries the choice of its start in ``calls.metadata`` as one number
+of days, 0 for a workspace that keeps none
 (:func:`transcript_call_metadata`), so a later change never reaches an
 older call, as for recordings. Recordings expire through object storage;
 a transcript is database rows, so :func:`sweep_expired_transcripts` clears
@@ -95,7 +97,8 @@ __all__ = [
     "transcript_retention_days",
 ]
 
-# Days a workspace can pick. 0: cleared when the call ends.
+# Days a call can carry. 0: its workspace keeps no transcripts, so it is
+# cleared when it ends. The others are the periods a workspace can pick.
 TRANSCRIPT_RETENTION_CHOICES = (0, 7, 30, 365)
 # ``calls.metadata`` keys: the days picked when the call started, and when
 # the sweep cleared the call. Migration 0132's index reads both.
@@ -108,10 +111,17 @@ SWEEP_BATCH = 100
 
 
 def transcript_call_metadata(workspace: OrganizationCallSettings | None) -> dict:
-    """Snapshot the workspace's choice onto a new ``Call``. Empty when the
-    workspace made none: the call then keeps its transcript."""
-    days = workspace.transcript_retention_days if workspace else None
-    if type(days) is not int or days not in TRANSCRIPT_RETENTION_CHOICES:
+    """Snapshot the workspace's choice onto a new ``Call``: 0 when it keeps
+    no transcripts, else its days. Empty when it keeps them with no period:
+    the call then keeps its transcript."""
+    if workspace is None:
+        return {}
+    # Only a saved false turns it off: a row not read back from the
+    # database yet has no value, and that is the default, on.
+    if workspace.transcript_enabled is False:
+        return {TRANSCRIPT_RETENTION_META: 0}
+    days = workspace.transcript_retention_days
+    if type(days) is not int or days not in TRANSCRIPT_RETENTION_CHOICES[1:]:
         return {}
     return {TRANSCRIPT_RETENTION_META: days}
 
