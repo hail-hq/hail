@@ -39,7 +39,7 @@ def test_link_is_signed_for_this_file_these_headers_and_this_time(cdn_key) -> No
     before = int(time.time())
     url = sign_file_url(_KEY, ttl_seconds=300, **_TYPES)
     assert url is not None
-    resource, signed = url.split("&Expires=")
+    resource = url.split("&Expires=")[0]
     parts = urlsplit(url)
     query = parse_qs(parts.query, strict_parsing=True)
     assert (parts.scheme, parts.netloc, parts.path) == (
@@ -100,5 +100,5 @@ def test_a_key_of_another_kind_is_refused(cdn_key, monkeypatch) -> None:
         "hail_files_cdn_private_key",
         _encoded(ec.generate_private_key(ec.SECP256R1())),
     )
-    with pytest.raises(ValueError, match="RSA"):
+    with pytest.raises(TypeError, match="RSA"):
         sign_file_url(_KEY, ttl_seconds=300, **_TYPES)

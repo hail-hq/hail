@@ -27,7 +27,7 @@ _PREFIX = "knowledge-documents/"
 def _signer(key_pair_id: str, private_key: str) -> CloudFrontSigner:
     key = load_pem_private_key(base64.b64decode(private_key), password=None)
     if not isinstance(key, rsa.RSAPrivateKey):
-        raise ValueError("HAIL_FILES_CDN_PRIVATE_KEY is not an RSA key")
+        raise TypeError("HAIL_FILES_CDN_PRIVATE_KEY is not an RSA key")
     # CloudFrontSigner builds links for CloudFront's default hash, SHA-1.
     return CloudFrontSigner(
         key_pair_id,
