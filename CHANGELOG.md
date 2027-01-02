@@ -4,6 +4,11 @@ All notable changes to Hail are documented here. The format is based on [Keep a 
 
 ## [Unreleased]
 
+### Added
+
+- Calls: choose whether call transcripts and summaries are kept, and for how long, with `transcript_enabled` and `transcript_retention_days` (7, 30 or 365 days) in your workspace call settings. Turned off, they are cleared when each call ends, after your webhook and summary email got them. API, MCP, CLI (`hail call settings set --transcript --transcript-days`) and SDK. Nothing changes until you change a setting.
+- Calls: recordings can be kept while your account is open, next to 7, 30 or 365 days: send `null` for `recording_retention_days` (CLI: `--recording-days keep`). The default stays 30 days.
+
 ## [0.82.0] (2027-01-02)
 
 The phone number you pick stays yours for a few minutes while you decide.
@@ -14,8 +19,6 @@ Component versions cut alongside this release:
 ### Added
 
 - Keep a phone number on hold for a few minutes while you decide: no other workspace can take it until then (`PUT /v1/numbers/hold`).
-- Calls: choose whether call transcripts and summaries are kept, and for how long, with `transcript_enabled` and `transcript_retention_days` (7, 30 or 365 days) in your workspace call settings. Turned off, they are cleared when each call ends, after your webhook and summary email got them. API, MCP, CLI (`hail call settings set --transcript --transcript-days`) and SDK. Nothing changes until you change a setting.
-- Calls: recordings can be kept while your account is open, next to 7, 30 or 365 days: send `null` for `recording_retention_days` (CLI: `--recording-days keep`). The default stays 30 days.
 
 ## [0.81.0] (2027-01-02)
 
